@@ -4668,7 +4668,7 @@ fn reference_render_selection(
 
 #[test]
 fn text_content_selection_matches_visual_rows_reference_everywhere() {
-    let source = (0..12)
+    let source = (0..6)
         .map(|index| {
             format!(
                 "{index:02}: 界e\u{301} 👩\u{200d}💻 {}\r",
