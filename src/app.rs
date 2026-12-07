@@ -323,11 +323,11 @@ impl TextModalState {
         key: KeyEvent,
         content: &content::TextContent,
         kind: ContentKind,
-        body_size: (usize, usize),
+        body_size: (u16, u16),
     ) -> TextModalAction {
         let (body_width, body_height) = body_size;
         let (max_vertical, max_horizontal) =
-            content.scroll_bounds(body_width as u16, body_height as u16, self.wrapped);
+            content.scroll_bounds(body_width, body_height, self.wrapped);
 
         if let Some(input) = &mut self.search_input {
             match key.code {
@@ -374,8 +374,12 @@ impl TextModalState {
             (KeyCode::Char('N'), _) => TextModalAction::FindPrevious,
             _ => {
                 if let Some(step) = nav::nav_key(key) {
-                    self.vertical_scroll =
-                        nav::apply_scroll(self.vertical_scroll, step, body_height, max_vertical);
+                    self.vertical_scroll = nav::apply_scroll(
+                        self.vertical_scroll,
+                        step,
+                        usize::from(body_height),
+                        max_vertical,
+                    );
                 }
                 TextModalAction::None
             }

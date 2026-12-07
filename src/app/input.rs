@@ -583,38 +583,23 @@ impl App {
                 state,
                 ..
             } => {
-                let modal_area = content_modal_area(terminal_area, *kind);
-                let body_width = modal_area.width.saturating_sub(2) as usize;
-                let body_height = modal_area.height.saturating_sub(3) as usize;
-                match state.handle_key(key, content, *kind, (body_width, body_height)) {
+                let body = content_modal_body(terminal_area, *kind);
+                match state.handle_key(key, content, *kind, (body.width, body.height)) {
                     TextModalAction::Close => self.modal = None,
-                    TextModalAction::FindFirst => {
+                    find @ (TextModalAction::FindFirst
+                    | TextModalAction::FindNext
+                    | TextModalAction::FindPrevious) => {
+                        let direction = match find {
+                            TextModalAction::FindFirst => (false, true),
+                            TextModalAction::FindNext => (false, false),
+                            _ => (true, false),
+                        };
                         move_modal_match(
                             content,
                             &state.query,
                             &mut state.vertical_scroll,
-                            (false, true),
-                            body_width as u16,
-                            state.wrapped,
-                        );
-                    }
-                    TextModalAction::FindNext => {
-                        move_modal_match(
-                            content,
-                            &state.query,
-                            &mut state.vertical_scroll,
-                            (false, false),
-                            body_width as u16,
-                            state.wrapped,
-                        );
-                    }
-                    TextModalAction::FindPrevious => {
-                        move_modal_match(
-                            content,
-                            &state.query,
-                            &mut state.vertical_scroll,
-                            (true, false),
-                            body_width as u16,
+                            direction,
+                            body.width,
                             state.wrapped,
                         );
                     }
