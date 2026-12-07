@@ -779,9 +779,11 @@ pub(super) fn tree_table_plan(app: &App, area: Rect, visible: &[usize]) -> Optio
         )
         .with_upgrade(flags.upgrade)
         .with_checkboxes(flags.checkboxes)
-        .with_logical_name(flags.logical_name)
-        .with_external_name(flags.external_name)
-        .with_management_policies(flags.management_policies)
+        .with_optional_columns(
+            flags.logical_name,
+            flags.external_name,
+            flags.management_policies,
+        )
         .with_extra_columns(columns::resolve(
             &app.config.extra_columns,
             snapshot,
@@ -970,6 +972,20 @@ pub(super) fn condition_text(value: Option<bool>) -> &'static str {
     }
 }
 
+fn column_width(
+    snapshot: &Snapshot,
+    visible: &[usize],
+    header: &str,
+    cell: &dyn Fn(&ProjectedNode) -> usize,
+) -> usize {
+    visible
+        .iter()
+        .map(|index| cell(&snapshot.nodes[*index]))
+        .max()
+        .unwrap_or_default()
+        .max(header.len())
+}
+
 pub(super) struct TablePlan {
     available: usize,
     object: usize,
@@ -997,65 +1013,32 @@ impl TablePlan {
         short: bool,
         ascii: bool,
     ) -> Self {
-        let object = visible
-            .iter()
-            .map(|index| object_cell(snapshot, &snapshot.nodes[*index], ascii).width())
-            .max()
-            .unwrap_or(6)
-            .max("OBJECT".len());
-        let logical_name = visible
-            .iter()
-            .map(|index| logical_name_cell(&snapshot.nodes[*index]).width())
-            .max()
-            .unwrap_or_default()
-            .max("LOGICAL NAME".len());
-        let external_name = visible
-            .iter()
-            .map(|index| external_name_cell(&snapshot.nodes[*index]).width())
-            .max()
-            .unwrap_or_default()
-            .max("EXTERNAL NAME".len());
-        let management_policies = visible
-            .iter()
-            .map(|index| management_policies_cell(&snapshot.nodes[*index]).width())
-            .max()
-            .unwrap_or_default()
-            .max("MANAGEMENT POLICIES".len());
-        let group = visible
-            .iter()
-            .map(|index| group_cell(&snapshot.nodes[*index]).width())
-            .max()
-            .unwrap_or(5)
-            .max("GROUP".len());
+        let width = |header: &str, cell: &dyn Fn(&ProjectedNode) -> usize| {
+            column_width(snapshot, visible, header, cell)
+        };
+        let object = width("OBJECT", &|node| object_cell(snapshot, node, ascii).width());
+        let logical_name = width("LOGICAL NAME", &|node| logical_name_cell(node).width());
+        let external_name = width("EXTERNAL NAME", &|node| external_name_cell(node).width());
+        let management_policies = width("MANAGEMENT POLICIES", &|node| {
+            management_policies_cell(node).width()
+        });
+        let group = width("GROUP", &|node| group_cell(node).width());
         let timestamps = !short;
         let version = if package {
-            visible
-                .iter()
-                .filter_map(|index| snapshot.nodes[*index].version.as_deref())
-                .map(UnicodeWidthStr::width)
-                .max()
-                .unwrap_or_default()
-                .max("VERSION".len())
+            width("VERSION", &|node| {
+                node.version.as_deref().map_or(0, UnicodeWidthStr::width)
+            })
         } else {
             0
         };
         let state = if package {
-            visible
-                .iter()
-                .filter_map(|index| snapshot.nodes[*index].state.as_deref())
-                .map(UnicodeWidthStr::width)
-                .max()
-                .unwrap_or_default()
-                .max("STATE".len())
+            width("STATE", &|node| {
+                node.state.as_deref().map_or(0, UnicodeWidthStr::width)
+            })
         } else {
             0
         };
-        let status = visible
-            .iter()
-            .map(|index| status_cell(&snapshot.nodes[*index]).width())
-            .max()
-            .unwrap_or(6)
-            .max("STATUS".len())
+        let status = width("STATUS", &|node| status_cell(node).width())
             .min(24)
             .min((available / 3).max("STATUS".len()))
             .min(available.saturating_sub(5));
@@ -1106,27 +1089,25 @@ impl TablePlan {
         self
     }
 
-    fn with_logical_name(mut self, visible: bool) -> Self {
-        if !visible {
-            self.logical_name = 0;
-        }
-        self
-    }
-
     fn with_extra_columns(mut self, columns: Vec<ExtraColumn>) -> Self {
         self.extra_columns = columns;
         self
     }
 
-    fn with_external_name(mut self, visible: bool) -> Self {
-        if !visible {
+    /// Drops each optional name column that is not shown.
+    fn with_optional_columns(
+        mut self,
+        logical_name: bool,
+        external_name: bool,
+        management_policies: bool,
+    ) -> Self {
+        if !logical_name {
+            self.logical_name = 0;
+        }
+        if !external_name {
             self.external_name = 0;
         }
-        self
-    }
-
-    fn with_management_policies(mut self, visible: bool) -> Self {
-        if !visible {
+        if !management_policies {
             self.management_policies = 0;
         }
         self
