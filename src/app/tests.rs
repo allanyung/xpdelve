@@ -5865,7 +5865,7 @@ fn a_failed_upgrade_returns_to_available() {
 }
 
 #[test]
-fn f_requests_reconcile_and_ctrl_f_starts_find() {
+fn f_requests_reconcile_for_the_selected_resource() {
     let mut app = app();
     key(&mut app, KeyCode::Down);
     let UiAction::Reconcile(targets) = key(&mut app, KeyCode::Char('f')) else {
@@ -5873,20 +5873,26 @@ fn f_requests_reconcile_and_ctrl_f_starts_find() {
     };
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].identity.kind, "Child");
+}
 
-    let mut marked = app_for_upgrades();
-    key(&mut marked, KeyCode::Char(' '));
-    key(&mut marked, KeyCode::Down);
-    key(&mut marked, KeyCode::Char(' '));
-    let UiAction::Reconcile(targets) = key(&mut marked, KeyCode::Char('f')) else {
+#[test]
+fn f_requests_reconcile_for_every_marked_resource() {
+    let mut app = app_for_upgrades();
+    key(&mut app, KeyCode::Char(' '));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char(' '));
+    let UiAction::Reconcile(targets) = key(&mut app, KeyCode::Char('f')) else {
         panic!("expected reconcile");
     };
     assert_eq!(targets.len(), 2);
+}
 
-    let mut finder = self::app();
-    let action = ctrl(&mut finder, 'f', DEFAULT_AREA);
+#[test]
+fn ctrl_f_starts_find() {
+    let mut app = app();
+    let action = ctrl(&mut app, 'f', DEFAULT_AREA);
     assert!(matches!(action, UiAction::None));
-    assert_eq!(finder.mode, InputMode::Find);
+    assert_eq!(app.mode, InputMode::Find);
 }
 
 #[test]
