@@ -854,10 +854,7 @@ impl App {
         let entries = self.palette_entries();
         let mut follow_up = UiAction::None;
         match key.code {
-            KeyCode::Esc => {
-                self.mode = InputMode::Normal;
-                self.input.clear();
-            }
+            KeyCode::Esc => self.leave_prompt(),
             KeyCode::Enter => {
                 let selected = self.palette_selected.min(entries.len().saturating_sub(1));
                 if let Some(entry) = entries.get(selected) {
@@ -895,8 +892,7 @@ impl App {
         match key.code {
             KeyCode::Esc => {
                 self.restore_prompt_value();
-                self.mode = InputMode::Normal;
-                self.input.clear();
+                self.leave_prompt();
             }
             KeyCode::Enter => self.submit_input(),
             KeyCode::Backspace => {
@@ -960,15 +956,11 @@ impl App {
                 self.set_selection(0);
             }
             (KeyCode::Char('/'), _) => {
-                self.mode = InputMode::Filter;
-                self.input.clone_from(&self.filter);
-                self.prompt_before.clone_from(&self.filter);
+                self.begin_prompt(InputMode::Filter, self.filter.clone());
             }
             (KeyCode::Char(':'), _) => self.open_palette(),
             (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
-                self.mode = InputMode::Find;
-                self.input.clone_from(&self.find);
-                self.prompt_before.clone_from(&self.find);
+                self.begin_prompt(InputMode::Find, self.find.clone());
             }
             (KeyCode::Char('n'), _) => self.find_next(false),
             (KeyCode::Char('N'), _) => self.find_next(true),
