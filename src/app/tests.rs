@@ -77,6 +77,13 @@ fn ctrl(app: &mut App, character: char, area: Rect) -> UiAction {
     )
 }
 
+fn shift(app: &mut App, character: char, area: Rect) -> UiAction {
+    app.handle_key(
+        KeyEvent::new(KeyCode::Char(character), KeyModifiers::SHIFT),
+        area,
+    )
+}
+
 fn key(app: &mut App, code: KeyCode) -> UiAction {
     press(app, code, DEFAULT_AREA)
 }
@@ -1723,7 +1730,7 @@ fn logical_name_visibility_uses_config_and_reload_applies_changed_values() {
     assert!(!app.show_logical_name);
     assert!(!rendered_tree(&app, tree).unwrap().lines[0].contains("LOGICAL NAME"));
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'L', area);
     assert!(app.show_logical_name);
     app.reload_config();
     assert!(app.show_logical_name);
@@ -1741,7 +1748,7 @@ fn logical_name_visibility_uses_config_and_reload_applies_changed_values() {
     std::fs::write(&path, "[ui]\nshow_logical_name = false\n").unwrap();
     app.reload_config();
     assert!(!app.show_logical_name);
-    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'L', area);
     assert!(app.show_logical_name);
     std::fs::write(&path, "[ui]\nshow_logical_name = true\n").unwrap();
     app.reload_config();
@@ -1780,7 +1787,7 @@ fn logical_name_toggle_removes_the_column_and_preserves_pinned_regions() {
                 let before = rendered_tree(&app, tree).unwrap();
                 assert!(app.show_logical_name);
                 assert!(before.lines[0].contains("LOGICAL NAME"));
-                app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+                shift(&mut app, 'L', area);
                 let hidden = rendered_tree(&app, tree).unwrap();
                 assert!(!app.show_logical_name);
                 assert!(!hidden.lines[0].contains("LOGICAL NAME"));
@@ -1826,7 +1833,7 @@ fn logical_name_toggle_clamps_horizontal_scroll_without_changing_selection() {
     app.resource_horizontal_scroll = usize::MAX;
     app.clamp_tree_horizontal_scroll(area);
     let before = app.resource_horizontal_scroll;
-    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'L', area);
     let hidden = rendered_tree(&app, tree).unwrap();
     assert_eq!(
         app.resource_horizontal_scroll,
@@ -1835,7 +1842,7 @@ fn logical_name_toggle_clamps_horizontal_scroll_without_changing_selection() {
     assert!(app.resource_horizontal_scroll < before);
     assert_eq!(app.selected_node().unwrap().identity, selected);
     let offset = app.resource_horizontal_scroll;
-    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'L', area);
     assert_eq!(app.resource_horizontal_scroll, offset);
     press(&mut app, KeyCode::Char('l'), area);
     assert!(app.show_logical_name);
@@ -1852,13 +1859,13 @@ fn logical_name_toggle_does_not_intercept_text_inputs_or_help() {
         (':', KeyModifiers::NONE),
     ] {
         app.handle_key(KeyEvent::new(KeyCode::Char(key), modifiers), area);
-        app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+        shift(&mut app, 'L', area);
         assert!(!app.show_logical_name);
         assert_eq!(app.input, "L");
         press(&mut app, KeyCode::Esc, area);
     }
     press(&mut app, KeyCode::Char('?'), area);
-    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'L', area);
     assert!(!app.show_logical_name);
     assert_eq!(app.mode, InputMode::Help);
 }
@@ -1941,7 +1948,7 @@ fn external_name_column_order_and_toggle_preserve_pinned_regions_in_all_modes() 
                 let hidden = rendered_tree(&app, tree).unwrap();
                 assert!(!hidden.lines[0].contains("LOGICAL NAME"));
                 assert!(!hidden.lines[0].contains("EXTERNAL NAME"));
-                app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+                shift(&mut app, 'X', area);
                 assert!(app.show_external_name);
                 assert!(!app.show_logical_name);
                 let shown = rendered_tree(&app, tree).unwrap();
@@ -1975,7 +1982,7 @@ fn external_name_column_order_and_toggle_preserve_pinned_regions_in_all_modes() 
                 }
                 app.apply_snapshot(Snapshot::parse(&bytes).unwrap());
                 assert_eq!(rendered_tree(&app, tree).unwrap().lines, shown.lines);
-                app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+                shift(&mut app, 'L', area);
                 let plan = tree_table_plan(&app, tree, &app.visible_shared()).unwrap();
                 let header = plan.header();
                 assert!(
@@ -2001,7 +2008,7 @@ fn external_name_visibility_uses_config_and_reload_applies_only_changed_values()
     let area = Rect::new(0, 0, 100, 16);
     assert!(app.show_external_name);
     assert!(!app.show_logical_name);
-    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'X', area);
     assert!(!app.show_external_name);
     app.reload_config();
     assert!(!app.show_external_name);
@@ -2024,12 +2031,12 @@ fn external_name_visibility_uses_config_and_reload_applies_only_changed_values()
 fn external_name_toggle_clamps_scroll_and_does_not_intercept_text_inputs_or_help() {
     let mut app = app();
     let area = Rect::new(0, 0, 50, 16);
-    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'X', area);
     app.resource_horizontal_scroll = usize::MAX;
     app.clamp_tree_horizontal_scroll(area);
     let before = app.resource_horizontal_scroll;
     let selected = app.selected_node().unwrap().identity.clone();
-    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'X', area);
     assert!(app.resource_horizontal_scroll < before);
     let rendered = rendered_tree(&app, resource_tree_area(area).unwrap()).unwrap();
     assert_eq!(
@@ -2043,13 +2050,13 @@ fn external_name_toggle_clamps_scroll_and_does_not_intercept_text_inputs_or_help
         (':', KeyModifiers::NONE),
     ] {
         app.handle_key(KeyEvent::new(KeyCode::Char(key), modifiers), area);
-        app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+        shift(&mut app, 'X', area);
         assert!(!app.show_external_name);
         assert_eq!(app.input, "X");
         press(&mut app, KeyCode::Esc, area);
     }
     press(&mut app, KeyCode::Char('?'), area);
-    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'X', area);
     assert!(!app.show_external_name);
     assert_eq!(app.mode, InputMode::Help);
 }
@@ -2105,9 +2112,9 @@ fn management_policies_column_toggles_and_formats_values() {
     let area = Rect::new(0, 0, 240, 16);
     let tree = resource_tree_area(area).unwrap();
     assert!(!rendered_tree(&app, tree).unwrap().lines[0].contains("MANAGEMENT POLICIES"));
-    app.handle_key(KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'M', area);
     assert!(app.show_management_policies);
-    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'X', area);
     let shown = rendered_tree(&app, tree).unwrap();
     let start = shown.horizontal.pinned_width;
     let external_width = "EXTERNAL NAME".width() + 2;
