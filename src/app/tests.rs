@@ -4548,16 +4548,34 @@ fn modal_find_moves_between_matching_lines() {
     assert_eq!(scroll, 1);
 }
 
-#[test]
-fn modal_find_rows_follow_layout_for_wide_graphemes() {
-    let source = [
+fn wide_grapheme_find_source() -> String {
+    [
         "界".repeat(7),
         "plain needle".into(),
         "界界 needle 界界界界 needle".into(),
         "x".into(),
         "needle".into(),
     ]
-    .join("\n");
+    .join("\n")
+}
+
+#[test]
+fn modal_find_rows_match_hand_computed_rows_for_wide_graphemes() {
+    let content = content::TextContent::from(wide_grapheme_find_source());
+    for (width, wrapped, expected) in [
+        (80, true, [1, 2, 4]),
+        (80, false, [1, 2, 4]),
+        (5, false, [1, 2, 4]),
+        (5, true, [3, 6, 14]),
+    ] {
+        let rows = content.match_rows("NEEDLE", width, wrapped).unwrap();
+        assert_eq!(&*rows, &expected, "width={width} wrapped={wrapped}");
+    }
+}
+
+#[test]
+fn modal_find_rows_follow_layout_for_wide_graphemes() {
+    let source = wide_grapheme_find_source();
     let content = content::TextContent::from(source.clone());
     for width in [1_u16, 2, 3, 5, 8, 80] {
         for wrapped in [false, true] {
