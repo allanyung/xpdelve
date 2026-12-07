@@ -6880,3 +6880,95 @@ fn upgrade_projection_cache_drops_a_replaced_snapshot() {
     );
     assert_eq!(app.upgrade_available_count(), 0);
 }
+
+const PLAN_AREA: Rect = Rect::new(0, 0, 100, 16);
+
+type Mutation = (&'static str, fn(&mut App));
+
+fn cached_plan(app: &App, area: Rect) -> Arc<TablePlan> {
+    tree_table_plan(app, area, &app.visible_shared()).unwrap()
+}
+
+#[test]
+fn plan_cache_reuses_the_plan_while_inputs_are_unchanged() {
+    let app = app();
+    assert!(Arc::ptr_eq(
+        &cached_plan(&app, PLAN_AREA),
+        &cached_plan(&app, PLAN_AREA)
+    ));
+    assert!(Arc::ptr_eq(&app.visible_shared(), &app.visible_shared()));
+}
+
+#[test]
+fn plan_cache_rebuilds_when_any_plan_input_changes() {
+    let mutations: [Mutation; 8] = [
+        ("checkboxes", |app| {
+            let identity = app.selected_node().unwrap().identity.clone();
+            app.marked.insert(identity, None);
+        }),
+        ("logical name", |app| app.show_logical_name = true),
+        ("external name", |app| app.show_external_name = true),
+        ("management policies", |app| {
+            app.show_management_policies = true;
+        }),
+        ("short", |app| app.config.ui.short = true),
+        ("ascii", |app| app.config.ui.ascii = true),
+        ("upgrade view", |app| app.upgrade_view = true),
+        ("extra columns", |app| {
+            app.config.extra_columns = toml::from_str::<Config>(
+                "[[extra_columns.Root]]\nname = \"VALUE\"\npath = \"/status/value\"\n",
+            )
+            .unwrap()
+            .extra_columns;
+        }),
+    ];
+    for (name, mutate) in mutations {
+        let mut app = app();
+        let before = cached_plan(&app, PLAN_AREA);
+        mutate(&mut app);
+        let after = cached_plan(&app, PLAN_AREA);
+        assert!(!Arc::ptr_eq(&before, &after), "{name} did not rebuild");
+        assert!(Arc::ptr_eq(&after, &cached_plan(&app, PLAN_AREA)));
+    }
+
+    let app = app();
+    let before = cached_plan(&app, PLAN_AREA);
+    assert!(!Arc::ptr_eq(
+        &before,
+        &cached_plan(&app, Rect::new(0, 0, 80, 16))
+    ));
+}
+
+#[test]
+fn visible_cache_rebuilds_when_any_visibility_input_changes() {
+    let mutations: [Mutation; 5] = [
+        ("filter", |app| app.filter = "child".into()),
+        ("kind", |app| {
+            app.kind_filter = Some(resource_kind("", "Child"));
+        }),
+        ("health", |app| app.health_filter = HealthFilter::Unhealthy),
+        ("collapse", |app| {
+            let identity = app.selected_node().unwrap().identity.clone();
+            app.collapsed.insert(identity);
+        }),
+        ("exclusions", |app| {
+            app.excluded_kinds.insert(resource_kind("", "Child"));
+        }),
+    ];
+    for (name, mutate) in mutations {
+        let mut app = app();
+        let before = app.visible_shared();
+        mutate(&mut app);
+        let after = app.visible_shared();
+        assert!(!Arc::ptr_eq(&before, &after), "{name} did not rebuild");
+        assert!(Arc::ptr_eq(&after, &app.visible_shared()));
+    }
+}
+
+#[test]
+fn plan_cache_rebuilds_when_the_visible_rows_change() {
+    let mut app = app();
+    let before = cached_plan(&app, PLAN_AREA);
+    app.filter = "child".into();
+    assert!(!Arc::ptr_eq(&before, &cached_plan(&app, PLAN_AREA)));
+}

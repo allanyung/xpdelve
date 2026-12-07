@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use super::cache::lock;
+use super::cache::PlanFlags;
 use super::selection::*;
 use super::state::chosen_finalizers;
 use super::upgrade::UpgradeInfo;
@@ -724,80 +724,18 @@ impl TreeHorizontalLayout {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct PlanFlags {
-    available: usize,
-    package: bool,
-    short: bool,
-    ascii: bool,
-    upgrade: bool,
-    checkboxes: bool,
-    logical_name: bool,
-    external_name: bool,
-    management_policies: bool,
-}
-
-/// A built `TablePlan` with every input it depends on, so it is reused until one changes.
-pub(super) struct PlanEntry {
-    snapshot: Arc<Snapshot>,
-    visible: Vec<usize>,
-    flags: PlanFlags,
-    extra_columns: BTreeMap<String, Vec<ExtraColumnConfig>>,
-    plan: Arc<TablePlan>,
-}
-
-pub(super) fn tree_table_plan(app: &App, area: Rect, visible: &[usize]) -> Option<Arc<TablePlan>> {
+pub(super) fn tree_table_plan(
+    app: &App,
+    area: Rect,
+    visible: &Arc<Vec<usize>>,
+) -> Option<Arc<TablePlan>> {
     let snapshot = app.snapshot.as_ref()?;
-    let flags = PlanFlags {
-        available: area.width.saturating_sub(2) as usize,
-        package: snapshot.nodes.first().is_some_and(|node| node.is_package) && !app.upgrade_view,
-        short: app.config.ui.short,
-        ascii: app.config.ui.ascii,
-        upgrade: app.upgrade_view,
-        checkboxes: !app.active_marks().is_empty(),
-        logical_name: app.show_logical_name,
-        external_name: app.show_external_name,
-        management_policies: app.show_management_policies,
-    };
-    let mut slot = lock(&app.frame_cache.plan);
-    if let Some(entry) = slot.as_ref()
-        && Arc::ptr_eq(&entry.snapshot, snapshot)
-        && entry.flags == flags
-        && entry.visible == visible
-        && entry.extra_columns == app.config.extra_columns
-    {
-        return Some(Arc::clone(&entry.plan));
-    }
-    let plan = Arc::new(
-        TablePlan::new(
-            snapshot,
-            visible,
-            flags.available,
-            flags.package,
-            flags.short,
-            flags.ascii,
-        )
-        .with_upgrade(flags.upgrade)
-        .with_checkboxes(flags.checkboxes)
-        .with_optional_columns(
-            flags.logical_name,
-            flags.external_name,
-            flags.management_policies,
-        )
-        .with_extra_columns(columns::resolve(
-            &app.config.extra_columns,
-            snapshot,
-            visible,
-        )),
-    );
-    *slot = Some(PlanEntry {
-        snapshot: Arc::clone(snapshot),
-        visible: visible.to_vec(),
-        flags,
-        extra_columns: app.config.extra_columns.clone(),
-        plan: Arc::clone(&plan),
-    });
-    Some(plan)
+    Some(app.frame_cache.plan(
+        snapshot,
+        visible,
+        PlanFlags::of(app, snapshot, area),
+        &app.config.extra_columns,
+    ))
 }
 
 pub(super) fn rendered_tree(app: &App, area: Rect) -> Option<RenderedTree> {
@@ -808,7 +746,7 @@ pub(super) fn rendered_tree(app: &App, area: Rect) -> Option<RenderedTree> {
 fn build_rendered_tree(
     app: &App,
     area: Rect,
-    visible: &[usize],
+    visible: &Arc<Vec<usize>>,
     with_content: bool,
 ) -> Option<RenderedTree> {
     let snapshot = app.snapshot.as_ref()?;
@@ -1092,6 +1030,30 @@ impl TablePlan {
     fn with_extra_columns(mut self, columns: Vec<ExtraColumn>) -> Self {
         self.extra_columns = columns;
         self
+    }
+
+    pub(super) fn from_flags(
+        snapshot: &Snapshot,
+        visible: &[usize],
+        flags: &PlanFlags,
+        extra_columns: &BTreeMap<String, Vec<ExtraColumnConfig>>,
+    ) -> Self {
+        Self::new(
+            snapshot,
+            visible,
+            flags.available,
+            flags.package,
+            flags.short,
+            flags.ascii,
+        )
+        .with_upgrade(flags.upgrade)
+        .with_checkboxes(flags.checkboxes)
+        .with_optional_columns(
+            flags.logical_name,
+            flags.external_name,
+            flags.management_policies,
+        )
+        .with_extra_columns(columns::resolve(extra_columns, snapshot, visible))
     }
 
     /// Drops each optional name column that is not shown.
