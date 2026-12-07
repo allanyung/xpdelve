@@ -4604,16 +4604,21 @@ fn modal_find_rows_follow_layout_for_wide_graphemes() {
 #[test]
 fn modal_find_rows_invalidate_for_query_width_and_wrap() {
     let content = content::TextContent::from("alpha beta gamma\nbeta\ngamma beta");
-    let first = content.match_rows("beta", 80, true).unwrap();
-    assert_eq!(&*first, &[0, 1, 2]);
-    assert!(Arc::ptr_eq(
-        &first,
-        &content.match_rows("beta", 80, true).unwrap()
-    ));
+    assert_eq!(&*content.match_rows("beta", 80, true).unwrap(), &[0, 1, 2]);
     assert_eq!(&*content.match_rows("gamma", 80, true).unwrap(), &[0, 2]);
     assert_eq!(&*content.match_rows("gamma", 6, true).unwrap(), &[0, 4]);
     assert_eq!(&*content.match_rows("gamma", 6, false).unwrap(), &[0, 2]);
     assert!(content.match_rows("", 80, true).is_none());
+}
+
+#[test]
+fn modal_find_rows_are_reused_for_an_unchanged_query_width_and_wrap() {
+    let content = content::TextContent::from("alpha beta gamma\nbeta\ngamma beta");
+    let first = content.match_rows("beta", 80, true).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &content.match_rows("beta", 80, true).unwrap()
+    ));
 }
 
 fn reference_selection_point(
