@@ -295,9 +295,8 @@ fn resource_details_support_long_safe_text_scrolling_and_search() {
     assert!(
         matches!(&app.modal, Some(Modal::Text { state, .. }) if state.query == "needle" && state.vertical_scroll > 40)
     );
-    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    assert!(terminal.backend().to_string().contains("needle"));
+    let rendered = render_to_string(&app, 100, 20);
+    assert!(rendered.contains("needle"));
 }
 
 #[test]
@@ -608,10 +607,7 @@ fn skin_palette_command_opens_the_skin_picker() {
         app.modal,
         Some(Modal::SkinPicker { selected: 0, .. })
     ));
-    let backend = TestBackend::new(80, 24);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 80, 24);
     assert!(rendered.contains("Skins"));
     assert!(rendered.contains("catppuccin-mocha"));
     assert!(rendered.contains("nord"));
@@ -827,9 +823,7 @@ fn reload_error_modal_wraps_scrolls_and_fits_small_terminals() {
         app.modal,
         Some(Modal::Text { ref state, .. }) if state.vertical_scroll == 1
     ));
-    let backend = TestBackend::new(area.width, area.height);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
+    render_to_string(&app, area.width, area.height);
 }
 
 #[tokio::test]
@@ -1418,10 +1412,7 @@ fn resource_not_found_renders_empty_panel_and_retry_legend() {
     app.cli.namespace = Some("apps".into());
     app.cli.context = Some("development".into());
     app.apply_resource_not_found();
-    let backend = TestBackend::new(100, 20);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 100, 20);
     assert!(rendered.contains("Resource not found"));
     assert!(rendered.contains("Widget/example could not be found in namespace apps."));
     assert!(rendered.contains("It may have been deleted"));
@@ -1451,15 +1442,8 @@ fn missing_state_can_show_a_distinct_manual_retry_failure() {
     let mut app = app();
     app.apply_resource_not_found();
     app.status = "trace command timed out".into();
-    let backend = TestBackend::new(100, 20);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    assert!(
-        terminal
-            .backend()
-            .to_string()
-            .contains("trace command timed out")
-    );
+    let rendered = render_to_string(&app, 100, 20);
+    assert!(rendered.contains("trace command timed out"));
 }
 
 fn app_with_extra_columns() -> App {
@@ -1593,12 +1577,7 @@ fn extra_columns_work_in_package_tables() {
             &app.visible_shared(),
         )
         .unwrap();
-        assert_eq!(
-            plan.header().width() + 1,
-            plan.horizontal_layout(0).pinned_width
-                + plan.horizontal_layout(0).content_width
-                + plan.horizontal_layout(0).right_pinned_width
-        );
+        assert_header_matches_layout(&plan);
     }
 }
 
@@ -1721,12 +1700,7 @@ fn logical_name_is_the_first_scrollable_column_in_all_table_modes() {
                     logical_name
                 );
                 let plan = tree_table_plan(&app, tree, &app.visible_shared()).unwrap();
-                assert_eq!(
-                    plan.header().width() + 1,
-                    rendered.horizontal.pinned_width
-                        + rendered.horizontal.content_width
-                        + rendered.horizontal.right_pinned_width
-                );
+                assert_header_matches_layout(&plan);
                 let narrow = resource_tree_area(Rect::new(0, 0, 50, 16)).unwrap();
                 let before = rendered_tree(&app, narrow).unwrap();
                 app.resource_horizontal_scroll = 4;
@@ -1822,12 +1796,7 @@ fn logical_name_toggle_removes_the_column_and_preserves_pinned_regions() {
                     "logical-resource".len() + 2
                 );
                 let plan = tree_table_plan(&app, tree, &app.visible_shared()).unwrap();
-                assert_eq!(
-                    plan.header().width() + 1,
-                    hidden.horizontal.pinned_width
-                        + hidden.horizontal.content_width
-                        + hidden.horizontal.right_pinned_width
-                );
+                assert_header_matches_layout(&plan);
                 let right = hidden.horizontal.pinned_width + hidden.horizontal.viewport_width;
                 let pinned = hidden.horizontal.pinned_width;
                 let right_pinned = hidden.horizontal.right_pinned_width;
@@ -2034,13 +2003,7 @@ fn external_name_column_order_and_toggle_preserve_pinned_regions_in_all_modes() 
 
 #[test]
 fn external_name_visibility_uses_config_and_reload_applies_only_changed_values() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    std::fs::write(&path, "[ui]\nshow_external_name = true\n").unwrap();
-    let cli = Cli::parse_from(["xpdelve", "--config", path.to_str().unwrap(), "Root/root"]);
-    let config = Config::load(&cli).unwrap();
-    let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
-    let mut app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
+    let (_directory, path, mut app) = app_from_config_file("[ui]\nshow_external_name = true\n");
     let area = Rect::new(0, 0, 100, 16);
     assert!(app.show_external_name);
     assert!(!app.show_logical_name);
@@ -2454,11 +2417,7 @@ fn modal_search_shows_prompt_term_and_current_match_count() {
     let mut app = app();
     let area = Rect::new(0, 0, 120, 20);
     yaml_modal(&mut app, numbered_matches());
-    let draw = |app: &App| {
-        let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
-        terminal.draw(|frame| render(frame, app)).unwrap();
-        terminal.backend().to_string()
-    };
+    let draw = |app: &App| render_to_string(app, 120, 20);
 
     press(&mut app, KeyCode::Char('/'), area);
     type_keys(&mut app, "alpha", area);
@@ -2708,12 +2667,7 @@ fn tree_thumbwheel_and_shift_wheel_scroll_columns() {
     let area = Rect::new(0, 0, 50, 16);
     let tree = resource_tree_area(area).unwrap();
     let before = rendered_tree(&app, tree).unwrap().lines;
-    let event = MouseEvent {
-        kind: MouseEventKind::ScrollRight,
-        column: 20,
-        row: 3,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = mouse_at(MouseEventKind::ScrollRight, 20, 3);
     app.handle_mouse(event, area);
     let after = rendered_tree(&app, tree).unwrap().lines;
     assert_ne!(after, before);
@@ -2861,12 +2815,7 @@ fn tree_vertical_wheel_moves_selection_scrolls_and_clamps() {
     app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
     let area = Rect::new(0, 0, 50, 10);
     let tree_area = resource_tree_area(area).unwrap();
-    let event = MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: tree_area.x + 1,
-        row: tree_area.y + 2,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = mouse_at(MouseEventKind::ScrollDown, tree_area.x + 1, tree_area.y + 2);
     app.handle_mouse(
         MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -2915,12 +2864,7 @@ fn tree_vertical_wheel_moves_selection_scrolls_and_clamps() {
 fn tree_vertical_wheel_ignores_outside_pointer_and_blocked_views() {
     let mut app = app();
     let area = Rect::new(0, 0, 50, 16);
-    let event = MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: 20,
-        row: 3,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = mouse_at(MouseEventKind::ScrollDown, 20, 3);
     app.handle_mouse(MouseEvent { row: 0, ..event }, area);
     app.handle_mouse(
         MouseEvent {
@@ -2945,12 +2889,7 @@ fn tree_vertical_wheel_ignores_outside_pointer_and_blocked_views() {
 fn tree_horizontal_wheel_ignores_other_views_and_outside_pointer() {
     let mut app = app();
     let area = Rect::new(0, 0, 50, 16);
-    let event = MouseEvent {
-        kind: MouseEventKind::ScrollRight,
-        column: 20,
-        row: 3,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = mouse_at(MouseEventKind::ScrollRight, 20, 3);
     app.handle_mouse(MouseEvent { row: 0, ..event }, area);
     app.handle_mouse(
         MouseEvent {
@@ -2991,15 +2930,10 @@ fn tree_scrolled_drag_copies_object_middle_and_status_text() {
     let area = Rect::new(0, 0, 50, 16);
     press(&mut app, KeyCode::Char('l'), area);
     let tree_area = resource_tree_area(area).unwrap();
-    let body = Block::default().borders(Borders::ALL).inner(tree_area);
+    let body = tree_body(area);
     let rendered = rendered_tree(&app, tree_area).unwrap();
     assert!(rendered.lines[1].trim_end().ends_with("Deleted"));
-    let mouse = |kind, column| MouseEvent {
-        kind,
-        column,
-        row: body.y + 1,
-        modifiers: KeyModifiers::NONE,
-    };
+    let mouse = |kind, column| mouse_at(kind, column, body.y + 1);
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), body.x), area);
     app.handle_mouse(
         mouse(MouseEventKind::Drag(MouseButton::Left), body.right() - 1),
@@ -3012,15 +2946,7 @@ fn tree_scrolled_drag_copies_object_middle_and_status_text() {
         )),
         Some(rendered.lines[1].clone())
     );
-    app.handle_mouse(
-        MouseEvent {
-            kind: MouseEventKind::ScrollRight,
-            column: body.x,
-            row: body.y,
-            modifiers: KeyModifiers::NONE,
-        },
-        area,
-    );
+    app.handle_mouse(mouse_at(MouseEventKind::ScrollRight, body.x, body.y), area);
     assert!(app.tree_selection.is_none());
 }
 
@@ -3845,12 +3771,7 @@ fn help_mouse_wheel_scrolls_and_clamps_without_a_snapshot() {
     assert!(app.captures_mouse());
     let area = Rect::new(0, 0, 100, 24);
     let help_area = centered(area, 72, 20);
-    let event = MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: help_area.x + 1,
-        row: help_area.y + 1,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = mouse_at(MouseEventKind::ScrollDown, help_area.x + 1, help_area.y + 1);
     app.handle_mouse(
         MouseEvent {
             column: 0,
@@ -3921,12 +3842,7 @@ fn content_mouse_wheel_scrolls_visual_rows_and_clamps() {
                 },
                 selection: None,
             });
-            let event = MouseEvent {
-                kind: MouseEventKind::ScrollDown,
-                column: body.x,
-                row: body.y,
-                modifiers: KeyModifiers::NONE,
-            };
+            let event = mouse_at(MouseEventKind::ScrollDown, body.x, body.y);
             app.handle_mouse(
                 MouseEvent {
                     row: area.bottom(),
@@ -4010,12 +3926,7 @@ fn content_mouse_drag_copies_selected_source_text() {
             selection: None,
         });
         let body = content_modal_body(area, content_kind);
-        let mouse = |kind, column| MouseEvent {
-            kind,
-            column: body.x + column,
-            row: body.y,
-            modifiers: KeyModifiers::NONE,
-        };
+        let mouse = |kind, column| mouse_at(kind, body.x + column, body.y);
 
         assert_eq!(
             copied_mouse_text(
@@ -4085,12 +3996,7 @@ fn content_drag_auto_scrolls_both_directions_and_copies_offscreen_text() {
                     state,
                     selection: None,
                 });
-                let mouse = |kind, row| MouseEvent {
-                    kind,
-                    column: body.x,
-                    row,
-                    modifiers: KeyModifiers::NONE,
-                };
+                let mouse = |kind, row| mouse_at(kind, body.x, row);
                 let start_row = body.y + body.height / 2;
                 // Drag beyond the body, then hold still: no further mouse events.
                 let edge = if upwards { body.y - 1 } else { body.bottom() };
@@ -4171,12 +4077,7 @@ fn content_drag_stops_scrolling_inside_body_and_on_key_or_document_change() {
         selection: None,
     });
     let body = content_modal_body(area, kind);
-    let mouse = |kind, row| MouseEvent {
-        kind,
-        column: body.x,
-        row,
-        modifiers: KeyModifiers::NONE,
-    };
+    let mouse = |kind, row| mouse_at(kind, body.x, row);
     app.handle_mouse(
         mouse(MouseEventKind::Down(MouseButton::Left), body.y + 1),
         area,
@@ -4225,12 +4126,7 @@ fn content_wheel_preserves_drag_anchor_and_extends_copied_text() {
         selection: None,
     });
     let body = content_modal_body(area, kind);
-    let mouse = |kind, row| MouseEvent {
-        kind,
-        column: body.x,
-        row,
-        modifiers: KeyModifiers::NONE,
-    };
+    let mouse = |kind, row| mouse_at(kind, body.x, row);
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), body.y), area);
     app.handle_mouse(
         mouse(MouseEventKind::Drag(MouseButton::Left), body.y + 2),
@@ -4282,12 +4178,7 @@ fn content_mouse_click_does_not_copy_text() {
     });
     let area = Rect::new(0, 0, 40, 10);
     let body = content_modal_body(area, ContentKind::Yaml);
-    let mouse = |kind| MouseEvent {
-        kind,
-        column: body.x,
-        row: body.y,
-        modifiers: KeyModifiers::NONE,
-    };
+    let mouse = |kind| mouse_at(kind, body.x, body.y);
 
     assert_eq!(
         copied_mouse_text(app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left)), area)),
@@ -4303,14 +4194,8 @@ fn content_mouse_click_does_not_copy_text() {
 fn tree_mouse_drag_copies_displayed_text() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let tree_area = resource_tree_area(area).unwrap();
-    let body = Block::default().borders(Borders::ALL).inner(tree_area);
-    let mouse = |kind, column| MouseEvent {
-        kind,
-        column: body.x + column,
-        row: body.y + 1,
-        modifiers: KeyModifiers::NONE,
-    };
+    let body = tree_body(area);
+    let mouse = |kind, column| mouse_at(kind, body.x + column, body.y + 1);
 
     assert_eq!(
         copied_mouse_text(
@@ -4337,14 +4222,9 @@ fn tree_refresh_does_not_interrupt_mouse_selection() {
         let mut app = app();
         let area = Rect::new(0, 0, 80, 12);
         let tree_area = resource_tree_area(area).unwrap();
-        let body = Block::default().borders(Borders::ALL).inner(tree_area);
+        let body = tree_body(area);
         let original = rendered_tree(&app, tree_area).unwrap().content;
-        let mouse = |kind, column| MouseEvent {
-            kind,
-            column: body.x + column,
-            row: body.y + 1,
-            modifiers: KeyModifiers::NONE,
-        };
+        let mouse = |kind, column| mouse_at(kind, body.x + column, body.y + 1);
         let snapshot = app.snapshot.as_ref().unwrap().as_ref().clone();
 
         app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 2), area);
@@ -4391,15 +4271,8 @@ fn tree_refresh_does_not_interrupt_mouse_selection() {
 fn completed_tree_selection_survives_unchanged_refresh() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let body = Block::default()
-        .borders(Borders::ALL)
-        .inner(resource_tree_area(area).unwrap());
-    let mouse = |kind, column| MouseEvent {
-        kind,
-        column: body.x + column,
-        row: body.y + 1,
-        modifiers: KeyModifiers::NONE,
-    };
+    let body = tree_body(area);
+    let mouse = |kind, column| mouse_at(kind, body.x + column, body.y + 1);
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 2), area);
     app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 5), area);
     app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 5), area);
@@ -4436,14 +4309,8 @@ fn tree_mouse_click_selects_resource_row_without_copying() {
 fn tree_mouse_double_click_opens_yaml_for_clicked_resource() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let tree_area = resource_tree_area(area).unwrap();
-    let body = Block::default().borders(Borders::ALL).inner(tree_area);
-    let mouse = |kind| MouseEvent {
-        kind,
-        column: body.x,
-        row: body.y + 2,
-        modifiers: KeyModifiers::NONE,
-    };
+    let body = tree_body(area);
+    let mouse = |kind| mouse_at(kind, body.x, body.y + 2);
 
     for _ in 0..2 {
         assert!(
@@ -4464,14 +4331,12 @@ fn tree_mouse_double_click_opens_yaml_for_clicked_resource() {
 fn tree_right_click_opens_context_menu_for_clicked_resource() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let tree_area = resource_tree_area(area).unwrap();
-    let body = Block::default().borders(Borders::ALL).inner(tree_area);
-    let mouse = MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Right),
-        column: body.x + 4,
-        row: body.y + 2,
-        modifiers: KeyModifiers::NONE,
-    };
+    let body = tree_body(area);
+    let mouse = mouse_at(
+        MouseEventKind::Down(MouseButton::Right),
+        body.x + 4,
+        body.y + 2,
+    );
 
     assert!(app.handle_mouse(mouse, area).is_none());
     let Some(Modal::ContextMenu {
@@ -4528,12 +4393,7 @@ fn context_menu_options_dispatch_matching_actions() {
 fn click_context_item(app: &mut App, area: Rect, item: usize) -> Option<UiAction> {
     let menu = context_menu_area(area, 10, 3);
     let inner = Block::default().borders(Borders::ALL).inner(menu);
-    let click = |kind| MouseEvent {
-        kind,
-        column: inner.x,
-        row: inner.y + item as u16,
-        modifiers: KeyModifiers::NONE,
-    };
+    let click = |kind| mouse_at(kind, inner.x, inner.y + item as u16);
     assert!(
         app.handle_mouse(click(MouseEventKind::Down(MouseButton::Left)), area)
             .is_none()
@@ -4545,17 +4405,8 @@ fn click_context_item(app: &mut App, area: Rect, item: usize) -> Option<UiAction
 fn context_menu_lists_inspection_before_actions_with_a_state_aware_pause_label() {
     for (paused, label) in [(false, "Pause"), (true, "Unpause")] {
         let mut app = app();
-        app.modal = Some(Modal::ContextMenu {
-            target: app.selected_target().unwrap(),
-            paused,
-            items: context_menu_items(paused),
-            column: 10,
-            row: 3,
-            pressed: None,
-        });
-        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
-        terminal.draw(|frame| render(frame, &app)).unwrap();
-        let rendered = terminal.backend().to_string();
+        open_context_menu(&mut app, paused);
+        let rendered = render_to_string(&app, 80, 16);
         let position = |text: &str| rendered.find(text).unwrap_or_else(|| panic!("{text}"));
         assert!(position("YAML") < position("Status"));
         assert!(position("Status") < position("Events"));
@@ -4576,25 +4427,11 @@ fn context_menu_mutations_respect_read_only() {
     ] {
         let mut app = app();
         app.config.read_only = true;
-        app.modal = Some(Modal::ContextMenu {
-            target: app.selected_target().unwrap(),
-            paused: false,
-            items: context_menu_items(false),
-            column: 10,
-            row: 3,
-            pressed: None,
-        });
+        open_context_menu(&mut app, false);
         assert!(click_context_item(&mut app, area, item).is_none());
         assert!(app.status.contains(message), "{}", app.status);
         // Inspection items stay available.
-        app.modal = Some(Modal::ContextMenu {
-            target: app.selected_target().unwrap(),
-            paused: false,
-            items: context_menu_items(false),
-            column: 10,
-            row: 3,
-            pressed: None,
-        });
+        open_context_menu(&mut app, false);
         assert!(matches!(
             click_context_item(&mut app, area, 0),
             Some(UiAction::Yaml(_))
@@ -4606,31 +4443,8 @@ fn context_menu_mutations_respect_read_only() {
 fn context_menu_status_opens_the_status_modal() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    app.modal = Some(Modal::ContextMenu {
-        target: app.selected_target().unwrap(),
-        paused: false,
-        items: context_menu_items(false),
-        column: 10,
-        row: 3,
-        pressed: None,
-    });
-    let menu = context_menu_area(area, 10, 3);
-    let inner = Block::default().borders(Borders::ALL).inner(menu);
-    let click = |kind| MouseEvent {
-        kind,
-        column: inner.x,
-        row: inner.y + 1,
-        modifiers: KeyModifiers::NONE,
-    };
-
-    assert!(
-        app.handle_mouse(click(MouseEventKind::Down(MouseButton::Left)), area)
-            .is_none()
-    );
-    assert!(
-        app.handle_mouse(click(MouseEventKind::Up(MouseButton::Left)), area)
-            .is_none()
-    );
+    open_context_menu(&mut app, false);
+    assert!(click_context_item(&mut app, area, 1).is_none());
     let Some(Modal::Text { title, content, .. }) = &app.modal else {
         panic!("expected status modal");
     };
@@ -4650,12 +4464,7 @@ fn clicking_outside_context_menu_only_dismisses_it() {
         row: 3,
         pressed: None,
     });
-    let outside = |kind| MouseEvent {
-        kind,
-        column: 0,
-        row: 0,
-        modifiers: KeyModifiers::NONE,
-    };
+    let outside = |kind| mouse_at(kind, 0, 0);
 
     assert!(
         app.handle_mouse(outside(MouseEventKind::Down(MouseButton::Left)), area)
@@ -4974,12 +4783,7 @@ fn yaml_scroll_flood_escape_and_following_keys_do_not_scroll_the_tree() {
         Ok(Some("key: value\n".repeat(2_000))),
     );
     let area = Rect::new(0, 0, 50, 16);
-    let mouse = MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: 20,
-        row: 3,
-        modifiers: KeyModifiers::NONE,
-    };
+    let mouse = mouse_at(MouseEventKind::ScrollDown, 20, 3);
     let now = Instant::now();
     let mut input = WheelInput::default();
     for _ in 0..50_000 {
@@ -5231,9 +5035,7 @@ fn ctrl_d_lists_every_marked_resource_and_enter_deletes_them_all() {
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Up);
     ctrl(&mut app, 'd', Rect::new(0, 0, 100, 20));
-    let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 120, 24);
     assert!(rendered.contains("Delete 2 resources"));
     assert!(rendered.contains("Root/root"));
     assert!(rendered.contains("Child/child"));
@@ -5332,9 +5134,7 @@ fn p_on_uniform_marks_applies_one_direction_and_mixed_marks_ask() {
             ..
         })
     ));
-    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 100, 20);
     assert!(rendered.contains("1 paused, 1 not paused"));
     assert!(rendered.contains("Pause all"));
     key(&mut app, KeyCode::Down);
@@ -5388,9 +5188,7 @@ fn paused_footer_and_help_describe_space_and_p_only() {
     assert!(HELP_LINES.iter().any(|line| line.contains("Space")));
     assert!(!HELP_LINES.iter().any(|line| line.contains("p / u")));
     let app = app();
-    let mut terminal = Terminal::new(TestBackend::new(240, 16)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 240, 16);
     assert!(rendered.contains("Space:mark"));
     assert!(rendered.contains("p:pause"));
     assert!(!rendered.contains("u:unpause"));
@@ -5443,9 +5241,7 @@ fn finalizer_picker_combines_names_with_counts_and_selects_nothing() {
         &vec![("a.io/one".to_owned(), 2), ("b.io/two".to_owned(), 1)]
     );
     assert!(selected.is_empty());
-    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 120, 30);
     assert!(rendered.contains("Remove finalizers · 3 resources"));
     assert!(rendered.contains("1 without finalizers will be skipped"));
     assert!(rendered.contains("a.io/one  (2 resources)"));
@@ -5467,9 +5263,7 @@ fn finalizer_review_is_required_and_lists_exact_changes() {
     key(&mut app, KeyCode::Char(' '));
     assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
     assert!(matches!(app.modal, Some(Modal::FinalizerReview { .. })));
-    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 120, 30);
     assert!(rendered.contains("Review finalizer removal"));
     assert!(rendered.contains("Remove: a.io/one"));
     assert!(rendered.contains("Keep:   b.io/two"));
@@ -5528,25 +5322,15 @@ fn finalizer_removal_reports_missing_finalizers_and_respects_read_only() {
 fn clicking_a_checkbox_toggles_that_resource_without_moving_the_cursor() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let body = Block::default()
-        .borders(Borders::ALL)
-        .inner(resource_tree_area(area).unwrap());
+    let body = tree_body(area);
     let click = |app: &mut App, column: u16, row: u16| {
         for kind in [
             MouseEventKind::Down(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
         ] {
             assert!(
-                app.handle_mouse(
-                    MouseEvent {
-                        kind,
-                        column,
-                        row,
-                        modifiers: KeyModifiers::NONE,
-                    },
-                    area,
-                )
-                .is_none()
+                app.handle_mouse(mouse_at(kind, column, row), area,)
+                    .is_none()
             );
         }
     };
@@ -5787,9 +5571,7 @@ fn upgrade_review_applies_only_after_enter_and_respects_read_only() {
         panic!("expected review");
     };
     assert_eq!(plans.len(), 1);
-    let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 120, 24);
     assert!(rendered.contains("Apply revision update"));
     assert!(rendered.contains("XDb/old"));
     assert!(rendered.contains("1 -> 3  db"));
@@ -5865,23 +5647,13 @@ fn upgrade_checkbox_click_toggles_only_eligible_rows() {
     key(&mut app, KeyCode::Char('a'));
     assert_eq!(app.upgrade_marked.len(), 1);
     let area = Rect::new(0, 0, 100, 20);
-    let body = Block::default()
-        .borders(Borders::ALL)
-        .inner(resource_tree_area(area).unwrap());
+    let body = tree_body(area);
     for row in [2, 1] {
         for kind in [
             MouseEventKind::Down(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
         ] {
-            app.handle_mouse(
-                MouseEvent {
-                    kind,
-                    column: body.x + 1,
-                    row: body.y + row,
-                    modifiers: KeyModifiers::NONE,
-                },
-                area,
-            );
+            app.handle_mouse(mouse_at(kind, body.x + 1, body.y + row), area);
         }
         // Row 2 is not eligible, so the mark count only changes for row 1.
         assert_eq!(app.upgrade_marked.len(), usize::from(row == 2));
@@ -5913,9 +5685,7 @@ fn upgrade_review_keeps_revisions_visible_for_long_names() {
     app.modal = Some(Modal::UpgradeReview {
         plans: vec![plan.clone(), plan],
     });
-    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 120, 30);
     assert!(rendered.contains("10 -> 11"), "{rendered}");
     assert!(
         rendered.contains("XFinOpsDashboardContent/e2e-"),
@@ -5997,9 +5767,7 @@ fn reentering_the_upgrade_view_shows_cached_results_while_refreshing() {
     app.revisions.begin_refresh();
     assert!(app.revisions.is_refreshing());
     assert_eq!(first_state(&app), UpgradeState::Available);
-    let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 140, 20);
     assert!(rendered.contains("1 available · refreshing"), "{rendered}");
     assert!(rendered.contains("Available ↑"));
     assert!(!rendered.contains("Checking"));
@@ -6032,14 +5800,8 @@ fn failed_refresh_keeps_cached_results_and_says_so() {
     assert!(!app.revisions.is_refreshing());
     assert_eq!(app.revisions.error(), Some("connection refused"));
     assert!(app.status.contains("showing cached results"));
-    let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    assert!(
-        terminal
-            .backend()
-            .to_string()
-            .contains("cached, refresh failed")
-    );
+    let rendered = render_to_string(&app, 140, 20);
+    assert!(rendered.contains("cached, refresh failed"));
 
     // Without a cache a failure shows as unavailable.
     let mut app = app_for_upgrades();
@@ -6226,16 +5988,13 @@ fn reconcile_completion_clears_only_the_normal_marks() {
 }
 
 fn right_click(app: &mut App, area: Rect, row_offset: u16) {
-    let body = Block::default()
-        .borders(Borders::ALL)
-        .inner(resource_tree_area(area).unwrap());
+    let body = tree_body(area);
     app.handle_mouse(
-        MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Right),
-            column: body.x + 8,
-            row: body.y + row_offset,
-            modifiers: KeyModifiers::NONE,
-        },
+        mouse_at(
+            MouseEventKind::Down(MouseButton::Right),
+            body.x + 8,
+            body.y + row_offset,
+        ),
         area,
     );
 }
@@ -6257,12 +6016,7 @@ fn click_menu_label(app: &mut App, area: Rect, label: &str) -> Option<UiAction> 
     let index = items.iter().position(|(_, text)| *text == label).unwrap();
     let menu = context_menu_area_with(area, *column, *row, items);
     let inner = Block::default().borders(Borders::ALL).inner(menu);
-    let event = |kind| MouseEvent {
-        kind,
-        column: inner.x,
-        row: inner.y + index as u16,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = |kind| mouse_at(kind, inner.x, inner.y + index as u16);
     app.handle_mouse(event(MouseEventKind::Down(MouseButton::Left)), area);
     app.handle_mouse(event(MouseEventKind::Up(MouseButton::Left)), area)
 }
@@ -6289,9 +6043,8 @@ fn upgrade_view_menu_has_only_inspection_and_upgrade_actions() {
     for removed in ["Edit", "Pause", "Unpause", "Reconcile"] {
         assert!(!menu_labels(&app).contains(&removed));
     }
-    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    assert!(terminal.backend().to_string().contains("Review upgrade"));
+    let rendered = render_to_string(&app, 100, 20);
+    assert!(rendered.contains("Review upgrade"));
 
     // Without an available upgrade (up to date) only inspection remains.
     app.modal = None;
@@ -6547,8 +6300,8 @@ fn compact_object_keeps_guides_whole_and_shortens_the_label_middle() {
     assert!(compact_object("          ", label, 12).contains('…'));
 }
 
-fn render_to_string(app: &App, width: u16) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+fn render_to_string(app: &App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| render(frame, app)).unwrap();
     terminal.backend().to_string()
 }
@@ -6558,7 +6311,7 @@ fn sync_indicator_reflects_trace_state() {
     let mut app = app();
     assert_eq!(sync_indicator(&app).unwrap().0, "●");
     assert_eq!(sync_indicator(&app).unwrap().1, "live");
-    assert!(render_to_string(&app, 100).contains("● live"));
+    assert!(render_to_string(&app, 100, 20).contains("● live"));
 
     app.loading = true;
     app.spinner_frame = 1;
@@ -6566,7 +6319,7 @@ fn sync_indicator_reflects_trace_state() {
     assert_eq!((glyph, label), ("⣽", "live"));
     app.spinner_frame = 2;
     assert_eq!(sync_indicator(&app).unwrap().0, "⣻");
-    assert!(render_to_string(&app, 100).contains("⣻ live"));
+    assert!(render_to_string(&app, 100, 20).contains("⣻ live"));
     app.loading = false;
 
     app.paused = true;
@@ -6627,7 +6380,7 @@ fn header_no_longer_shows_activity_or_paused_and_status_survives_refresh() {
     app.loading = true;
     app.paused = true;
     app.status = "Deleted Child/child succeeded".into();
-    let rendered = render_to_string(&app, 100);
+    let rendered = render_to_string(&app, 100, 20);
     assert!(!rendered.contains("[refreshing]"));
     assert!(!rendered.contains("[paused]"));
     assert!(rendered.contains("paused"));
