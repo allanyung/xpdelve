@@ -5135,12 +5135,10 @@ fn batch_completion_clears_marks_and_reports_partial_failures() {
 #[test]
 fn paused_footer_and_help_describe_space_and_p_only() {
     assert!(HELP_LINES.iter().any(|line| line.contains("Space")));
-    assert!(!HELP_LINES.iter().any(|line| line.contains("p / u")));
     let app = app();
     let rendered = render_to_string(&app, 240, 16);
     assert!(rendered.contains("Space:mark"));
     assert!(rendered.contains("p:pause"));
-    assert!(!rendered.contains("u:unpause"));
     let footer = rendered.find("ctrl-d:delete").unwrap();
     assert!(footer < rendered.find("p:pause").unwrap());
     assert!(rendered.find("p:pause").unwrap() < rendered.find("f:reconcile").unwrap());
@@ -5879,12 +5877,6 @@ fn f_requests_reconcile_and_ctrl_f_starts_find() {
     };
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].identity.kind, "Child");
-    // Shift+F is unbound.
-    let shifted = app.handle_key(
-        KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT),
-        DEFAULT_AREA,
-    );
-    assert!(matches!(shifted, UiAction::None));
 
     let mut marked = app_for_upgrades();
     key(&mut marked, KeyCode::Char(' '));
@@ -5902,14 +5894,33 @@ fn f_requests_reconcile_and_ctrl_f_starts_find() {
 }
 
 #[test]
-fn ctrl_f_no_longer_pages_down_but_page_down_does() {
+fn removed_keybindings_stay_unbound() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
+
+    assert!(matches!(shift(&mut app, 'F', area), UiAction::None));
+    assert!(matches!(key(&mut app, KeyCode::Char('u')), UiAction::None));
+    assert_eq!(app.selection.visible_index, 0);
+
     ctrl(&mut app, 'f', area);
     assert_eq!(app.mode, InputMode::Find);
+    assert_eq!(app.selection.visible_index, 0);
     app.mode = InputMode::Normal;
     press(&mut app, KeyCode::PageDown, area);
     assert_eq!(app.selection.visible_index, 1);
+
+    ctrl(&mut app, 'b', area);
+    assert_eq!(app.selection.visible_index, 1);
+
+    let mut upgrades = app_for_upgrades();
+    assert!(matches!(
+        key(&mut upgrades, KeyCode::Char('u')),
+        UiAction::None
+    ));
+    assert!(!upgrades.upgrade_view);
+
+    assert!(!HELP_LINES.iter().any(|line| line.contains("p / u")));
+    assert!(!render_to_string(&app, 240, 16).contains("u:unpause"));
 }
 
 #[test]
@@ -6116,10 +6127,6 @@ fn ctrl_j_and_ctrl_k_page_while_plain_j_and_k_move_one_row() {
     assert_eq!(app.selection.visible_index, 0);
     // Ctrl+J is not Enter: no details or modal opens.
     assert!(app.modal.is_none());
-    // Ctrl+B no longer pages.
-    press(&mut app, KeyCode::Char('j'), area);
-    ctrl(&mut app, 'b', area);
-    assert_eq!(app.selection.visible_index, 1);
 }
 
 #[test]
@@ -6193,10 +6200,8 @@ fn open_upgrade(app: &mut App) -> UiAction {
 }
 
 #[test]
-fn upgrade_command_opens_the_view_and_u_is_unbound() {
+fn upgrade_command_opens_the_view() {
     let mut app = app_for_upgrades();
-    assert!(matches!(key(&mut app, KeyCode::Char('u')), UiAction::None));
-    assert!(!app.upgrade_view);
 
     // The command shows in the palette and matches by prefix.
     key(&mut app, KeyCode::Char(':'));
