@@ -3593,7 +3593,11 @@ fn yaml_modal_wraps_long_lines() {
         .draw(|frame| render_modal(frame, frame.area(), &modal, &theme))
         .unwrap();
 
-    assert!(terminal.backend().to_string().contains("uvwxyz"));
+    let rendered = terminal.backend().to_string();
+    let rows: Vec<&str> = rendered.lines().collect();
+    assert_eq!(rows[1], r#""│value:            │""#);
+    assert_eq!(rows[2], r#""│abcdefghijklmnopqr│""#);
+    assert_eq!(rows[3], r#""│stuvwxyz          │""#);
 }
 
 #[test]
@@ -3688,19 +3692,28 @@ fn yaml_modal_toggles_wrapping_and_scrolls_horizontally() {
         ContentKind::Yaml,
     ));
 
-    press(&mut app, KeyCode::Right, Rect::new(0, 0, 20, 8));
-    press(&mut app, KeyCode::Char('w'), Rect::new(0, 0, 20, 8));
-    press(&mut app, KeyCode::Right, Rect::new(0, 0, 20, 8));
-    press(&mut app, KeyCode::Right, Rect::new(0, 0, 20, 8));
-    press(&mut app, KeyCode::Left, Rect::new(0, 0, 20, 8));
-    press(&mut app, KeyCode::Char('l'), Rect::new(0, 0, 20, 8));
-    press(&mut app, KeyCode::Char('l'), Rect::new(0, 0, 20, 8));
-    press(&mut app, KeyCode::Char('h'), Rect::new(0, 0, 20, 8));
-
-    let Some(Modal::Text { state, .. }) = app.modal else {
-        panic!("expected text modal");
-    };
-    assert_eq!(state.horizontal_scroll, 8);
+    let area = Rect::new(0, 0, 20, 8);
+    let steps = [
+        (KeyCode::Right, true, 0),
+        (KeyCode::Char('w'), false, 0),
+        (KeyCode::Right, false, 4),
+        (KeyCode::Right, false, 8),
+        (KeyCode::Left, false, 4),
+        (KeyCode::Char('l'), false, 8),
+        (KeyCode::Char('l'), false, 12),
+        (KeyCode::Char('h'), false, 8),
+    ];
+    for (key, wrapped, horizontal_scroll) in steps {
+        press(&mut app, key, area);
+        let Some(Modal::Text { state, .. }) = &app.modal else {
+            panic!("expected text modal");
+        };
+        assert_eq!(
+            (state.wrapped, state.horizontal_scroll),
+            (wrapped, horizontal_scroll),
+            "after {key:?}"
+        );
+    }
 }
 
 #[test]
