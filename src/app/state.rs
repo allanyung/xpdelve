@@ -23,6 +23,15 @@ fn maybe_add_command(
     }
 }
 
+impl ProjectedNode {
+    pub(super) fn target(&self) -> Target {
+        Target {
+            identity: self.identity.clone(),
+            expected_uid: self.uid.clone(),
+        }
+    }
+}
+
 impl ActionKind {
     pub(super) fn label(&self, count: usize) -> String {
         let label = match self {
@@ -176,9 +185,7 @@ impl App {
     pub(super) fn palette_entries(&self) -> Vec<PaletteEntry> {
         let mut seen = HashSet::new();
         let mut kinds = self
-            .snapshot
-            .iter()
-            .flat_map(|snapshot| snapshot.nodes.iter())
+            .all_nodes()
             .map(|node| &node.resource_kind)
             .filter(|kind| seen.insert(*kind))
             .cloned()
@@ -243,9 +250,7 @@ impl App {
 
     pub(super) fn kind_filter_label(&self, kind: &ResourceKind) -> String {
         let groups = self
-            .snapshot
-            .iter()
-            .flat_map(|snapshot| snapshot.nodes.iter())
+            .all_nodes()
             .filter(|node| node.resource_kind.kind == kind.kind)
             .map(|node| node.resource_kind.group.as_str())
             .collect::<HashSet<_>>();
@@ -260,12 +265,7 @@ impl App {
 
     pub(super) fn exclusion_kinds(&self) -> Vec<ResourceKind> {
         let mut kinds = self.excluded_kinds.clone();
-        kinds.extend(
-            self.snapshot
-                .iter()
-                .flat_map(|snapshot| snapshot.nodes.iter())
-                .map(|node| node.resource_kind.clone()),
-        );
+        kinds.extend(self.all_nodes().map(|node| node.resource_kind.clone()));
         let mut kinds = kinds.into_iter().collect::<Vec<_>>();
         kinds.sort_by(|left, right| {
             (left.kind != "Usage")
@@ -424,10 +424,7 @@ impl App {
     }
 
     pub(super) fn selected_target(&self) -> Option<Target> {
-        self.selected_node().map(|node| Target {
-            identity: node.identity.clone(),
-            expected_uid: node.uid.clone(),
-        })
+        self.selected_node().map(ProjectedNode::target)
     }
 
     pub(super) fn toggle_mark(&mut self) {
@@ -484,25 +481,31 @@ impl App {
         if self.marked.is_empty() {
             return self.selected_node().into_iter().collect();
         }
+        self.marked_nodes(&self.marked)
+            .map(|(_, node)| node)
+            .collect()
+    }
+
+    pub(super) fn all_nodes(&self) -> impl Iterator<Item = &ProjectedNode> {
         self.snapshot
             .iter()
             .flat_map(|snapshot| snapshot.nodes.iter())
-            .filter(|node| self.marked.contains_key(&node.identity))
-            .collect()
+    }
+
+    /// The nodes whose identity is in `marks`, with their snapshot index, in tree order.
+    pub(super) fn marked_nodes<'a>(
+        &'a self,
+        marks: &'a HashMap<Identity, Option<String>>,
+    ) -> impl Iterator<Item = (usize, &'a ProjectedNode)> {
+        self.all_nodes()
+            .enumerate()
+            .filter(|(_, node)| marks.contains_key(&node.identity))
     }
 
     pub(super) fn action_targets(&self) -> Vec<(Target, bool)> {
         self.action_nodes()
             .into_iter()
-            .map(|node| {
-                (
-                    Target {
-                        identity: node.identity.clone(),
-                        expected_uid: node.uid.clone(),
-                    },
-                    node.paused,
-                )
-            })
+            .map(|node| (node.target(), node.paused))
             .collect()
     }
 
@@ -521,10 +524,7 @@ impl App {
             .action_nodes()
             .into_iter()
             .map(|node| FinalizerTarget {
-                target: Target {
-                    identity: node.identity.clone(),
-                    expected_uid: node.uid.clone(),
-                },
+                target: node.target(),
                 finalizers: node
                     .object
                     .pointer("/metadata/finalizers")

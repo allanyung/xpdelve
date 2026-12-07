@@ -230,6 +230,10 @@ fn spec_field<'a>(object: &'a Value, field: &str) -> Option<&'a Value> {
         .or_else(|| spec.get("crossplane")?.get(field))
 }
 
+fn spec_name<'a>(object: &'a Value, field: &str) -> Option<&'a str> {
+    spec_field(object, field)?.get("name")?.as_str()
+}
+
 /// Pure projection of one resource against the discovered revisions. The only upgrade
 /// offered is to the highest revision number of the Composition the resource already uses.
 pub(super) fn upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) -> UpgradeInfo {
@@ -243,10 +247,7 @@ pub(super) fn upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) 
 
 fn projected_upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) -> UpgradeInfo {
     let object = node.object.as_ref();
-    let Some(composition) = spec_field(object, "compositionRef")
-        .and_then(|reference| reference.get("name"))
-        .and_then(Value::as_str)
-    else {
+    let Some(composition) = spec_name(object, "compositionRef") else {
         return UpgradeInfo::of(UpgradeState::NotApplicable);
     };
     let Some(index) = &discovery.index else {
@@ -259,10 +260,7 @@ fn projected_upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) -
     if spec_field(object, "compositionUpdatePolicy").and_then(Value::as_str) != Some("Manual") {
         return UpgradeInfo::of(UpgradeState::Automatic);
     }
-    let Some(current_name) = spec_field(object, "compositionRevisionRef")
-        .and_then(|reference| reference.get("name"))
-        .and_then(Value::as_str)
-    else {
+    let Some(current_name) = spec_name(object, "compositionRevisionRef") else {
         return UpgradeInfo::of(UpgradeState::NoRevision);
     };
     let Some(current) = index
@@ -294,10 +292,7 @@ fn projected_upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) -
     if latest.number > current.number {
         info.state = UpgradeState::Available;
         info.plan = Some(UpgradePlan {
-            target: Target {
-                identity: node.identity.clone(),
-                expected_uid: node.uid.clone(),
-            },
+            target: node.target(),
             composition: composition.to_owned(),
             from_name: current.name.clone(),
             from_number: current.number,
@@ -353,13 +348,10 @@ impl App {
             .iter()
             .filter(|(identity, target)| {
                 snapshot.by_identity.get(*identity).is_none_or(|index| {
-                    spec_field(
+                    spec_name(
                         snapshot.nodes[*index].object.as_ref(),
                         "compositionRevisionRef",
-                    )
-                    .and_then(|reference| reference.get("name"))
-                    .and_then(Value::as_str)
-                        == Some(target.as_str())
+                    ) == Some(target.as_str())
                 })
             })
             .map(|(identity, _)| identity.clone())
@@ -468,36 +460,40 @@ impl App {
 
     /// Context-menu review of exactly the clicked resource, ignoring other marks.
     pub(super) fn review_upgrade_for(&mut self, target: &Target) {
-        if !self.ensure_writable("Upgrades") {
-            return;
-        }
-        if let Some(plan) = self.upgrade_plan_for(target) {
-            self.modal = Some(Modal::UpgradeReview { plans: vec![plan] });
-        } else {
-            self.status = "No revision upgrade available for this resource".into();
-        }
+        let indices = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.by_identity.get(&target.identity))
+            .copied()
+            .into_iter()
+            .collect();
+        self.review_upgrades(indices, "No revision upgrade available for this resource");
     }
 
     pub(super) fn request_upgrade_review(&mut self) {
-        if !self.ensure_writable("Upgrades") {
-            return;
-        }
         let indices = if self.upgrade_marked.is_empty() {
             self.selected_index().into_iter().collect()
         } else {
-            self.snapshot
-                .iter()
-                .flat_map(|snapshot| snapshot.nodes.iter().enumerate())
-                .filter(|(_, node)| self.upgrade_marked.contains_key(&node.identity))
+            self.marked_nodes(&self.upgrade_marked)
                 .map(|(index, _)| index)
-                .collect::<Vec<_>>()
+                .collect()
         };
+        self.review_upgrades(
+            indices,
+            "No revision upgrades available for the selected resources",
+        );
+    }
+
+    fn review_upgrades(&mut self, indices: Vec<usize>, none_available: &str) {
+        if !self.ensure_writable("Upgrades") {
+            return;
+        }
         let plans: Vec<_> = indices
             .into_iter()
             .filter_map(|index| self.upgrade_info_at(index)?.plan)
             .collect();
         if plans.is_empty() {
-            self.status = "No revision upgrades available for the selected resources".into();
+            self.status = none_available.into();
         } else {
             self.modal = Some(Modal::UpgradeReview { plans });
         }
