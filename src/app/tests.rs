@@ -1372,13 +1372,7 @@ fn resource_not_found_clears_stale_trace_state() {
     let mut app = app();
     app.collapsed
         .insert(app.snapshot.as_ref().unwrap().nodes[0].identity.clone());
-    app.modal = Some(Modal::Text {
-        title: "YAML".into(),
-        content: "kind: Root".into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text("YAML", "kind: Root", ContentKind::Yaml));
 
     app.apply_resource_not_found();
 
@@ -2390,13 +2384,7 @@ fn yaml_matches_keep_their_syntax_colors() {
 }
 
 fn yaml_modal(app: &mut App, content: String) {
-    app.modal = Some(Modal::Text {
-        title: "demo — YAML".into(),
-        content: content.into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text("demo — YAML", content, ContentKind::Yaml));
 }
 
 fn numbered_matches() -> String {
@@ -3578,13 +3566,7 @@ fn help_navigation_keys_scroll_without_closing() {
 
 #[test]
 fn yaml_key_legend_uses_sofka_subtle_color() {
-    let modal = Modal::Text {
-        title: "YAML: Widget/example".into(),
-        content: "kind: Widget".into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    };
+    let modal = Modal::text("YAML: Widget/example", "kind: Widget", ContentKind::Yaml);
     let backend = TestBackend::new(100, 20);
     let mut terminal = Terminal::new(backend).unwrap();
     let theme = app().theme;
@@ -3619,13 +3601,11 @@ fn content_footer_groups_navigation_before_other_actions() {
 
 #[test]
 fn yaml_modal_wraps_long_lines() {
-    let modal = Modal::Text {
-        title: "YAML: Widget/example".into(),
-        content: "value: abcdefghijklmnopqrstuvwxyz".into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    };
+    let modal = Modal::text(
+        "YAML: Widget/example",
+        "value: abcdefghijklmnopqrstuvwxyz",
+        ContentKind::Yaml,
+    );
     let backend = TestBackend::new(20, 8);
     let mut terminal = Terminal::new(backend).unwrap();
     let theme = app().theme;
@@ -3740,13 +3720,11 @@ fn overlay_style_is_plain_without_colors() {
 #[test]
 fn yaml_modal_toggles_wrapping_and_scrolls_horizontally() {
     let mut app = app();
-    app.modal = Some(Modal::Text {
-        title: "YAML: Widget/example".into(),
-        content: "value: abcdefghijklmnopqrstuvwxyz".into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text(
+        "YAML: Widget/example",
+        "value: abcdefghijklmnopqrstuvwxyz",
+        ContentKind::Yaml,
+    ));
 
     press(&mut app, KeyCode::Right, Rect::new(0, 0, 20, 8));
     press(&mut app, KeyCode::Char('w'), Rect::new(0, 0, 20, 8));
@@ -3918,13 +3896,11 @@ fn content_mouse_drag_copies_selected_source_text() {
         ContentKind::Error,
     ] {
         let mut app = app();
-        app.modal = Some(Modal::Text {
-            title: "Content".into(),
-            content: "kind: Widget\nmetadata: {}".into(),
-            kind: content_kind,
-            state: TextModalState::new(),
-            selection: None,
-        });
+        app.modal = Some(Modal::text(
+            "Content",
+            "kind: Widget\nmetadata: {}",
+            content_kind,
+        ));
         let body = content_modal_body(area, content_kind);
         let mouse = |kind, column| mouse_at(kind, body.x + column, body.y);
 
@@ -4169,13 +4145,7 @@ fn content_wheel_preserves_drag_anchor_and_extends_copied_text() {
 #[test]
 fn content_mouse_click_does_not_copy_text() {
     let mut app = app();
-    app.modal = Some(Modal::Text {
-        title: "YAML".into(),
-        content: "kind: Widget".into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text("YAML", "kind: Widget", ContentKind::Yaml));
     let area = Rect::new(0, 0, 40, 10);
     let body = content_modal_body(area, ContentKind::Yaml);
     let mouse = |kind| mouse_at(kind, body.x, body.y);
