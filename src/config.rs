@@ -130,9 +130,13 @@ impl Default for UiConfig {
 
 impl Config {
     pub fn load(cli: &Cli) -> Result<Self> {
-        let path = cli.config.clone().unwrap_or_else(default_path);
+        Self::load_from(cli, &cli.config.clone().unwrap_or_else(default_path))
+    }
+
+    /// `path` must be the explicit `--config` value when one was given, else the default path.
+    pub fn load_from(cli: &Cli, path: &Path) -> Result<Self> {
         let mut config = if path.exists() {
-            let source = fs::read_to_string(&path)
+            let source = fs::read_to_string(path)
                 .with_context(|| format!("failed to read configuration {}", path.display()))?;
             toml::from_str::<Self>(&source)
                 .with_context(|| format!("invalid configuration {}", path.display()))?
