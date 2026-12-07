@@ -362,9 +362,7 @@ impl App {
                 }
                 self.config = config;
                 self.theme = theme;
-                self.retry_delay = self.retry_delay.min(Duration::from_secs(
-                    self.config.trace.retry_backoff_max_seconds,
-                ));
+                self.retry_delay = self.retry_delay.min(self.retry_backoff_max());
                 self.clear_tree_interaction();
                 self.status = "Configuration reloaded".into();
             }
@@ -405,6 +403,14 @@ impl App {
         self.config.skin = skin;
         self.theme = theme;
         self.status = format!("Skin: {name}");
+    }
+
+    pub(super) fn auto_refresh_enabled(&self) -> bool {
+        !self.no_watch && !self.paused && !self.resource_missing
+    }
+
+    pub(super) fn retry_backoff_max(&self) -> Duration {
+        Duration::from_secs(self.config.trace.retry_backoff_max_seconds)
     }
 
     pub(super) fn selected_index(&self) -> Option<usize> {

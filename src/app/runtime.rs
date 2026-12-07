@@ -4,6 +4,8 @@ use super::state::ACTION_IN_PROGRESS;
 use super::terminal::TerminalGuard;
 use super::*;
 
+const KUBERNETES_UNAVAILABLE: &str = "Kubernetes client is unavailable";
+
 pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(anyhow!("xpdelve requires an interactive terminal"));
@@ -93,50 +95,19 @@ pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
                 match event {
                     TerminalEvent::Key(key) => {
                         let area = terminal.terminal.size()?;
-                        match app.handle_key(key, area.into()) {
-                            UiAction::None => {}
-                            UiAction::Refresh => {
-                                request_refresh(&mut app, cli, &sender, &mut active, true);
-                                if app.upgrade_view {
-                                    start_revision_discovery(&mut app, &sender);
-                                }
-                            }
-                            UiAction::Copy(value) => {
-                                app.status = copy_osc52(&value).map_or_else(
-                                    |error| format!("Copy failed: {error}"),
-                                    |()| format!("Copied {value}"),
-                                );
-                            }
-                            UiAction::CopyText(value) => match copy_osc52(&value) {
-                                Ok(()) => app.show_toast("● Copied to clipboard"),
-                                Err(error) => app.status = format!("Copy failed: {error}"),
-                            },
-                            UiAction::Edit(target) => {
-                                if run_edit(&mut terminal, &mut app, cli, target).await {
-                                    request_refresh(&mut app, cli, &sender, &mut active, false);
-                                }
-                            }
-                            action => start_action(&mut app, action, &sender, cli),
-                        }
+                        let action = app.handle_key(key, area.into());
+                        handle_ui_action(&mut app, &mut terminal, cli, &sender, &mut active, action)
+                            .await;
                     }
                     TerminalEvent::Mouse(mouse) => {
                         let area = terminal.terminal.size()?;
-                        match app.handle_mouse(mouse, area.into()) {
-                            Some(MouseAction::Copy(value)) => match copy_osc52(&value) {
-                                Ok(()) => app.show_toast("● Copied to clipboard"),
-                                Err(error) => app.status = format!("Copy failed: {error}"),
-                            },
-                            Some(MouseAction::Action(action)) => {
-                                if let UiAction::Edit(target) = action {
-                                    if run_edit(&mut terminal, &mut app, cli, target).await {
-                                        request_refresh(&mut app, cli, &sender, &mut active, false);
-                                    }
-                                } else {
-                                    start_action(&mut app, action, &sender, cli);
-                                }
-                            }
-                            None => {}
-                        }
+                        let action = match app.handle_mouse(mouse, area.into()) {
+                            Some(MouseAction::Copy(value)) => UiAction::CopyText(value),
+                            Some(MouseAction::Action(action)) => action,
+                            None => UiAction::None,
+                        };
+                        handle_ui_action(&mut app, &mut terminal, cli, &sender, &mut active, action)
+                            .await;
                     }
                     TerminalEvent::Resize(_, _) | TerminalEvent::FocusLost => {
                         app.text_drag = None;
@@ -159,13 +130,9 @@ pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
                                 if !refresh_pending {
                                     app.trace_failed = true;
                                 }
-                                if !refresh_pending
-                                    && !app.no_watch
-                                    && !app.paused
-                                    && !app.resource_missing
-                                {
+                                if !refresh_pending && app.auto_refresh_enabled() {
                                     schedule_retry(&app, &sender);
-                                    app.retry_delay = (app.retry_delay * 2).min(Duration::from_secs(app.config.trace.retry_backoff_max_seconds));
+                                    app.retry_delay = (app.retry_delay * 2).min(app.retry_backoff_max());
                                 }
                             }
                         }
@@ -191,7 +158,6 @@ pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
                     },
                     AppEvent::ActionFinished { kind, identities, failed, result, refresh } => {
                         let batch = identities.len() > 1;
-                        let label = kind.label(identities.len());
                         let succeeded = if batch {
                             app.finish_batch(&kind, &identities, &failed, result)
                         } else {
@@ -201,18 +167,13 @@ pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
                             start_revision_discovery(&mut app, &sender);
                         }
                         if refresh && (succeeded || batch) {
-                            if succeeded {
-                                app.status = format!("{label} succeeded");
-                            }
                             request_refresh(&mut app, cli, &sender, &mut active, false);
                         }
                     }
                     AppEvent::Retry { generation }
                         if generation == app.generation
                             && !app.loading
-                            && !app.paused
-                            && !app.no_watch
-                            && !app.resource_missing => {
+                            && app.auto_refresh_enabled() => {
                         request_refresh(&mut app, cli, &sender, &mut active, false);
                     }
                     AppEvent::Retry { .. } => {}
@@ -225,7 +186,7 @@ pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
                     }
                 }
             }
-            _ = refresh.tick(), if !app.no_watch && !app.paused && !app.loading && !app.resource_missing => {
+            _ = refresh.tick(), if !app.loading && app.auto_refresh_enabled() => {
                 request_refresh(&mut app, cli, &sender, &mut active, false);
                 dirty = true;
             }
@@ -240,6 +201,41 @@ pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
         time::sleep(Duration::from_millis(800)).await;
     }
     Ok(())
+}
+
+async fn handle_ui_action(
+    app: &mut App,
+    terminal: &mut TerminalGuard,
+    cli: &Cli,
+    sender: &mpsc::Sender<AppEvent>,
+    active: &mut Option<CancellationToken>,
+    action: UiAction,
+) {
+    match action {
+        UiAction::None => {}
+        UiAction::Refresh => {
+            request_refresh(app, cli, sender, active, true);
+            if app.upgrade_view {
+                start_revision_discovery(app, sender);
+            }
+        }
+        UiAction::Copy(value) => {
+            app.status = copy_osc52(&value).map_or_else(
+                |error| format!("Copy failed: {error}"),
+                |()| format!("Copied {value}"),
+            );
+        }
+        UiAction::CopyText(value) => match copy_osc52(&value) {
+            Ok(()) => app.show_toast("● Copied to clipboard"),
+            Err(error) => app.status = format!("Copy failed: {error}"),
+        },
+        UiAction::Edit(target) => {
+            if run_edit(terminal, app, cli, target).await {
+                request_refresh(app, cli, sender, active, false);
+            }
+        }
+        action => start_action(app, action, sender, cli),
+    }
 }
 
 fn apply_wheel_batch(app: &mut App, terminal: &mut TerminalGuard, batch: WheelBatch) -> Result<()> {
@@ -535,7 +531,7 @@ async fn run_edit(terminal: &mut TerminalGuard, app: &mut App, cli: &Cli, target
             Ok(()) => run_kubectl(terminal, app, cli, target, "edit").await,
             Err(error) => Err(error),
         },
-        None => Err(anyhow!("Kubernetes client is unavailable")),
+        None => Err(anyhow!(KUBERNETES_UNAVAILABLE)),
     };
     match result {
         Ok(()) => {
@@ -562,20 +558,16 @@ async fn run_kubectl(
     target: Target,
     operation: &str,
 ) -> Result<()> {
-    let kubernetes = app
-        .kubernetes
-        .as_ref()
-        .context("Kubernetes client is unavailable")?;
+    let kubernetes = app.kubernetes.as_ref().context(KUBERNETES_UNAVAILABLE)?;
     let resource = kubernetes.kubectl_resource(&target).await?;
     terminal.suspend()?;
-    let mut command = tokio::process::Command::new("kubectl");
-    command.args(kubectl_args(
+    let mut command = kubectl_command(
         operation,
         &resource,
         target.identity.namespace.as_deref(),
         cli.context.as_deref(),
         cli.kubeconfig.as_deref(),
-    ));
+    );
     let result = command
         .status()
         .await
@@ -595,14 +587,13 @@ async fn capture_kubectl_describe(
     kubeconfig: Option<&std::path::Path>,
 ) -> Result<String> {
     let resource = kubernetes.kubectl_resource(target).await?;
-    let mut command = tokio::process::Command::new("kubectl");
-    command.args(kubectl_args(
+    let mut command = kubectl_command(
         "describe",
         &resource,
         target.identity.namespace.as_deref(),
         context,
         kubeconfig,
-    ));
+    );
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -658,6 +649,20 @@ async fn read_limited(
         output.extend_from_slice(&buffer[..read]);
     }
     Ok(output)
+}
+
+fn kubectl_command(
+    operation: &str,
+    resource: &str,
+    namespace: Option<&str>,
+    context: Option<&str>,
+    kubeconfig: Option<&std::path::Path>,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("kubectl");
+    command.args(kubectl_args(
+        operation, resource, namespace, context, kubeconfig,
+    ));
+    command
 }
 
 pub(super) fn kubectl_args(
