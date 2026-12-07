@@ -339,8 +339,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
     let sender = sender.clone();
     app.status = ACTION_IN_PROGRESS.into();
     tokio::spawn(async move {
-        let mut failed = Vec::new();
-        let (kind, result, refresh) = match action {
+        let (kind, result, failed, refresh) = match action {
             UiAction::Describe(target) => (
                 ActionKind::Describe(target.identity.clone()),
                 capture_kubectl_describe(
@@ -351,50 +350,51 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
                 )
                 .await
                 .map(Some),
+                Vec::new(),
                 false,
             ),
             UiAction::Yaml(target) => (
                 ActionKind::Yaml(target.identity.clone()),
                 kubernetes.yaml(&target).await.map(Some),
+                Vec::new(),
                 false,
             ),
             UiAction::Events(target) => (
                 ActionKind::Events(target.identity.clone()),
                 kubernetes.events(&target).await.map(Some),
+                Vec::new(),
                 false,
             ),
             UiAction::Delete(targets, propagation) => {
-                let (result, failures) = run_batch(
+                run_batch_action(
+                    ActionKind::Delete(propagation),
                     &targets,
                     |target| &target.identity,
                     |target| kubernetes.delete(target, propagation),
                 )
-                .await;
-                failed = failures;
-                (ActionKind::Delete(propagation), result.map(|()| None), true)
+                .await
             }
             UiAction::SetPaused(targets, paused) => {
-                let (result, failures) = run_batch(
+                run_batch_action(
+                    ActionKind::SetPaused(paused),
                     &targets,
                     |target| &target.identity,
                     |target| kubernetes.set_paused(target, paused),
                 )
-                .await;
-                failed = failures;
-                (ActionKind::SetPaused(paused), result.map(|()| None), true)
+                .await
             }
             UiAction::Reconcile(targets) => {
-                let (result, failures) = run_batch(
+                run_batch_action(
+                    ActionKind::Reconcile,
                     &targets,
                     |target| &target.identity,
                     |target| kubernetes.request_reconcile(target),
                 )
-                .await;
-                failed = failures;
-                (ActionKind::Reconcile, result.map(|()| None), true)
+                .await
             }
             UiAction::RemoveFinalizers(removals) => {
-                let (result, failures) = run_batch(
+                run_batch_action(
+                    ActionKind::RemoveFinalizers,
                     &removals,
                     |removal| &removal.target.identity,
                     |removal| {
@@ -405,12 +405,11 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
                         )
                     },
                 )
-                .await;
-                failed = failures;
-                (ActionKind::RemoveFinalizers, result.map(|()| None), true)
+                .await
             }
             UiAction::UpgradeRevisions(plans) => {
-                let (result, failures) = run_batch(
+                run_batch_action(
+                    ActionKind::UpgradeRevision,
                     &plans,
                     |plan| &plan.target.identity,
                     |plan| {
@@ -422,9 +421,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
                         )
                     },
                 )
-                .await;
-                failed = failures;
-                (ActionKind::UpgradeRevision, result.map(|()| None), true)
+                .await
             }
             UiAction::None
             | UiAction::Refresh
@@ -460,6 +457,22 @@ fn mutation_identities(action: &UiAction) -> Vec<&Identity> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+type ActionOutcome = (ActionKind, Result<Option<String>>, Vec<Identity>, bool);
+
+async fn run_batch_action<'a, T, F, Fut>(
+    kind: ActionKind,
+    items: &'a [T],
+    identity: impl Fn(&T) -> &Identity,
+    operation: F,
+) -> ActionOutcome
+where
+    F: FnMut(&'a T) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let (result, failed) = run_batch(items, identity, operation).await;
+    (kind, result.map(|()| None), failed, true)
 }
 
 /// Runs the operation for each item in order, so a batch occupies one request at a time.
