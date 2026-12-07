@@ -2386,7 +2386,7 @@ fn modal_c_copies_the_whole_document() {
     let text = numbered_matches();
     yaml_modal(&mut app, text.clone());
     let action = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), area);
-    assert!(matches!(action, UiAction::CopyText(copied) if copied == text));
+    assert!(matches!(action, UiAction::CopyWithToast(copied) if copied == text));
     assert!(app.modal.is_some());
 
     app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), area);

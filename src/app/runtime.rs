@@ -102,7 +102,7 @@ pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
                     TerminalEvent::Mouse(mouse) => {
                         let area = terminal.terminal.size()?;
                         let action = match app.handle_mouse(mouse, area.into()) {
-                            Some(MouseAction::Copy(value)) => UiAction::CopyText(value),
+                            Some(MouseAction::Copy(value)) => UiAction::CopyWithToast(value),
                             Some(MouseAction::Action(action)) => action,
                             None => UiAction::None,
                         };
@@ -219,13 +219,13 @@ async fn handle_ui_action(
                 start_revision_discovery(app, sender);
             }
         }
-        UiAction::Copy(value) => {
+        UiAction::CopyWithStatus(value) => {
             app.status = copy_osc52(&value).map_or_else(
                 |error| format!("Copy failed: {error}"),
                 |()| format!("Copied {value}"),
             );
         }
-        UiAction::CopyText(value) => match copy_osc52(&value) {
+        UiAction::CopyWithToast(value) => match copy_osc52(&value) {
             Ok(()) => app.show_toast("● Copied to clipboard"),
             Err(error) => app.status = format!("Copy failed: {error}"),
         },
@@ -423,8 +423,8 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
             | UiAction::Refresh
             | UiAction::DiscoverRevisions
             | UiAction::Edit(_)
-            | UiAction::Copy(_)
-            | UiAction::CopyText(_) => return,
+            | UiAction::CopyWithStatus(_)
+            | UiAction::CopyWithToast(_) => return,
         };
         let result = result.map_err(|error| crate::kubernetes::format_error(&error));
         let _ = sender
