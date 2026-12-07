@@ -3,7 +3,7 @@
 // Copyright 2025 Bruno Luiz da Silva. Licensed under Apache-2.0.
 // Translated and modified for xpdelve in 2026. See NOTICE.
 use std::collections::{HashMap, HashSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -137,11 +137,27 @@ impl ProjectedNode {
 }
 
 fn search_text(identity: &Identity, status: &str, status_details: Option<&str>) -> (String, usize) {
-    let mut text = identity.to_string().to_lowercase();
-    text.push(' ');
+    let mut text = String::with_capacity(
+        identity.name.len() + identity.kind.len() + identity.group.len() + status.len() + 32,
+    );
+    let _ = write!(text, "{identity} ");
+    lowercase_tail(&mut text, 0);
     let status_offset = text.len();
-    text.push_str(&format!("{status} {}", status_details.unwrap_or_default()).to_lowercase());
+    text.push_str(status);
+    text.push(' ');
+    text.push_str(status_details.unwrap_or_default());
+    lowercase_tail(&mut text, status_offset);
     (text, status_offset)
+}
+
+fn lowercase_tail(text: &mut String, from: usize) {
+    if text[from..].is_ascii() {
+        text[from..].make_ascii_lowercase();
+    } else {
+        let lowered = text[from..].to_lowercase();
+        text.truncate(from);
+        text.push_str(&lowered);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -272,6 +288,7 @@ impl Snapshot {
                 }
                 continue;
             }
+            // Ancestors retained for a text match may not match the kind filter.
             if kind_matches(node) && (query.is_none() || retained[index]) {
                 visible.push(index);
             }
