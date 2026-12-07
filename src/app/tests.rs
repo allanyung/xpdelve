@@ -4661,7 +4661,7 @@ fn text_content_selection_matches_visual_rows_reference_everywhere() {
 }
 
 #[test]
-fn package_schema_does_not_depend_on_an_image() {
+fn package_table_shows_health_columns_instead_of_group() {
     let snapshot = Snapshot::parse(
             br#"{"object":{"apiVersion":"pkg.crossplane.io/v1","kind":"Provider","metadata":{"name":"provider"}}}"#,
         )
@@ -6300,7 +6300,7 @@ fn sync_indicator_uses_ascii_glyphs_when_configured() {
 }
 
 #[test]
-fn header_no_longer_shows_activity_or_paused_and_status_survives_refresh() {
+fn sync_indicator_replaces_the_activity_and_paused_tags_and_status_survives_refresh() {
     let mut app = app();
     app.loading = true;
     app.paused = true;
@@ -6308,8 +6308,12 @@ fn header_no_longer_shows_activity_or_paused_and_status_survives_refresh() {
     let rendered = render_to_string(&app, 100, 20);
     assert!(!rendered.contains("[refreshing]"));
     assert!(!rendered.contains("[paused]"));
-    assert!(rendered.contains("paused"));
-    assert!(rendered.contains("Deleted Child/child succeeded"));
+    assert_eq!(sync_indicator(&app).unwrap().1, "paused");
+    let status_row = rendered
+        .lines()
+        .find(|line| line.contains("Deleted Child/child succeeded"))
+        .unwrap();
+    assert!(status_row.contains("paused"));
 }
 
 #[test]
@@ -6323,12 +6327,19 @@ fn status_is_empty_at_startup_and_after_the_first_snapshot() {
         Some(terminal_colorsaurus::ThemeMode::Dark),
     )
     .unwrap();
-    let app = App::new(
+    let mut app = App::new(
         "Root/root".into(),
         config,
         config::default_path(),
         &cli,
         theme,
+    );
+    assert!(app.status.is_empty());
+    app.apply_snapshot(
+        Snapshot::parse(
+            br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}}}"#,
+        )
+        .unwrap(),
     );
     assert!(app.status.is_empty());
 }
