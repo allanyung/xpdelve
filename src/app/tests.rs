@@ -3598,15 +3598,10 @@ fn yaml_modal_wraps_long_lines() {
 
 #[test]
 fn mutation_error_modal_wraps_long_lines_and_uses_danger_border() {
-    let modal = Modal::Text {
-        title: "Delete (Foreground) failed".into(),
-        content:
-            "Resource: Widget/example\n\nadmission webhook rejected abcdefghijklmnopqrstuvwxyz"
-                .into(),
-        kind: ContentKind::Error,
-        state: TextModalState::new(),
-        selection: None,
-    };
+    let modal = Modal::error(
+        "Delete (Foreground) failed",
+        "Resource: Widget/example\n\nadmission webhook rejected abcdefghijklmnopqrstuvwxyz",
+    );
     let backend = TestBackend::new(24, 16);
     let mut terminal = Terminal::new(backend).unwrap();
     let theme = app().theme;
@@ -3630,13 +3625,7 @@ fn mutation_error_modal_wraps_long_lines_and_uses_danger_border() {
 #[test]
 fn popups_always_fill_their_whole_area_with_the_overlay_background() {
     let kind = ContentKind::Error;
-    let modal = Modal::Text {
-        title: "Overlay".into(),
-        content: "Resource: Widget/example\n\nboom".into(),
-        kind,
-        state: TextModalState::new(),
-        selection: None,
-    };
+    let modal = Modal::text("Overlay", "Resource: Widget/example\n\nboom", kind);
     let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
     let theme = app().theme;
     assert!(!theme.background);
@@ -3667,13 +3656,7 @@ fn full_screen_views_and_main_screen_follow_skin_background() {
             ContentKind::Describe,
             ContentKind::Events,
         ] {
-            let modal = Modal::Text {
-                title: "View".into(),
-                content: "key: value".into(),
-                kind,
-                state: TextModalState::new(),
-                selection: None,
-            };
+            let modal = Modal::text("View", "key: value", kind);
             let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
             let area = Rect::new(0, 0, 60, 20);
             terminal
@@ -4024,13 +4007,7 @@ fn content_drag_stops_scrolling_inside_body_and_on_key_or_document_change() {
     let area = Rect::new(0, 0, 40, 10);
     let kind = ContentKind::Yaml;
     let source = "line\n".repeat(30);
-    app.modal = Some(Modal::Text {
-        title: "Content".into(),
-        content: source.clone().into(),
-        kind,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text("Content", source.clone(), kind));
     let body = content_modal_body(area, kind);
     let mouse = |kind, row| mouse_at(kind, body.x, row);
     app.handle_mouse(
@@ -4073,13 +4050,7 @@ fn content_wheel_preserves_drag_anchor_and_extends_copied_text() {
     let source = (0..30)
         .map(|index| format!("line {index}\n"))
         .collect::<String>();
-    app.modal = Some(Modal::Text {
-        title: "Content".into(),
-        content: source.clone().into(),
-        kind,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text("Content", source.clone(), kind));
     let body = content_modal_body(area, kind);
     let mouse = |kind, row| mouse_at(kind, body.x, row);
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), body.y), area);
