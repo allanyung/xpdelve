@@ -6972,3 +6972,21 @@ fn plan_cache_rebuilds_when_the_visible_rows_change() {
     app.filter = "child".into();
     assert!(!Arc::ptr_eq(&before, &cached_plan(&app, PLAN_AREA)));
 }
+
+#[test]
+fn contains_lowercase_matches_lowercasing_the_haystack() {
+    for (haystack, needle) in [
+        ("Root/Child  True", "child"),
+        ("Root/Child", "missing"),
+        ("Root", ""),
+        ("Ünïcode/Row", "ünï"),
+        ("Root/Row", "ünï"),
+        ("İstanbul", "i̇stanbul"),
+    ] {
+        assert_eq!(
+            contains_lowercase(haystack, needle),
+            haystack.to_lowercase().contains(needle),
+            "{haystack:?} / {needle:?}"
+        );
+    }
+}

@@ -1,10 +1,11 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use super::cache::PlanFlags;
 use super::selection::*;
 use super::state::chosen_finalizers;
-use super::upgrade::UpgradeInfo;
+use super::upgrade::{UpgradeInfo, UpgradeInfos};
 use super::*;
 use crate::columns::{self, ExtraColumn};
 use crate::config::ExtraColumnConfig;
@@ -12,14 +13,16 @@ use crate::model::Health;
 
 pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
     let area = frame.area();
-    if area.width < 32 || area.height < 8 {
+    let Some(chunks) = screen_regions(area) else {
         frame.render_widget(
-            Paragraph::new("Terminal too small\nResize to at least 32x8")
-                .block(bordered_block(" xpdelve ", &app.theme)),
+            Paragraph::new(format!(
+                "Terminal too small\nResize to at least {MIN_WIDTH}x{MIN_HEIGHT}"
+            ))
+            .block(bordered_block(" xpdelve ", &app.theme)),
             area,
         );
         return;
-    }
+    };
     if let Some(modal @ Modal::Text { kind, .. }) = &app.modal
         && kind.is_full_screen()
     {
@@ -33,15 +36,6 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
         }
         return;
     }
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(3),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .split(area);
     frame.render_widget(Block::default().style(app.theme.canvas()), area);
     render_header(frame, chunks[0], app);
     render_tree(frame, chunks[1], app);
@@ -108,21 +102,45 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
     }
 }
 
-pub(super) fn resource_tree_area(area: Rect) -> Option<Rect> {
-    if area.width < 32 || area.height < 8 {
+const MIN_WIDTH: u16 = 32;
+const MIN_HEIGHT: u16 = 8;
+
+/// Header, resource tree, prompt and status rows, or `None` when the terminal is too small.
+fn screen_regions(area: Rect) -> Option<Rc<[Rect]>> {
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         return None;
     }
     Some(
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Min(3),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .split(area)[1],
+        Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(area),
     )
+}
+
+pub(super) fn resource_tree_area(area: Rect) -> Option<Rect> {
+    screen_regions(area).map(|regions| regions[1])
+}
+
+/// Scrollable body, a fixed-height summary and the action row of a review modal.
+fn review_regions(inner: Rect, summary_height: u16) -> Rc<[Rect]> {
+    Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(summary_height),
+        Constraint::Length(1),
+    ])
+    .split(inner)
+}
+
+fn danger_action_style(theme: &Theme) -> Style {
+    if theme.colors_enabled {
+        theme.danger()
+    } else {
+        Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    }
 }
 
 pub(super) fn render_toast(
@@ -222,8 +240,12 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
         return;
     };
     let visible = app.visible_shared();
-    let Some(rendered) = build_rendered_tree(app, area, &visible, app.tree_selection.is_some())
-    else {
+    let content = if app.tree_selection.is_some() {
+        TreeContent::Joined
+    } else {
+        TreeContent::Omitted
+    };
+    let Some(rendered) = build_rendered_tree(app, area, &visible, content) else {
         return;
     };
     let find = app.find.to_lowercase();
@@ -249,7 +271,7 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
         } else {
             app.theme.health(node.health)
         };
-        if !find.is_empty() && !selected && content.to_lowercase().contains(&find) {
+        if !find.is_empty() && !selected && contains_lowercase(&content, &find) {
             style = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
         }
         lines.push(Line::styled(content, style));
@@ -336,7 +358,7 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
             }
         }
     }
-    if let Some(((start, width), infos)) = rendered.upgrade_range.zip(app.upgrade_infos()) {
+    if let Some(((start, width), infos)) = rendered.upgrade_range.zip(rendered.upgrades.as_ref()) {
         let middle = horizontal.pinned_width + horizontal.offset
             ..horizontal.pinned_width + horizontal.offset + horizontal.viewport_width;
         for (row, (position, index)) in visible
@@ -361,7 +383,7 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
         }
     }
     dim_placeholder_cells(frame, app, &rendered, body);
-    subtle_tree_guides(frame, app, &rendered, &visible, body);
+    subtle_tree_guides(frame, app, &rendered, body);
     highlight_filter_matches(frame, app, &rendered, body);
     if horizontal.max_offset() > 0 && horizontal.viewport_width > 0 {
         let scrollbar_area = Rect::new(
@@ -404,6 +426,19 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
             .content
             .render_selection(frame, body, selection.text, TREE_VIEWPORT, &app.theme);
     }
+}
+
+/// `haystack.to_lowercase().contains(needle)` without allocating for ASCII rows.
+pub(super) fn contains_lowercase(haystack: &str, needle: &str) -> bool {
+    if !haystack.is_ascii() {
+        return haystack.to_lowercase().contains(needle);
+    }
+    let needle = needle.as_bytes();
+    needle.is_empty()
+        || haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// Splits a rendered header into `(label, start column)` pairs. Columns are
@@ -492,11 +527,7 @@ fn highlight_filter_matches(
     if field.is_some_and(|field| field != "kind") && column_range.is_none() {
         return;
     }
-    let checkbox = if app.active_marks().is_empty() {
-        0
-    } else {
-        CHECKBOX_WIDTH
-    };
+    let checkbox = rendered.checkbox_width;
     let style = if app.theme.colors_enabled {
         app.theme.fg(app.theme.palette.yellow()).bold()
     } else {
@@ -562,40 +593,30 @@ fn subtle_tree_guides(
     frame: &mut ratatui::Frame<'_>,
     app: &App,
     rendered: &RenderedTree,
-    visible: &[usize],
     body: Rect,
 ) {
-    let Some(snapshot) = app.snapshot.as_ref() else {
-        return;
-    };
-    let checkbox = if app.active_marks().is_empty() {
-        0
-    } else {
-        CHECKBOX_WIDTH
-    };
+    let checkbox = rendered.checkbox_width;
     let object_width = rendered.horizontal.pinned_width.saturating_sub(2);
+    let available = object_width.saturating_sub(checkbox);
     let subtle = app.theme.subtle();
-    for (row, index) in visible
+    for (row, (guides, label_width)) in rendered
+        .guides
         .iter()
-        .skip(rendered.start)
-        .take(rendered.row_count)
+        .zip(&rendered.label_widths)
         .enumerate()
     {
         if rendered.start + row == app.selection.visible_index {
             continue;
         }
-        let node = &snapshot.nodes[*index];
-        let guides = rendered.guides[row].as_str();
-        let available = object_width.saturating_sub(checkbox);
+        let guides_width = guides.width();
         // When the guides leave no room for the label, the cell falls back to
         // keeping only its first marker before the ellipsis.
-        let guides_width = if guides.width() + object_label(node).width() > available
-            && guides_overflow(guides.width(), available)
-        {
-            1
-        } else {
-            guides.width()
-        };
+        let guides_width =
+            if guides_width + label_width > available && guides_overflow(guides_width, available) {
+                1
+            } else {
+                guides_width
+            };
         let width = (checkbox + guides_width).min(object_width);
         let y = body.y + 1 + row as u16;
         for x in checkbox..width {
@@ -669,6 +690,9 @@ pub(super) struct RenderedTree {
     pub(super) row_count: usize,
     pub(super) horizontal: TreeHorizontalLayout,
     pub(super) upgrade_range: Option<(usize, usize)>,
+    upgrades: Option<Arc<UpgradeInfos>>,
+    checkbox_width: usize,
+    label_widths: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -739,15 +763,21 @@ pub(super) fn tree_table_plan(
 }
 
 pub(super) fn rendered_tree(app: &App, area: Rect) -> Option<RenderedTree> {
-    build_rendered_tree(app, area, &app.visible_shared(), true)
+    build_rendered_tree(app, area, &app.visible_shared(), TreeContent::Joined)
 }
 
-/// `with_content` joins the visible rows into one string, which only text selection needs.
+/// Whether to join the visible rows into one string, which only text selection needs.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TreeContent {
+    Joined,
+    Omitted,
+}
+
 fn build_rendered_tree(
     app: &App,
     area: Rect,
     visible: &Arc<Vec<usize>>,
-    with_content: bool,
+    content: TreeContent,
 ) -> Option<RenderedTree> {
     let snapshot = app.snapshot.as_ref()?;
     let viewport = area.height.saturating_sub(3) as usize;
@@ -761,9 +791,11 @@ fn build_rendered_tree(
     };
     let show_tree_prefix = app.kind_filter.is_none() || app.health_filter != HealthFilter::All;
     let marks = app.active_marks();
+    let checkbox_width = if marks.is_empty() { 0 } else { CHECKBOX_WIDTH };
     let ascii = app.config.ui.ascii;
     let mut lines = Vec::with_capacity(viewport + 1);
     let mut guides = Vec::with_capacity(viewport);
+    let mut label_widths = Vec::with_capacity(viewport);
     lines.push(horizontal.slice(&plan.header(), ascii));
     for index in visible.iter().skip(start).take(viewport) {
         let node = &snapshot.nodes[*index];
@@ -782,12 +814,12 @@ fn build_rendered_tree(
         );
         lines.push(horizontal.slice(&row, ascii));
         guides.push(row_guides);
+        label_widths.push(object_label(node).width());
     }
     let row_count = lines.len().saturating_sub(1);
-    let content = content::TextContent::from(if with_content {
-        lines.join("\n")
-    } else {
-        String::new()
+    let content = content::TextContent::from(match content {
+        TreeContent::Joined => lines.join("\n"),
+        TreeContent::Omitted => String::new(),
     });
     Some(RenderedTree {
         lines,
@@ -797,6 +829,9 @@ fn build_rendered_tree(
         row_count,
         horizontal,
         upgrade_range: plan.upgrade_range(),
+        upgrades,
+        checkbox_width,
+        label_widths,
     })
 }
 
@@ -2097,11 +2132,7 @@ pub(super) fn render_modal(
                 }),
                 regions[0],
             );
-            let delete_style = if theme.colors_enabled {
-                theme.danger()
-            } else {
-                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-            };
+            let delete_style = danger_action_style(theme);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(" c", selected_style),
@@ -2121,12 +2152,7 @@ pub(super) fn render_modal(
             let block = destructive_block(title, theme);
             let inner = block.inner(area);
             frame.render_widget(block, area);
-            let regions = Layout::vertical([
-                Constraint::Min(1),
-                Constraint::Length(4),
-                Constraint::Length(1),
-            ])
-            .split(inner);
+            let regions = review_regions(inner, 4);
             let width = usize::from(regions[0].width);
             // Each plan takes two lines: the (middle-truncated) name, then the revisions
             // and Composition, so the revision change is never cut off.
@@ -2179,11 +2205,7 @@ pub(super) fn render_modal(
                 ]),
                 regions[1],
             );
-            let apply_style = if theme.colors_enabled {
-                theme.danger()
-            } else {
-                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-            };
+            let apply_style = danger_action_style(theme);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(" Enter:Apply", apply_style),
@@ -2339,12 +2361,7 @@ pub(super) fn render_modal(
             let block = destructive_block(" Review finalizer removal ", theme);
             let inner = block.inner(area);
             frame.render_widget(block, area);
-            let regions = Layout::vertical([
-                Constraint::Min(1),
-                Constraint::Length(2),
-                Constraint::Length(1),
-            ])
-            .split(inner);
+            let regions = review_regions(inner, 2);
             let chosen = chosen_finalizers(names, selected);
             let rows = finalizer_review_lines(targets, &chosen);
             let max_scroll = rows.len().saturating_sub(usize::from(regions[0].height));
@@ -2374,11 +2391,7 @@ pub(super) fn render_modal(
                 ]),
                 regions[1],
             );
-            let remove_style = if theme.colors_enabled {
-                theme.danger()
-            } else {
-                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-            };
+            let remove_style = danger_action_style(theme);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(" j/k", theme.selected_option()),
