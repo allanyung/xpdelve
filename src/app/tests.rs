@@ -5,6 +5,7 @@ use super::*;
 use crate::model::Snapshot;
 use clap::Parser;
 use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 
 fn app() -> App {
@@ -61,6 +62,98 @@ fn copied_mouse_text(action: Option<UiAction>) -> Option<String> {
         Some(_) => panic!("expected no mouse action"),
         None => None,
     }
+}
+
+const DEFAULT_AREA: Rect = Rect::new(0, 0, 100, 20);
+
+fn press(app: &mut App, code: KeyCode, area: Rect) -> UiAction {
+    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), area)
+}
+
+fn ctrl(app: &mut App, character: char, area: Rect) -> UiAction {
+    app.handle_key(
+        KeyEvent::new(KeyCode::Char(character), KeyModifiers::CONTROL),
+        area,
+    )
+}
+
+fn key(app: &mut App, code: KeyCode) -> UiAction {
+    press(app, code, DEFAULT_AREA)
+}
+
+fn mouse_at(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn tree_body(area: Rect) -> Rect {
+    Block::default()
+        .borders(Borders::ALL)
+        .inner(resource_tree_area(area).unwrap())
+}
+
+fn open_context_menu(app: &mut App, paused: bool) {
+    app.modal = Some(Modal::ContextMenu {
+        target: app.selected_target().unwrap(),
+        paused,
+        items: context_menu_items(paused),
+        column: 10,
+        row: 3,
+        pressed: None,
+    });
+}
+
+fn app_from_config_file(source: &str) -> (tempfile::TempDir, PathBuf, App) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(&path, source).unwrap();
+    let cli = Cli::parse_from(["xpdelve", "--config", path.to_str().unwrap(), "Root/root"]);
+    let config = Config::load(&cli).unwrap();
+    let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
+    let app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
+    (directory, path, app)
+}
+
+fn skin_picker_fixture(source: &str) -> (tempfile::TempDir, PathBuf, App) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("xpdelve/config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, source).unwrap();
+    let mut app = app();
+    app.config_path = path.clone();
+    app.modal = Some(Modal::SkinPicker {
+        selected: 0,
+        original: app.theme.clone(),
+    });
+    (directory, path, app)
+}
+
+fn with_full_revisions(app: &mut App) {
+    app.revisions = app_for_upgrades().revisions;
+}
+
+fn manual_ref(revision: &str) -> String {
+    format!(
+        r#"{{"compositionRef":{{"name":"db"}},"compositionUpdatePolicy":"Manual","compositionRevisionRef":{{"name":"{revision}"}}}}"#
+    )
+}
+
+fn assert_header_matches_layout(plan: &TablePlan) {
+    let layout = plan.horizontal_layout(0);
+    assert_eq!(
+        plan.header().width() + 1,
+        layout.pinned_width + layout.content_width + layout.right_pinned_width
+    );
+}
+
+fn assert_destructive_modal_style(buffer: &Buffer, theme: &Theme) {
+    assert_eq!(buffer.cell((10, 4)).unwrap().fg, theme.palette.red());
+    assert_eq!(buffer.cell((12, 4)).unwrap().fg, theme.palette.red());
+    assert_eq!(buffer.cell((11, 14)).unwrap().fg, theme.palette.yellow());
 }
 
 #[test]
@@ -823,32 +916,28 @@ fn health_palette_command_filters_unhealthy_resources_with_ancestors() {
     assert_eq!(*app.visible_shared(), vec![0, 1, 2]);
 }
 
-fn press(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
 #[test]
 fn list_picker_wraps_lines_and_clamps_pages_at_the_boundaries() {
     let mut picker = ListPicker::with_cursor(99, 4);
     assert_eq!(picker.cursor(), 3);
-    picker.handle_key(press(KeyCode::Down), 2);
+    picker.handle_key(KeyCode::Down.into(), 2);
     assert_eq!(picker.cursor(), 0);
-    picker.handle_key(press(KeyCode::Up), 2);
+    picker.handle_key(KeyCode::Up.into(), 2);
     assert_eq!(picker.cursor(), 3);
-    picker.handle_key(press(KeyCode::Home), 2);
-    picker.handle_key(press(KeyCode::PageDown), 2);
+    picker.handle_key(KeyCode::Home.into(), 2);
+    picker.handle_key(KeyCode::PageDown.into(), 2);
     assert_eq!(picker.cursor(), 2);
-    picker.handle_key(press(KeyCode::PageDown), 2);
+    picker.handle_key(KeyCode::PageDown.into(), 2);
     assert_eq!(picker.cursor(), 3);
-    picker.handle_key(press(KeyCode::PageUp), 9);
+    picker.handle_key(KeyCode::PageUp.into(), 9);
     assert_eq!(picker.cursor(), 0);
-    picker.handle_key(press(KeyCode::End), 2);
+    picker.handle_key(KeyCode::End.into(), 2);
     assert_eq!(picker.cursor(), 3);
 
     let mut single = ListPicker::with_cursor(0, 1);
-    single.handle_key(press(KeyCode::Down), 1);
+    single.handle_key(KeyCode::Down.into(), 1);
     assert_eq!(single.cursor(), 0);
-    single.handle_key(press(KeyCode::Up), 1);
+    single.handle_key(KeyCode::Up.into(), 1);
     assert_eq!(single.cursor(), 0);
 }
 
@@ -875,21 +964,21 @@ fn exclude_picker_scroll_follows_the_cursor_through_wraps() {
     };
 
     for step in 1..viewport {
-        app.handle_key(press(KeyCode::Down), area);
+        press(&mut app, KeyCode::Down, area);
         assert_eq!(state(&app), (step, 0));
     }
-    app.handle_key(press(KeyCode::Down), area);
+    press(&mut app, KeyCode::Down, area);
     assert_eq!(state(&app), (viewport, 1));
-    app.handle_key(press(KeyCode::End), area);
+    press(&mut app, KeyCode::End, area);
     assert_eq!(state(&app), (29, 30 - viewport));
-    app.handle_key(press(KeyCode::Down), area);
+    press(&mut app, KeyCode::Down, area);
     assert_eq!(state(&app), (0, 0));
-    app.handle_key(press(KeyCode::Up), area);
+    press(&mut app, KeyCode::Up, area);
     assert_eq!(state(&app), (29, 30 - viewport));
-    app.handle_key(press(KeyCode::Home), area);
+    press(&mut app, KeyCode::Home, area);
     assert_eq!(state(&app), (0, 0));
-    app.handle_key(press(KeyCode::PageDown), area);
-    app.handle_key(press(KeyCode::Up), area);
+    press(&mut app, KeyCode::PageDown, area);
+    press(&mut app, KeyCode::Up, area);
     let (cursor, scroll) = state(&app);
     assert!(cursor >= scroll && cursor < scroll + viewport);
 }
@@ -1042,20 +1131,9 @@ fn skin_picker_opens_on_the_current_skin() {
 
 #[test]
 fn selecting_a_skin_applies_and_persists_it() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("xpdelve/config.toml");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &path,
+    let (_directory, path, mut app) = skin_picker_fixture(
         "# preserved\nschema_version = 1\n\n[skin]\nname = 'catppuccin-mocha'\n",
-    )
-    .unwrap();
-    let mut app = app();
-    app.config_path = path.clone();
-    app.modal = Some(Modal::SkinPicker {
-        selected: 0,
-        original: app.theme.clone(),
-    });
+    );
     let area = Rect::new(0, 0, 100, 24);
 
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), area);
@@ -1079,18 +1157,9 @@ fn selecting_a_skin_applies_and_persists_it() {
 
 #[test]
 fn cancelling_a_skin_preview_restores_the_original_theme_without_saving() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("xpdelve/config.toml");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let source = "schema_version = 1\n\n[skin]\nname = 'catppuccin-mocha'\n";
-    std::fs::write(&path, source).unwrap();
-    let mut app = app();
-    app.config_path = path.clone();
+    let (_directory, path, mut app) = skin_picker_fixture(source);
     let original = app.theme.resolved_name.clone();
-    app.modal = Some(Modal::SkinPicker {
-        selected: 0,
-        original: app.theme.clone(),
-    });
     let area = Rect::new(0, 0, 100, 24);
 
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), area);
@@ -1478,12 +1547,7 @@ fn extra_columns_union_is_aligned_before_status_in_both_table_modes() {
             &app.visible_shared(),
         )
         .unwrap();
-        assert_eq!(
-            plan.header().width() + 1,
-            plan.horizontal_layout(0).pinned_width
-                + plan.horizontal_layout(0).content_width
-                + plan.horizontal_layout(0).right_pinned_width
-        );
+        assert_header_matches_layout(&plan);
         let backend = TestBackend::new(240, 20);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| render(frame, &app)).unwrap();
@@ -1715,13 +1779,7 @@ fn logical_name_is_the_first_scrollable_column_in_all_table_modes() {
 
 #[test]
 fn logical_name_visibility_uses_config_and_reload_applies_changed_values() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    std::fs::write(&path, "[ui]\nshow_logical_name = false\n").unwrap();
-    let cli = Cli::parse_from(["xpdelve", "--config", path.to_str().unwrap(), "Root/root"]);
-    let config = Config::load(&cli).unwrap();
-    let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
-    let mut app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
+    let (_directory, path, mut app) = app_from_config_file("[ui]\nshow_logical_name = false\n");
     let trace = br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}}}"#;
     app.apply_snapshot(Snapshot::parse(trace).unwrap());
     let area = Rect::new(0, 0, 240, 16);
@@ -3408,18 +3466,7 @@ fn delete_confirmation_uses_red_border_and_footer_legend() {
         terminal.backend().buffer().cell((10, 4)).unwrap().symbol(),
         "╭"
     );
-    assert_eq!(
-        terminal.backend().buffer().cell((10, 4)).unwrap().fg,
-        theme.palette.red()
-    );
-    assert_eq!(
-        terminal.backend().buffer().cell((12, 4)).unwrap().fg,
-        theme.palette.red()
-    );
-    assert_eq!(
-        terminal.backend().buffer().cell((11, 14)).unwrap().fg,
-        theme.palette.yellow()
-    );
+    assert_destructive_modal_style(terminal.backend().buffer(), &theme);
 }
 
 #[test]
@@ -3476,18 +3523,7 @@ fn finalizer_confirmation_matches_destructive_modal_style() {
     assert!(rendered.contains("Space:Toggle"), "{rendered}");
     assert!(rendered.contains("Enter:Review"), "{rendered}");
     assert!(!rendered.contains("must-not-be-rendered"));
-    assert_eq!(
-        terminal.backend().buffer().cell((10, 4)).unwrap().fg,
-        theme.palette.red()
-    );
-    assert_eq!(
-        terminal.backend().buffer().cell((12, 4)).unwrap().fg,
-        theme.palette.red()
-    );
-    assert_eq!(
-        terminal.backend().buffer().cell((11, 14)).unwrap().fg,
-        theme.palette.yellow()
-    );
+    assert_destructive_modal_style(terminal.backend().buffer(), &theme);
 }
 
 #[test]
@@ -4444,14 +4480,8 @@ fn completed_tree_selection_survives_unchanged_refresh() {
 fn tree_mouse_click_selects_resource_row_without_copying() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let tree_area = resource_tree_area(area).unwrap();
-    let body = Block::default().borders(Borders::ALL).inner(tree_area);
-    let mouse = |kind| MouseEvent {
-        kind,
-        column: body.x,
-        row: body.y + 2,
-        modifiers: KeyModifiers::NONE,
-    };
+    let body = tree_body(area);
+    let mouse = |kind| mouse_at(kind, body.x, body.y + 2);
 
     assert_eq!(app.selection.visible_index, 0);
     assert!(
@@ -4536,14 +4566,7 @@ fn context_menu_options_dispatch_matching_actions() {
         (6, false, "reconcile"),
     ] {
         let mut app = app();
-        app.modal = Some(Modal::ContextMenu {
-            target: app.selected_target().unwrap(),
-            paused,
-            items: context_menu_items(paused),
-            column: 10,
-            row: 3,
-            pressed: None,
-        });
+        open_context_menu(&mut app, paused);
         let action = click_context_item(&mut app, area, item);
         let (actual, target) = match action {
             Some(UiAction::Yaml(target)) => ("yaml", target),
@@ -5179,13 +5202,6 @@ fn describe_forwards_cluster_selection_to_kubectl() {
     );
 }
 
-fn key(app: &mut App, code: KeyCode) -> UiAction {
-    app.handle_key(
-        KeyEvent::new(code, KeyModifiers::NONE),
-        Rect::new(0, 0, 100, 20),
-    )
-}
-
 #[test]
 fn space_marks_without_moving_and_esc_clears_marks_before_filters() {
     let mut app = app();
@@ -5478,13 +5494,6 @@ fn app_with_finalizers() -> App {
     app
 }
 
-fn ctrl_x(app: &mut App) {
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
-        Rect::new(0, 0, 100, 40),
-    );
-}
-
 #[test]
 fn finalizer_picker_combines_names_with_counts_and_selects_nothing() {
     let mut app = app_with_finalizers();
@@ -5492,7 +5501,7 @@ fn finalizer_picker_combines_names_with_counts_and_selects_nothing() {
         key(&mut app, KeyCode::Char(' '));
         key(&mut app, KeyCode::Down);
     }
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     let Some(Modal::Finalizers {
         targets,
         names,
@@ -5525,7 +5534,7 @@ fn finalizer_review_is_required_and_lists_exact_changes() {
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     // Enter without a selection does nothing.
     assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
     assert!(matches!(app.modal, Some(Modal::Finalizers { .. })));
@@ -5559,7 +5568,7 @@ fn finalizer_review_is_required_and_lists_exact_changes() {
 #[test]
 fn finalizer_review_can_be_cancelled_and_targets_highlighted_without_marks() {
     let mut app = app_with_finalizers();
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     let Some(Modal::Finalizers { targets, .. }) = &app.modal else {
         panic!("expected picker");
     };
@@ -5574,17 +5583,17 @@ fn finalizer_review_can_be_cancelled_and_targets_highlighted_without_marks() {
 #[test]
 fn finalizer_removal_reports_missing_finalizers_and_respects_read_only() {
     let mut app = app();
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     assert!(app.modal.is_none());
     assert_eq!(app.status, "Selected resource has no finalizers");
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     assert_eq!(app.status, "The selected resources have no finalizers");
     let mut app = app_with_finalizers();
     app.config.read_only = true;
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     assert!(app.modal.is_none());
     assert!(app.status.contains("read-only"));
 }
@@ -5657,15 +5666,10 @@ fn xr(name: &str, kind: &str, spec: &str) -> String {
 
 /// Root (manual, revision 1 of 3) with children: manual at latest, automatic, plain.
 fn app_for_upgrades() -> App {
-    let manual = |revision: &str| {
-        format!(
-            r#"{{"compositionRef":{{"name":"db"}},"compositionUpdatePolicy":"Manual","compositionRevisionRef":{{"name":"{revision}"}}}}"#
-        )
-    };
     let trace = format!(
         r#"{},"children":[{}}},{}}},{{"object":{{"apiVersion":"v1","kind":"Plain","metadata":{{"name":"plain","uid":"p"}}}}}}]}}"#,
-        xr("old", "XDb", &manual("db-1")),
-        xr("current", "XDb", &manual("db-3")),
+        xr("old", "XDb", &manual_ref("db-1")),
+        xr("current", "XDb", &manual_ref("db-3")),
         xr(
             "auto",
             "XDb",
@@ -5801,7 +5805,7 @@ fn u_opens_the_upgrade_view_and_renders_colored_states() {
 fn upgrade_view_marks_only_eligible_visible_resources() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
-    app.revisions = app_for_upgrades().revisions;
+    with_full_revisions(&mut app);
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
     assert!(app.upgrade_marked.is_empty());
@@ -5850,7 +5854,7 @@ fn upgrade_view_marks_only_eligible_visible_resources() {
 fn upgrade_review_applies_only_after_enter_and_respects_read_only() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
-    app.revisions = app_for_upgrades().revisions;
+    with_full_revisions(&mut app);
     // Nothing marked: the highlighted upgrade is reviewed.
     assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
     let Some(Modal::UpgradeReview { plans }) = &app.modal else {
@@ -5903,7 +5907,7 @@ fn upgrade_view_blocks_other_mutations_and_exits_with_u_or_esc() {
     assert!(!app.upgrade_view);
 
     open_upgrade(&mut app);
-    app.revisions = app_for_upgrades().revisions;
+    with_full_revisions(&mut app);
     key(&mut app, KeyCode::Up);
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Esc);
@@ -5934,7 +5938,7 @@ fn upgrade_completion_clears_only_upgrade_marks() {
 fn upgrade_checkbox_click_toggles_only_eligible_rows() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
-    app.revisions = app_for_upgrades().revisions;
+    with_full_revisions(&mut app);
     key(&mut app, KeyCode::Char('a'));
     assert_eq!(app.upgrade_marked.len(), 1);
     let area = Rect::new(0, 0, 100, 20);
@@ -6191,15 +6195,10 @@ fn upgrading_shows_immediately_and_clears_when_a_trace_reflects_it() {
         Ok(None)
     ));
     assert_eq!(first_state(&app), UpgradeState::Upgrading);
-    let manual = |revision: &str| {
-        format!(
-            r#"{{"compositionRef":{{"name":"db"}},"compositionUpdatePolicy":"Manual","compositionRevisionRef":{{"name":"{revision}"}}}}"#
-        )
-    };
-    let trace = format!(r#"{}}}"#, xr("old", "XDb", &manual("db-1")));
+    let trace = format!(r#"{}}}"#, xr("old", "XDb", &manual_ref("db-1")));
     app.apply_snapshot(Snapshot::parse(trace.as_bytes()).unwrap());
     assert_eq!(first_state(&app), UpgradeState::Upgrading);
-    let trace = format!(r#"{}}}"#, xr("old", "XDb", &manual("db-3")));
+    let trace = format!(r#"{}}}"#, xr("old", "XDb", &manual_ref("db-3")));
     app.apply_snapshot(Snapshot::parse(trace.as_bytes()).unwrap());
     assert_eq!(first_state(&app), UpgradeState::UpToDate);
 }
@@ -6487,23 +6486,20 @@ fn context_menu_pads_the_longest_label_on_both_sides() {
 fn ctrl_j_and_ctrl_k_page_while_plain_j_and_k_move_one_row() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
-    let press = |app: &mut App, code, modifiers| {
-        app.handle_key(KeyEvent::new(code, modifiers), area);
-    };
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('j'), area);
     assert_eq!(app.selection.visible_index, 1);
-    press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('k'), area);
     assert_eq!(app.selection.visible_index, 0);
     // A page is larger than this two-row tree, so paging reaches the last/first row.
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    ctrl(&mut app, 'j', area);
     assert_eq!(app.selection.visible_index, 1);
-    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    ctrl(&mut app, 'k', area);
     assert_eq!(app.selection.visible_index, 0);
     // Ctrl+J is not Enter: no details or modal opens.
     assert!(app.modal.is_none());
     // Ctrl+B no longer pages.
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
-    press(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::Char('j'), area);
+    ctrl(&mut app, 'b', area);
     assert_eq!(app.selection.visible_index, 1);
 }
 
@@ -6514,37 +6510,34 @@ fn ctrl_j_and_ctrl_k_page_text_viewer_and_help_like_page_keys() {
     let trace = serde_json::json!({"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}},"error":{"message":message}});
     app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
     let area = Rect::new(0, 0, 100, 20);
-    let press = |app: &mut App, code, modifiers| {
-        app.handle_key(KeyEvent::new(code, modifiers), area);
-    };
     let scroll = |app: &App| match &app.modal {
         Some(Modal::Text { state, .. }) => state.vertical_scroll,
         _ => panic!("expected text modal"),
     };
-    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Enter, area);
+    press(&mut app, KeyCode::Char('j'), area);
     assert_eq!(scroll(&app), 1);
-    press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('k'), area);
     assert_eq!(scroll(&app), 0);
-    press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+    press(&mut app, KeyCode::PageDown, area);
     let page = scroll(&app);
     assert!(page > 1);
-    press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+    press(&mut app, KeyCode::PageUp, area);
     assert_eq!(scroll(&app), 0);
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    ctrl(&mut app, 'j', area);
     assert_eq!(scroll(&app), page);
-    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    ctrl(&mut app, 'k', area);
     assert_eq!(scroll(&app), 0);
-    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Esc, area);
 
-    press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
-    press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('?'), area);
+    press(&mut app, KeyCode::PageDown, area);
     let help_page = app.help_scroll;
     assert!(help_page > 1);
-    press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::PageUp, area);
+    ctrl(&mut app, 'j', area);
     assert_eq!(app.help_scroll, help_page);
-    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    ctrl(&mut app, 'k', area);
     assert_eq!(app.help_scroll, 0);
 }
 
@@ -6612,7 +6605,7 @@ fn upgrade_command_opens_the_view_and_u_is_unbound() {
 fn upgrade_command_inside_the_view_keeps_marks_and_does_not_rediscover() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
-    app.revisions = app_for_upgrades().revisions;
+    with_full_revisions(&mut app);
     key(&mut app, KeyCode::Char(' '));
     assert_eq!(app.upgrade_marked.len(), 1);
     assert!(matches!(open_upgrade(&mut app), UiAction::None));
