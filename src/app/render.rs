@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::cache::lock;
@@ -649,10 +650,16 @@ fn dim_placeholder_cells(
 }
 
 const CHECKBOX_WIDTH: usize = 4;
-const UPGRADE_WIDTH: usize = 12;
-// CURRENT (7) + LATEST (6) + UPGRADE plus the separators of a six-column row.
-const UPGRADE_FIXED_WIDTH: usize = 7 + 6 + UPGRADE_WIDTH + 10;
 const OBJECT_HEADER: &str = "    OBJECT";
+const COLUMN_GAP: usize = 2;
+const TIMESTAMP_WIDTH: usize = 15;
+const SYNCED_WIDTH: usize = 6;
+const READY_WIDTH: usize = 5;
+const INSTALLED_WIDTH: usize = 9;
+const HEALTHY_WIDTH: usize = 7;
+const CURRENT_WIDTH: usize = 7;
+const LATEST_WIDTH: usize = 6;
+const UPGRADE_WIDTH: usize = 12;
 
 pub(super) struct RenderedTree {
     pub(super) lines: Vec<String>,
@@ -1080,22 +1087,14 @@ impl TablePlan {
 
     /// Start column and width of the UPGRADE cell within a full (unsliced) row.
     pub(super) fn upgrade_range(&self) -> Option<(usize, usize)> {
-        if !self.upgrade {
-            return None;
+        let mut start = 0;
+        for column in self.columns() {
+            if column.field == Field::Upgrade {
+                return Some((start, column.width));
+            }
+            start += column.width + COLUMN_GAP;
         }
-        let optional = |width: usize| if width > 0 { width + 2 } else { 0 };
-        let start = self.object
-            + 2
-            + optional(self.logical_name)
-            + optional(self.external_name)
-            + optional(self.management_policies)
-            + self.group
-            + 2
-            + 7
-            + 2
-            + 6
-            + 2;
-        Some((start, UPGRADE_WIDTH))
+        None
     }
 
     /// Reserves the pinned checkbox cells; shown only while resources are marked.
@@ -1133,37 +1132,92 @@ impl TablePlan {
         self
     }
 
-    pub(super) fn fixed_width(&self) -> usize {
-        let width = if self.package {
-            let displayed = 3
-                + usize::from(self.version > 0)
-                + usize::from(self.state > 0)
-                + usize::from(self.timestamps) * 2;
-            let widths = 9 + 7 + if self.timestamps { 30 } else { 0 } + self.version + self.state;
-            widths + displayed * 2
-        } else if self.upgrade {
-            UPGRADE_FIXED_WIDTH
-        } else if self.timestamps {
-            53
+    /// Every column of the full row, in display order.
+    fn columns(&self) -> Vec<Column<'_>> {
+        let mut columns = vec![Column::new(
+            if self.checkboxes {
+                OBJECT_HEADER
+            } else {
+                "OBJECT"
+            },
+            self.object,
+            Field::Object,
+        )];
+        let optional = [
+            ("LOGICAL NAME", self.logical_name, Field::LogicalName),
+            ("EXTERNAL NAME", self.external_name, Field::ExternalName),
+            (
+                "MANAGEMENT POLICIES",
+                self.management_policies,
+                Field::ManagementPolicies,
+            ),
+        ];
+        columns.extend(
+            optional
+                .into_iter()
+                .filter(|(_, width, _)| *width > 0)
+                .map(|(header, width, field)| Column::new(header, width, field)),
+        );
+        if self.package {
+            if self.version > 0 {
+                columns.push(Column::new("VERSION", self.version, Field::Version));
+            }
+            columns.push(Column::new("INSTALLED", INSTALLED_WIDTH, Field::Synced));
+            if self.timestamps {
+                columns.push(Column::new(
+                    "INSTALLED LAST",
+                    TIMESTAMP_WIDTH,
+                    Field::SyncedLast,
+                ));
+            }
+            columns.push(Column::new("HEALTHY", HEALTHY_WIDTH, Field::Ready));
+            if self.timestamps {
+                columns.push(Column::new(
+                    "HEALTHY LAST",
+                    TIMESTAMP_WIDTH,
+                    Field::ReadyLast,
+                ));
+            }
+            if self.state > 0 {
+                columns.push(Column::new("STATE", self.state, Field::State));
+            }
         } else {
-            19
-        };
-        width
-            + if self.logical_name > 0 {
-                self.logical_name + 2
+            columns.push(Column::new("GROUP", self.group, Field::Group));
+            if self.upgrade {
+                columns.push(Column::new("CURRENT", CURRENT_WIDTH, Field::Current));
+                columns.push(Column::new("LATEST", LATEST_WIDTH, Field::Latest));
+                columns.push(Column::new("UPGRADE", UPGRADE_WIDTH, Field::Upgrade));
             } else {
-                0
+                columns.push(Column::new("SYNCED", SYNCED_WIDTH, Field::Synced));
+                if self.timestamps {
+                    columns.push(Column::new(
+                        "SYNCED LAST",
+                        TIMESTAMP_WIDTH,
+                        Field::SyncedLast,
+                    ));
+                }
+                columns.push(Column::new("READY", READY_WIDTH, Field::Ready));
+                if self.timestamps {
+                    columns.push(Column::new("READY LAST", TIMESTAMP_WIDTH, Field::ReadyLast));
+                }
             }
-            + if self.external_name > 0 {
-                self.external_name + 2
-            } else {
-                0
-            }
-            + if self.management_policies > 0 {
-                self.management_policies + 2
-            } else {
-                0
-            }
+        }
+        columns.extend(
+            self.extra_columns
+                .iter()
+                .enumerate()
+                .map(|(index, column)| {
+                    Column::new(column.header.as_str(), column.width, Field::Extra(index))
+                }),
+        );
+        columns.push(Column::new("STATUS", self.status, Field::Status));
+        columns
+    }
+
+    fn row_width(&self) -> usize {
+        let columns = self.columns();
+        let widths: usize = columns.iter().map(|column| column.width).sum();
+        widths + columns.len().saturating_sub(1) * COLUMN_GAP
     }
 
     pub(super) fn horizontal_layout(&self, offset: usize) -> TreeHorizontalLayout {
@@ -1172,13 +1226,8 @@ impl TablePlan {
         let viewport_width = self
             .available
             .saturating_sub(pinned_width + right_pinned_width);
-        let group = if self.package { 0 } else { self.group };
-        let extra_width: usize = self
-            .extra_columns
-            .iter()
-            .map(|column| column.width + 2)
-            .sum();
-        let content_width = (self.object + group + self.fixed_width() + extra_width + self.status)
+        let content_width = self
+            .row_width()
             .saturating_sub(pinned_width + self.status + 2);
         let mut horizontal = TreeHorizontalLayout {
             pinned_width,
@@ -1192,68 +1241,11 @@ impl TablePlan {
     }
 
     pub(super) fn header(&self) -> String {
-        let object_header = if self.checkboxes {
-            OBJECT_HEADER
-        } else {
-            "OBJECT"
-        };
-        let mut columns = if self.package {
-            let mut columns = vec![(object_header, self.object)];
-            if self.version > 0 {
-                columns.push(("VERSION", self.version));
-            }
-            columns.push(("INSTALLED", 9));
-            if self.timestamps {
-                columns.push(("INSTALLED LAST", 15));
-            }
-            columns.push(("HEALTHY", 7));
-            if self.timestamps {
-                columns.push(("HEALTHY LAST", 15));
-            }
-            if self.state > 0 {
-                columns.push(("STATE", self.state));
-            }
-            columns
-        } else if self.upgrade {
-            vec![
-                (object_header, self.object),
-                ("GROUP", self.group),
-                ("CURRENT", 7),
-                ("LATEST", 6),
-                ("UPGRADE", UPGRADE_WIDTH),
-            ]
-        } else if self.timestamps {
-            vec![
-                (object_header, self.object),
-                ("GROUP", self.group),
-                ("SYNCED", 6),
-                ("SYNCED LAST", 15),
-                ("READY", 5),
-                ("READY LAST", 15),
-            ]
-        } else {
-            vec![
-                (object_header, self.object),
-                ("GROUP", self.group),
-                ("SYNCED", 6),
-                ("READY", 5),
-            ]
-        };
-        if self.management_policies > 0 {
-            columns.insert(1, ("MANAGEMENT POLICIES", self.management_policies));
-        }
-        if self.external_name > 0 {
-            columns.insert(1, ("EXTERNAL NAME", self.external_name));
-        }
-        if self.logical_name > 0 {
-            columns.insert(1, ("LOGICAL NAME", self.logical_name));
-        }
-        columns.extend(
-            self.extra_columns
-                .iter()
-                .map(|column| (column.header.as_str(), column.width)),
-        );
-        columns.push(("STATUS", self.status));
+        let columns: Vec<_> = self
+            .columns()
+            .iter()
+            .map(|column| (column.header, column.width))
+            .collect();
         format_columns(&columns)
     }
 
@@ -1274,81 +1266,83 @@ impl TablePlan {
         } else {
             compact_object(guides, &label, self.object)
         };
-        let logical_name = logical_name_cell(node);
-        let external_name = external_name_cell(node);
-        let management_policies = management_policies_cell(node);
-        let group = group_cell(node);
-        let version = text::sanitize(node.version.as_deref().unwrap_or("-"));
-        let state = text::sanitize(node.state.as_deref().unwrap_or("-"));
-        let status = status_cell(node);
-        let number = |value: Option<i64>| value.map_or_else(|| "-".to_owned(), |n| n.to_string());
-        let current = number(upgrade.and_then(|info| info.current));
-        let latest = number(upgrade.and_then(|info| info.latest));
-        let upgrade_label = upgrade.map_or("", |info| info.state.label(self.ascii));
-        let extra_values: Vec<_> = self
-            .extra_columns
+        let columns = self.columns();
+        let cells: Vec<_> = columns
             .iter()
-            .map(|column| column.value(node))
+            .map(|column| self.cell(column.field, node, &object, upgrade))
             .collect();
-        let mut columns = if self.package {
-            let mut columns = vec![(object.as_str(), self.object)];
-            if self.version > 0 {
-                columns.push((version.as_str(), self.version));
+        let padded: Vec<_> = cells
+            .iter()
+            .zip(&columns)
+            .map(|(cell, column)| (cell.as_ref(), column.width))
+            .collect();
+        format_columns_owned(&padded)
+    }
+
+    fn cell<'a>(
+        &self,
+        field: Field,
+        node: &'a ProjectedNode,
+        object: &'a str,
+        upgrade: Option<&'a UpgradeInfo>,
+    ) -> Cow<'a, str> {
+        let number = |value: Option<i64>| value.map_or_else(|| "-".to_owned(), |n| n.to_string());
+        match field {
+            Field::Object => Cow::Borrowed(object),
+            Field::LogicalName => Cow::Owned(logical_name_cell(node)),
+            Field::ExternalName => Cow::Owned(external_name_cell(node)),
+            Field::ManagementPolicies => Cow::Owned(management_policies_cell(node)),
+            Field::Group => Cow::Owned(group_cell(node)),
+            Field::Version => Cow::Owned(text::sanitize(node.version.as_deref().unwrap_or("-"))),
+            Field::State => Cow::Owned(text::sanitize(node.state.as_deref().unwrap_or("-"))),
+            Field::Synced => Cow::Borrowed(condition_text(node.synced)),
+            Field::SyncedLast => Cow::Borrowed(node.synced_last.as_deref().unwrap_or("-")),
+            Field::Ready => Cow::Borrowed(condition_text(node.ready)),
+            Field::ReadyLast => Cow::Borrowed(node.ready_last.as_deref().unwrap_or("-")),
+            Field::Current => Cow::Owned(number(upgrade.and_then(|info| info.current))),
+            Field::Latest => Cow::Owned(number(upgrade.and_then(|info| info.latest))),
+            Field::Upgrade => {
+                Cow::Borrowed(upgrade.map_or("", |info| info.state.label(self.ascii)))
             }
-            columns.push((condition_text(node.synced), 9));
-            if self.timestamps {
-                columns.push((node.synced_last.as_deref().unwrap_or("-"), 15));
-            }
-            columns.push((condition_text(node.ready), 7));
-            if self.timestamps {
-                columns.push((node.ready_last.as_deref().unwrap_or("-"), 15));
-            }
-            if self.state > 0 {
-                columns.push((state.as_str(), self.state));
-            }
-            columns
-        } else if self.upgrade {
-            vec![
-                (object.as_str(), self.object),
-                (group.as_str(), self.group),
-                (current.as_str(), 7),
-                (latest.as_str(), 6),
-                (upgrade_label, UPGRADE_WIDTH),
-            ]
-        } else if self.timestamps {
-            vec![
-                (object.as_str(), self.object),
-                (group.as_str(), self.group),
-                (condition_text(node.synced), 6),
-                (node.synced_last.as_deref().unwrap_or("-"), 15),
-                (condition_text(node.ready), 5),
-                (node.ready_last.as_deref().unwrap_or("-"), 15),
-            ]
-        } else {
-            vec![
-                (object.as_str(), self.object),
-                (group.as_str(), self.group),
-                (condition_text(node.synced), 6),
-                (condition_text(node.ready), 5),
-            ]
-        };
-        if self.management_policies > 0 {
-            columns.insert(1, (management_policies.as_str(), self.management_policies));
+            Field::Extra(index) => Cow::Owned(self.extra_columns[index].value(node)),
+            Field::Status => Cow::Owned(status_cell(node)),
         }
-        if self.external_name > 0 {
-            columns.insert(1, (external_name.as_str(), self.external_name));
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Field {
+    Object,
+    LogicalName,
+    ExternalName,
+    ManagementPolicies,
+    Group,
+    Version,
+    State,
+    Synced,
+    SyncedLast,
+    Ready,
+    ReadyLast,
+    Current,
+    Latest,
+    Upgrade,
+    Extra(usize),
+    Status,
+}
+
+struct Column<'a> {
+    header: &'a str,
+    width: usize,
+    field: Field,
+}
+
+impl<'a> Column<'a> {
+    fn new(header: &'a str, width: usize, field: Field) -> Self {
+        Self {
+            header,
+            width,
+            field,
         }
-        if self.logical_name > 0 {
-            columns.insert(1, (logical_name.as_str(), self.logical_name));
-        }
-        columns.extend(
-            self.extra_columns
-                .iter()
-                .zip(&extra_values)
-                .map(|(column, value)| (value.as_str(), column.width)),
-        );
-        columns.push((status.as_str(), self.status));
-        format_columns_owned(&columns)
     }
 }
 
