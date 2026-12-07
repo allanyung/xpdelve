@@ -641,7 +641,7 @@ fn reload_configuration_preserves_command_line_overrides_and_filters() {
     assert_eq!(app.config.trace.program, "custom-trace");
     assert_eq!(app.config.trace.args, ["--json"]);
     assert_eq!(app.config.interval(), Duration::from_secs(8));
-    assert!(app.no_watch);
+    assert!(app.cli.no_watch);
     assert_eq!(app.filter, "child");
     assert_eq!(app.kind_filter, Some(resource_kind("", "Child")));
     assert_eq!(app.health_filter, HealthFilter::Unhealthy);
@@ -1368,8 +1368,8 @@ fn successful_snapshot_recovers_from_resource_not_found() {
 fn resource_not_found_renders_empty_panel_and_retry_legend() {
     let mut app = app();
     app.resource = "Widget/example".into();
-    app.namespace = Some("apps".into());
-    app.context = Some("development".into());
+    app.cli.namespace = Some("apps".into());
+    app.cli.context = Some("development".into());
     app.apply_resource_not_found();
     let backend = TestBackend::new(100, 20);
     let mut terminal = Terminal::new(backend).unwrap();
@@ -6662,9 +6662,9 @@ fn sync_indicator_reflects_trace_state() {
     app.paused = true;
     assert_eq!(sync_indicator(&app).unwrap().1, "paused");
     app.paused = false;
-    app.no_watch = true;
+    app.cli.no_watch = true;
     assert_eq!(sync_indicator(&app).unwrap().1, "static");
-    app.no_watch = false;
+    app.cli.no_watch = false;
 
     app.trace_failed = true;
     assert_eq!(sync_indicator(&app).unwrap().1, "stale");

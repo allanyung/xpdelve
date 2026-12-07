@@ -143,7 +143,6 @@ impl App {
             config,
             config_path: cli.config.clone().unwrap_or_else(config::default_path),
             cli: cli.clone(),
-            no_watch: cli.no_watch,
             theme,
             kubernetes: None,
             kubernetes_status: "Kubernetes client initializing".into(),
@@ -156,8 +155,6 @@ impl App {
             refresh_pending: false,
             retry_delay: Duration::from_secs(1),
             resource_missing: false,
-            namespace: cli.namespace.clone(),
-            context: cli.context.clone(),
             toast: None,
             tree_selection: None,
             text_drag: None,
@@ -400,7 +397,7 @@ impl App {
     }
 
     pub(super) fn auto_refresh_enabled(&self) -> bool {
-        !self.no_watch && !self.paused && !self.resource_missing
+        !self.cli.no_watch && !self.paused && !self.resource_missing
     }
 
     pub(super) fn retry_backoff_max(&self) -> Duration {
