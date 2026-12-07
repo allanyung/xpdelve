@@ -619,6 +619,6 @@ fn transition_time_omits_timezone() {
     )
     .unwrap();
     let timestamp = snapshot.nodes[0].ready_last.as_deref().unwrap();
-    assert_eq!(timestamp.len(), 15);
+    assert!(chrono::NaiveDateTime::parse_from_str(timestamp, "%d %b %y %H:%M").is_ok());
     assert!(!timestamp.ends_with("UTC"));
 }

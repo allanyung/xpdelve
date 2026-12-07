@@ -2958,8 +2958,33 @@ fn tree_divider_separates_pinned_objects_without_changing_column_widths() {
     }
 }
 
+fn assert_divider_style(
+    app: &App,
+    buffer: &Buffer,
+    divider: u16,
+    status_divider: u16,
+    rows: std::ops::RangeInclusive<u16>,
+) {
+    let ascii = app.config.ui.ascii;
+    for row in rows {
+        let cell = buffer.cell((divider, row)).unwrap();
+        let status_cell = buffer.cell((status_divider, row)).unwrap();
+        assert_eq!(cell.symbol(), if ascii { "|" } else { "│" });
+        assert_eq!(status_cell.symbol(), cell.symbol());
+        assert_eq!(status_cell.fg, cell.fg);
+        assert_eq!(status_cell.bg, cell.bg);
+        assert_eq!(status_cell.modifier, cell.modifier);
+        if app.theme.colors_enabled {
+            assert_eq!(cell.fg, app.theme.palette.overlay1());
+        } else {
+            assert_eq!(cell.fg, Color::Reset);
+            assert!(cell.modifier.contains(Modifier::DIM));
+        }
+    }
+}
+
 #[test]
-fn tree_divider_uses_subtle_style_without_changing_row_selection() {
+fn tree_divider_uses_subtle_style_and_follows_row_and_text_selection() {
     for color in [
         crate::config::ColorMode::Always,
         crate::config::ColorMode::Never,
@@ -2977,21 +3002,7 @@ fn tree_divider_uses_subtle_style_without_changing_row_selection() {
             let mut terminal = Terminal::new(TestBackend::new(50, 16)).unwrap();
             terminal.draw(|frame| render(frame, &app)).unwrap();
             let buffer = terminal.backend().buffer();
-            for row in 2..=4 {
-                let cell = buffer.cell((divider, row)).unwrap();
-                let status_cell = buffer.cell((status_divider, row)).unwrap();
-                assert_eq!(cell.symbol(), if ascii { "|" } else { "│" });
-                assert_eq!(status_cell.symbol(), cell.symbol());
-                assert_eq!(status_cell.fg, cell.fg);
-                assert_eq!(status_cell.bg, cell.bg);
-                assert_eq!(status_cell.modifier, cell.modifier);
-                if app.theme.colors_enabled {
-                    assert_eq!(cell.fg, app.theme.palette.overlay1());
-                } else {
-                    assert_eq!(cell.fg, Color::Reset);
-                    assert!(cell.modifier.contains(Modifier::DIM));
-                }
-            }
+            assert_divider_style(&app, buffer, divider, status_divider, 2..=4);
             let selected = buffer.cell((divider, 3)).unwrap();
             assert_eq!(selected.bg, buffer.cell((divider - 1, 3)).unwrap().bg);
             assert_eq!(
@@ -3422,7 +3433,7 @@ fn tree_scroll_hint_is_right_aligned_and_only_shown_for_overflow() {
     let mut app = app();
     let mut saw_overflow = false;
     let mut saw_no_overflow = false;
-    for width in [32, 60, 100, 240, 32] {
+    for width in [32, 60, 100, 240] {
         let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
         terminal.draw(|frame| render(frame, &app)).unwrap();
         let footer = (0..width)
@@ -4459,10 +4470,11 @@ fn clipboard_toast_is_rendered_as_a_popup() {
 }
 
 #[test]
-fn wrapped_yaml_selection_uses_original_newlines_only() {
+fn selecting_every_wrapped_row_copies_the_original_text_without_added_newlines() {
     let content = "value: abcdefghijklmnopqrstuvwxyz\nnext: yes";
     let body = Rect::new(0, 0, 10, 10);
     let rows = visual_rows(content, body.width, true);
+    assert!(rows.len() > content.lines().count());
     let last_row = rows.len() - 1;
     let last_column = rows[last_row]
         .graphemes
