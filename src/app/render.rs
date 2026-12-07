@@ -200,19 +200,44 @@ pub(super) fn render_header(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
     let update_width = update
         .as_ref()
         .map_or(0, |(notice, separator)| notice.width() + separator.width());
+    let resource = text::sanitize(&app.resource).to_string();
+    // Before the first trace, show the requested namespace so the badge does
+    // not appear late. Without one the kubeconfig default applies and there is
+    // nothing to show.
+    let root_namespace = match app.snapshot.as_ref().and_then(|s| s.nodes.first()) {
+        Some(root) => Some(root.identity.namespace.as_deref()),
+        None => app.cli.namespace.as_deref().map(Some),
+    };
+    let namespace = root_namespace
+        .map(|namespace| match namespace {
+            Some(namespace) => (text::sanitize(namespace).to_string(), app.theme.namespace()),
+            None => ("<cluster>".to_owned(), app.theme.subtle()),
+        })
+        // Unlike the update notice, the badge is dropped as soon as the left side
+        // no longer fits whole.
+        .filter(|(value, _)| {
+            let left = 1 + resource.width() + "  ns:".width() + value.width() + readonly.width();
+            usize::from(area.width) >= left + app_version_width + update_width
+        });
     let regions = Layout::horizontal([
         Constraint::Min(0),
         Constraint::Length((app_version_width + update_width) as u16),
     ])
     .split(area);
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::raw(" "),
-            Span::raw(text::sanitize(&app.resource)),
-            Span::styled(readonly, warning_style),
-        ])),
-        regions[0],
-    );
+    let mut left = vec![
+        Span::raw(" "),
+        Span::styled(resource, app.theme.resource_title()),
+    ];
+    if let Some((value, style)) = namespace {
+        left.push(Span::raw("  "));
+        left.push(Span::styled("ns:", app.theme.subtle()));
+        left.push(Span::styled(value, style));
+    }
+    left.push(Span::styled(
+        readonly,
+        warning_style.add_modifier(Modifier::BOLD),
+    ));
+    frame.render_widget(Paragraph::new(Line::from(left)), regions[0]);
     let mut right = Vec::new();
     if let Some((notice, separator)) = update {
         right.push(Span::styled(notice, warning_style));
