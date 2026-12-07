@@ -692,7 +692,7 @@ fn reload_failure_modal_is_compact_error_styled_and_dismissible() {
     let buffer = terminal.backend().buffer();
     assert_eq!(
         buffer.cell((popup.x, popup.y)).unwrap().fg,
-        app.theme.palette.red
+        app.theme.palette.red()
     );
     let rendered = terminal.backend().to_string();
     assert!(rendered.contains("Configuration reload failed"));
@@ -1049,7 +1049,7 @@ fn paused_resources_show_paused_status_and_theme_orange_without_name_suffix() {
             // The first resource is selected; the paused child is the next row.
             let child_row = 3;
             let expected = if app.theme.colors_enabled {
-                app.theme.palette.peach
+                app.theme.palette.peach()
             } else {
                 Color::Reset
             };
@@ -1080,8 +1080,8 @@ fn paused_resources_show_paused_status_and_theme_orange_without_name_suffix() {
                 .unwrap();
             let selected = terminal.backend().buffer().cell((1, child_row)).unwrap();
             if app.theme.colors_enabled {
-                assert_eq!(selected.fg, app.theme.palette.base);
-                assert_eq!(selected.bg, app.theme.palette.lavender);
+                assert_eq!(selected.fg, app.theme.palette.base());
+                assert_eq!(selected.bg, app.theme.palette.lavender());
             } else {
                 assert!(selected.modifier.contains(Modifier::REVERSED));
             }
@@ -1114,12 +1114,12 @@ fn palette_command_uses_sofka_command_styling() {
     assert_eq!(buffer.cell((command_column, row)).unwrap().symbol(), ":");
     assert_eq!(
         buffer.cell((command_column, row)).unwrap().fg,
-        app.theme.palette.peach
+        app.theme.palette.peach()
     );
     assert_eq!(buffer.cell((tag_column, row)).unwrap().symbol(), "c");
     assert_eq!(
         buffer.cell((tag_column, row)).unwrap().fg,
-        app.theme.palette.overlay1
+        app.theme.palette.overlay1()
     );
 
     app.palette_selected = clear_index;
@@ -1127,15 +1127,15 @@ fn palette_command_uses_sofka_command_styling() {
     let buffer = terminal.backend().buffer();
     assert_eq!(
         buffer.cell((command_column, row)).unwrap().fg,
-        app.theme.palette.base
+        app.theme.palette.base()
     );
     assert_eq!(
         buffer.cell((tag_column, row)).unwrap().fg,
-        app.theme.palette.base
+        app.theme.palette.base()
     );
     assert_eq!(
         buffer.cell((command_column, row)).unwrap().bg,
-        app.theme.palette.lavender
+        app.theme.palette.lavender()
     );
 }
 
@@ -1190,11 +1190,11 @@ fn command_palette_renders_over_the_resource_view() {
     );
     assert_eq!(
         buffer.cell((popup.x + 3, selected_row)).unwrap().bg,
-        app.theme.palette.lavender
+        app.theme.palette.lavender()
     );
     assert_eq!(
         buffer.cell((popup.right() - 2, selected_row)).unwrap().bg,
-        app.theme.palette.lavender
+        app.theme.palette.lavender()
     );
 }
 
@@ -2096,7 +2096,7 @@ fn header_row_and_resource_count_use_the_yellow_slot() {
         .draw(|frame| render_tree(frame, area, &app))
         .unwrap();
     let buffer = terminal.backend().buffer();
-    let yellow = app.theme.palette.yellow;
+    let yellow = app.theme.palette.yellow();
     let find = |row: u16, symbol: &str| {
         (0..area.width).find(|x| buffer.cell((*x, row)).unwrap().symbol() == symbol)
     };
@@ -2182,9 +2182,9 @@ fn prompts_use_sofka_colors_and_a_block_cursor() {
         let buffer = terminal.backend().buffer();
         let row = 18;
         let color = if expected == "teal" {
-            app.theme.palette.teal
+            app.theme.palette.teal()
         } else {
-            app.theme.palette.mauve
+            app.theme.palette.mauve()
         };
         let cursor = (0..100)
             .find(|x| buffer.cell((*x, row)).unwrap().symbol() == "█")
@@ -2192,7 +2192,7 @@ fn prompts_use_sofka_colors_and_a_block_cursor() {
         assert_eq!(buffer.cell((cursor, row)).unwrap().fg, color);
         let text = buffer.cell((cursor - 1, row)).unwrap();
         assert_eq!(text.symbol(), "c");
-        assert_eq!(text.fg, app.theme.palette.text);
+        assert_eq!(text.fg, app.theme.palette.text());
         let sigil = (0..cursor)
             .find(|x| buffer.cell((*x, row)).unwrap().fg == color)
             .unwrap();
@@ -2222,7 +2222,10 @@ fn title_shows_the_filter_in_teal_next_to_the_yellow_count() {
             .unwrap()
     };
     let slash = find("/", find("]", 0));
-    assert_eq!(buffer.cell((slash, 0)).unwrap().fg, app.theme.palette.teal);
+    assert_eq!(
+        buffer.cell((slash, 0)).unwrap().fg,
+        app.theme.palette.teal()
+    );
     assert!(
         !buffer
             .cell((slash, 0))
@@ -2232,7 +2235,7 @@ fn title_shows_the_filter_in_teal_next_to_the_yellow_count() {
     );
     assert_eq!(
         buffer.cell((find("[", 0), 0)).unwrap().fg,
-        app.theme.palette.yellow
+        app.theme.palette.yellow()
     );
 }
 
@@ -2255,7 +2258,7 @@ fn filter_matches_are_highlighted_in_rows_and_field_filters_only_mark_their_fiel
     };
 
     let (app, buffer) = draw("child");
-    let yellow = app.theme.palette.yellow;
+    let yellow = app.theme.palette.yellow();
     for column in cells(&buffer, "C").into_iter().chain(cells(&buffer, "h")) {
         assert_eq!(buffer.cell((column, 3)).unwrap().fg, yellow);
     }
@@ -2266,12 +2269,12 @@ fn filter_matches_are_highlighted_in_rows_and_field_filters_only_mark_their_fiel
     let uppercase = cells(&buffer, "C")[0];
     assert_eq!(
         buffer.cell((uppercase, 3)).unwrap().fg,
-        app.theme.palette.yellow
+        app.theme.palette.yellow()
     );
     let lowercase = *cells(&buffer, "c").last().unwrap();
     assert_ne!(
         buffer.cell((lowercase, 3)).unwrap().fg,
-        app.theme.palette.yellow
+        app.theme.palette.yellow()
     );
 }
 
@@ -2294,7 +2297,7 @@ fn yaml_matches_keep_their_syntax_colors() {
     let matched = line
         .spans
         .iter()
-        .find(|span| span.style.bg == Some(theme.palette.yellow))
+        .find(|span| span.style.bg == Some(theme.palette.yellow()))
         .unwrap();
     assert_eq!(matched.content, "Wid");
     let text: String = line
@@ -2310,7 +2313,7 @@ fn yaml_matches_keep_their_syntax_colors() {
     let marked: String = crossing
         .spans
         .iter()
-        .filter(|span| span.style.bg == Some(theme.palette.yellow))
+        .filter(|span| span.style.bg == Some(theme.palette.yellow()))
         .map(|span| span.content.as_ref())
         .collect();
     assert_eq!(marked, "d: W");
@@ -2966,7 +2969,7 @@ fn tree_divider_uses_subtle_style_without_changing_row_selection() {
                 assert_eq!(status_cell.bg, cell.bg);
                 assert_eq!(status_cell.modifier, cell.modifier);
                 if app.theme.colors_enabled {
-                    assert_eq!(cell.fg, app.theme.palette.overlay1);
+                    assert_eq!(cell.fg, app.theme.palette.overlay1());
                 } else {
                     assert_eq!(cell.fg, Color::Reset);
                     assert!(cell.modifier.contains(Modifier::DIM));
@@ -3005,8 +3008,8 @@ fn tree_divider_uses_subtle_style_without_changing_row_selection() {
             terminal.draw(|frame| render(frame, &app)).unwrap();
             let highlighted = terminal.backend().buffer().cell((divider, 3)).unwrap();
             if app.theme.colors_enabled {
-                assert_eq!(highlighted.bg, app.theme.palette.surface2);
-                assert_eq!(highlighted.fg, app.theme.palette.text);
+                assert_eq!(highlighted.bg, app.theme.palette.surface2());
+                assert_eq!(highlighted.fg, app.theme.palette.text());
             } else {
                 assert!(!highlighted.modifier.contains(Modifier::REVERSED));
                 assert!(highlighted.modifier.contains(Modifier::UNDERLINED));
@@ -3053,8 +3056,8 @@ fn tree_scrollbar_has_static_square_thumb_and_left_arrow_in_separator_gap() {
                     .unwrap();
                 assert!(!thumb.modifier.contains(Modifier::BOLD));
                 if app.theme.colors_enabled {
-                    assert_eq!(thumb.fg, app.theme.palette.subtext1);
-                    assert_eq!(track.fg, app.theme.palette.overlay1);
+                    assert_eq!(thumb.fg, app.theme.palette.subtext1());
+                    assert_eq!(track.fg, app.theme.palette.overlay1());
                     assert_ne!(thumb.fg, track.fg);
                 } else {
                     assert!(track.modifier.contains(Modifier::DIM));
@@ -3139,12 +3142,12 @@ fn header_shows_app_and_version_at_right() {
     assert_eq!(buffer.cell((app_start, 0)).unwrap().symbol(), "x");
     assert_eq!(
         buffer.cell((app_start, 0)).unwrap().fg,
-        app.theme.palette.teal
+        app.theme.palette.teal()
     );
     assert_eq!(buffer.cell((version_start, 0)).unwrap().symbol(), "v");
     assert_eq!(
         buffer.cell((version_start, 0)).unwrap().fg,
-        app.theme.palette.overlay1
+        app.theme.palette.overlay1()
     );
 }
 
@@ -3161,8 +3164,8 @@ fn selected_row_style_follows_theme_and_color_mode() {
         assert!(!terminal.backend().to_string().contains(">-  Root/root"));
         let cell = terminal.backend().buffer().cell((1, 3)).unwrap();
         if app.theme.colors_enabled {
-            assert_eq!(cell.fg, app.theme.palette.base);
-            assert_eq!(cell.bg, app.theme.palette.lavender);
+            assert_eq!(cell.fg, app.theme.palette.base());
+            assert_eq!(cell.bg, app.theme.palette.lavender());
         } else {
             assert_eq!(cell.fg, Color::Reset);
             assert_eq!(cell.bg, Color::Reset);
@@ -3200,8 +3203,14 @@ fn text_selection_is_visible_on_selected_row() {
     terminal.draw(|frame| render(frame, &app)).unwrap();
     let buffer = terminal.backend().buffer();
 
-    assert_eq!(buffer.cell((1, 3)).unwrap().bg, app.theme.palette.surface2);
-    assert_eq!(buffer.cell((5, 3)).unwrap().bg, app.theme.palette.lavender);
+    assert_eq!(
+        buffer.cell((1, 3)).unwrap().bg,
+        app.theme.palette.surface2()
+    );
+    assert_eq!(
+        buffer.cell((5, 3)).unwrap().bg,
+        app.theme.palette.lavender()
+    );
 }
 
 #[test]
@@ -3237,11 +3246,11 @@ fn borders_use_sofka_content_lavender() {
     );
     assert_eq!(
         terminal.backend().buffer().cell((0, 0)).unwrap().fg,
-        theme.palette.lavender
+        theme.palette.lavender()
     );
     assert_eq!(
         terminal.backend().buffer().cell((2, 0)).unwrap().fg,
-        theme.palette.teal
+        theme.palette.teal()
     );
 }
 
@@ -3252,11 +3261,11 @@ fn content_syntax_colors_are_distinct_from_panel_titles() {
     let yaml_heading = styled_content_line("metadata:", ContentKind::Yaml, "", &theme);
     let describe_heading = styled_content_line("Containers:", ContentKind::Describe, "", &theme);
 
-    assert_eq!(theme.title().fg, Some(theme.palette.teal));
-    assert_eq!(yaml.spans[0].style.fg, Some(theme.palette.sky));
+    assert_eq!(theme.title().fg, Some(theme.palette.teal()));
+    assert_eq!(yaml.spans[0].style.fg, Some(theme.palette.sky()));
     assert_ne!(yaml.spans[0].style.fg, theme.title().fg);
-    assert_eq!(yaml_heading.style.fg, Some(theme.palette.mauve));
-    assert_eq!(describe_heading.style.fg, Some(theme.palette.mauve));
+    assert_eq!(yaml_heading.style.fg, Some(theme.palette.mauve()));
+    assert_eq!(describe_heading.style.fg, Some(theme.palette.mauve()));
 }
 
 #[test]
@@ -3297,15 +3306,15 @@ fn delete_confirmation_uses_red_border_and_footer_legend() {
     );
     assert_eq!(
         terminal.backend().buffer().cell((10, 4)).unwrap().fg,
-        theme.palette.red
+        theme.palette.red()
     );
     assert_eq!(
         terminal.backend().buffer().cell((12, 4)).unwrap().fg,
-        theme.palette.red
+        theme.palette.red()
     );
     assert_eq!(
         terminal.backend().buffer().cell((11, 14)).unwrap().fg,
-        theme.palette.yellow
+        theme.palette.yellow()
     );
 }
 
@@ -3365,15 +3374,15 @@ fn finalizer_confirmation_matches_destructive_modal_style() {
     assert!(!rendered.contains("must-not-be-rendered"));
     assert_eq!(
         terminal.backend().buffer().cell((10, 4)).unwrap().fg,
-        theme.palette.red
+        theme.palette.red()
     );
     assert_eq!(
         terminal.backend().buffer().cell((12, 4)).unwrap().fg,
-        theme.palette.red
+        theme.palette.red()
     );
     assert_eq!(
         terminal.backend().buffer().cell((11, 14)).unwrap().fg,
-        theme.palette.yellow
+        theme.palette.yellow()
     );
 }
 
@@ -3383,11 +3392,11 @@ fn main_footer_groups_logical_name_toggle_with_tree_controls() {
     let mut terminal = Terminal::new(TestBackend::new(240, 16)).unwrap();
     terminal.draw(|frame| render(frame, &app)).unwrap();
     let key = terminal.backend().buffer().cell((1, 14)).unwrap();
-    assert_eq!(key.fg, app.theme.palette.sky);
+    assert_eq!(key.fg, app.theme.palette.sky());
     assert!(key.modifier.contains(Modifier::BOLD));
     assert_eq!(
         terminal.backend().buffer().cell((12, 14)).unwrap().fg,
-        app.theme.palette.overlay1
+        app.theme.palette.overlay1()
     );
     for visible in [true, false] {
         app.show_logical_name = visible;
@@ -3520,9 +3529,12 @@ fn help_modal_styles_headings_keys_and_descriptions() {
     terminal.draw(|frame| render(frame, &app)).unwrap();
 
     let buffer = terminal.backend().buffer();
-    assert_eq!(buffer.cell((7, 3)).unwrap().fg, app.theme.palette.teal);
-    assert_eq!(buffer.cell((7, 4)).unwrap().fg, app.theme.palette.yellow);
-    assert_eq!(buffer.cell((25, 4)).unwrap().fg, app.theme.palette.overlay1);
+    assert_eq!(buffer.cell((7, 3)).unwrap().fg, app.theme.palette.teal());
+    assert_eq!(buffer.cell((7, 4)).unwrap().fg, app.theme.palette.yellow());
+    assert_eq!(
+        buffer.cell((25, 4)).unwrap().fg,
+        app.theme.palette.overlay1()
+    );
 }
 
 #[test]
@@ -3556,7 +3568,7 @@ fn yaml_key_legend_uses_sofka_subtle_color() {
         .unwrap();
     assert_eq!(
         terminal.backend().buffer().cell((1, 18)).unwrap().fg,
-        theme.palette.overlay1
+        theme.palette.overlay1()
     );
 }
 
@@ -3624,7 +3636,10 @@ fn mutation_error_modal_wraps_long_lines_and_uses_danger_border() {
 
     let buffer = terminal.backend().buffer();
     let area = content_modal_area(Rect::new(0, 0, 24, 16), ContentKind::Error);
-    assert_eq!(buffer.cell((area.x, area.y)).unwrap().fg, theme.palette.red);
+    assert_eq!(
+        buffer.cell((area.x, area.y)).unwrap().fg,
+        theme.palette.red()
+    );
     assert!(terminal.backend().to_string().contains("uvwxyz"));
 }
 
@@ -3648,7 +3663,7 @@ fn popups_always_fill_their_whole_area_with_the_overlay_background() {
     let buffer = terminal.backend().buffer();
     for y in area.y..area.y + area.height {
         for x in area.x..area.x + area.width {
-            assert_eq!(buffer.cell((x, y)).unwrap().bg, theme.palette.mantle);
+            assert_eq!(buffer.cell((x, y)).unwrap().bg, theme.palette.mantle());
         }
     }
 }
@@ -3659,7 +3674,7 @@ fn full_screen_views_and_main_screen_follow_skin_background() {
         let mut app = app();
         app.theme.background = background;
         let expected = if background {
-            app.theme.palette.base
+            app.theme.palette.base()
         } else {
             Color::Reset
         };
@@ -4282,7 +4297,7 @@ fn tree_refresh_does_not_interrupt_mouse_selection() {
                 .cell((body.x + 2, body.y + 1))
                 .unwrap()
                 .bg,
-            app.theme.palette.surface2
+            app.theme.palette.surface2()
         );
 
         assert_eq!(
@@ -4609,7 +4624,7 @@ fn context_menu_uses_normal_text_and_selected_option_styles() {
     let theme = app().theme;
 
     let normal = context_menu_item_style(&theme, 0, None);
-    assert_eq!(normal.fg, Some(theme.palette.text));
+    assert_eq!(normal.fg, Some(theme.palette.text()));
     assert_ne!(normal.fg, theme.title().fg);
     assert_eq!(
         context_menu_item_style(&theme, 1, Some(1)),
@@ -5660,14 +5675,14 @@ fn u_opens_the_upgrade_view_and_renders_colored_states() {
             .clone()
     };
     // Row 0 is selected and keeps the selection colours; the others use theme colours.
-    assert_eq!(cell(&terminal, 0).fg, app.theme.palette.base);
+    assert_eq!(cell(&terminal, 0).fg, app.theme.palette.base());
     assert_eq!(cell(&terminal, 1).symbol(), "U");
-    assert_eq!(cell(&terminal, 1).fg, app.theme.palette.green);
-    assert_eq!(cell(&terminal, 2).fg, app.theme.palette.overlay1);
+    assert_eq!(cell(&terminal, 1).fg, app.theme.palette.green());
+    assert_eq!(cell(&terminal, 2).fg, app.theme.palette.overlay1());
     app.set_selection(1);
     terminal.draw(|frame| render(frame, &app)).unwrap();
     assert_eq!(cell(&terminal, 0).symbol(), "A");
-    assert_eq!(cell(&terminal, 0).fg, app.theme.palette.peach);
+    assert_eq!(cell(&terminal, 0).fg, app.theme.palette.peach());
 }
 
 #[test]
@@ -5885,19 +5900,19 @@ fn upgrade_view_uses_a_peach_border_and_normal_view_keeps_lavender() {
     terminal.draw(|frame| render(frame, &app)).unwrap();
     assert_eq!(
         terminal.backend().buffer().cell((0, 1)).unwrap().fg,
-        app.theme.palette.lavender
+        app.theme.palette.lavender()
     );
     open_upgrade(&mut app);
     terminal.draw(|frame| render(frame, &app)).unwrap();
     assert_eq!(
         terminal.backend().buffer().cell((0, 1)).unwrap().fg,
-        app.theme.palette.peach
+        app.theme.palette.peach()
     );
     key(&mut app, KeyCode::Esc);
     terminal.draw(|frame| render(frame, &app)).unwrap();
     assert_eq!(
         terminal.backend().buffer().cell((0, 1)).unwrap().fg,
-        app.theme.palette.lavender
+        app.theme.palette.lavender()
     );
 }
 
@@ -6050,7 +6065,7 @@ fn upgrading_shows_immediately_and_clears_when_a_trace_reflects_it() {
         .cell((1 + (start - offset) as u16, 3))
         .unwrap();
     assert_eq!(cell.symbol(), "U");
-    assert_eq!(cell.fg, app.theme.palette.sky);
+    assert_eq!(cell.fg, app.theme.palette.sky());
 
     // Success keeps showing Upgrading until a trace shows the new reference.
     app.active_mutations.insert(plan.target.identity.clone());
@@ -6634,7 +6649,7 @@ fn hint_line_styles_keys_bold_in_key_color() {
         line.spans
             .iter()
             .filter(|s| s.style.add_modifier.contains(Modifier::BOLD))
-            .all(|s| s.style.fg == Some(app.theme.palette.sky))
+            .all(|s| s.style.fg == Some(app.theme.palette.sky()))
     );
 }
 

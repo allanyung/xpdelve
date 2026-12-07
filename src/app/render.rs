@@ -244,7 +244,7 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
         let mut style = if selected {
             app.theme.selected_row()
         } else if node.paused {
-            app.theme.fg(app.theme.palette.peach)
+            app.theme.fg(app.theme.palette.peach())
         } else {
             app.theme.health(node.health)
         };
@@ -303,7 +303,7 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
         title_spans.push(Span::styled(
             format!(" /{}", text::sanitize(&app.filter)),
             app.theme
-                .fg(app.theme.palette.teal)
+                .fg(app.theme.palette.teal())
                 .remove_modifier(Modifier::BOLD),
         ));
     }
@@ -390,7 +390,7 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
                 .track_style(app.theme.subtle())
                 .thumb_symbol(if app.config.ui.ascii { "-" } else { "▪" })
                 .thumb_style(if app.theme.colors_enabled {
-                    app.theme.fg(app.theme.palette.subtext1)
+                    app.theme.fg(app.theme.palette.subtext1())
                 } else {
                     app.theme.subtle()
                 }),
@@ -497,7 +497,7 @@ fn highlight_filter_matches(
         CHECKBOX_WIDTH
     };
     let style = if app.theme.colors_enabled {
-        app.theme.fg(app.theme.palette.yellow).bold()
+        app.theme.fg(app.theme.palette.yellow()).bold()
     } else {
         Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     };
@@ -1617,10 +1617,12 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
         hint_line(" r:retry  q:quit", &app.theme)
     } else {
         match app.mode {
-            InputMode::Command => prompt_line(&app.theme, ":", app.theme.palette.mauve, &app.input),
-            InputMode::Filter => prompt_line(&app.theme, "/", app.theme.palette.teal, &app.input),
+            InputMode::Command => {
+                prompt_line(&app.theme, ":", app.theme.palette.mauve(), &app.input)
+            }
+            InputMode::Filter => prompt_line(&app.theme, "/", app.theme.palette.teal(), &app.input),
             InputMode::Find => {
-                prompt_line(&app.theme, " Find:", app.theme.palette.teal, &app.input)
+                prompt_line(&app.theme, " Find:", app.theme.palette.teal(), &app.input)
             }
             InputMode::Normal | InputMode::Help
                 if app.kind_filter.is_some()
@@ -1704,7 +1706,7 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
 /// key color. A leading `:` is the key itself, as in `::command`.
 pub(super) fn hint_line(text: &str, theme: &Theme) -> Line<'static> {
     let key_style = theme
-        .fg(theme.palette.sky)
+        .fg(theme.palette.sky())
         .bold()
         .remove_modifier(Modifier::DIM);
     let mut spans = Vec::new();
@@ -1749,7 +1751,7 @@ fn prompt_line(
         ),
         Span::styled(
             input.to_owned(),
-            theme.fg(theme.palette.text).remove_modifier(plain),
+            theme.fg(theme.palette.text()).remove_modifier(plain),
         ),
         Span::styled("█", theme.fg(color).remove_modifier(plain)),
     ])
@@ -1790,7 +1792,7 @@ pub(super) fn palette_list_item<'a>(entry: &'a PaletteEntry, theme: &Theme) -> L
             Span::raw("  "),
             Span::styled(
                 format!(":{}", entry.label),
-                Style::default().fg(theme.palette.peach),
+                Style::default().fg(theme.palette.peach()),
             ),
             Span::styled("  cmd", theme.subtle()),
         ])),
@@ -2033,7 +2035,9 @@ pub(super) fn render_modal(
                     spans.push(Span::raw(" · "));
                     spans.push(Span::styled(
                         format!("/{}", text::sanitize(query)),
-                        theme.fg(theme.palette.teal).remove_modifier(Modifier::BOLD),
+                        theme
+                            .fg(theme.palette.teal())
+                            .remove_modifier(Modifier::BOLD),
                     ));
                     if let Some((current, total)) = modal_match_position(
                         content,
@@ -2079,7 +2083,7 @@ pub(super) fn render_modal(
             }
             let footer = state.search_input.as_ref().map_or_else(
                 || hint_line(content_modal_footer(*kind, state.wrapped), theme),
-                |input| prompt_line(theme, "search /", theme.palette.teal, input),
+                |input| prompt_line(theme, "search /", theme.palette.teal(), input),
             );
             frame.render_widget(Paragraph::new(footer).style(theme.subtle()), regions[1]);
         }
@@ -2207,7 +2211,7 @@ pub(super) fn render_modal(
                 let composition_width = width.saturating_sub(revisions.width());
                 lines.push(Line::styled(truncate_middle(&name, width), theme.title()));
                 lines.push(Line::from(vec![
-                    Span::styled(revisions, theme.fg(theme.palette.peach)),
+                    Span::styled(revisions, theme.fg(theme.palette.peach())),
                     Span::styled(
                         truncate_middle(&text::sanitize(&plan.composition), composition_width),
                         theme.subtle(),
@@ -2620,7 +2624,7 @@ pub(super) fn context_menu_item_style(theme: &Theme, item: usize, pressed: Optio
     if pressed == Some(item) {
         theme.selected_option()
     } else {
-        theme.fg(theme.palette.text)
+        theme.fg(theme.palette.text())
     }
 }
 
@@ -2710,7 +2714,7 @@ pub(super) fn styled_content_line<'a>(
 ) -> Line<'a> {
     let base = match kind {
         ContentKind::Events if line.trim_start().starts_with("Warning") => {
-            theme.fg(theme.palette.red).bold()
+            theme.fg(theme.palette.red()).bold()
         }
         ContentKind::Describe if line.ends_with(':') => theme.syntax_heading(),
         ContentKind::Yaml => return yaml_line(line, query, theme),
@@ -2826,11 +2830,11 @@ fn overlay_matches<'a>(line: Line<'a>, expression: &regex::Regex, theme: &Theme)
 
 pub(super) fn yaml_value_style(value: &str, theme: &Theme) -> Style {
     if matches!(value, "true" | "false" | "null" | "~") {
-        theme.fg(theme.palette.yellow)
+        theme.fg(theme.palette.yellow())
     } else if value.parse::<f64>().is_ok() {
-        theme.fg(theme.palette.mauve)
+        theme.fg(theme.palette.mauve())
     } else if value.starts_with(['\'', '"']) {
-        theme.fg(theme.palette.green)
+        theme.fg(theme.palette.green())
     } else {
         Style::default()
     }
