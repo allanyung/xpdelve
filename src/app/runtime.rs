@@ -189,14 +189,15 @@ pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
                             app.kubernetes_status = format!("Kubernetes actions unavailable: {error}");
                         }
                     },
-                    AppEvent::ActionFinished { label, identities, failed, result, refresh } => {
+                    AppEvent::ActionFinished { kind, identities, failed, result, refresh } => {
                         let batch = identities.len() > 1;
+                        let label = kind.label(identities.len());
                         let succeeded = if batch {
-                            app.finish_batch(&label, &identities, &failed, result)
+                            app.finish_batch(&kind, &identities, &failed, result)
                         } else {
-                            app.finish_action(&label, identities.into_iter().next(), result)
+                            app.finish_action(&kind, identities.into_iter().next(), result)
                         };
-                        if succeeded && app.upgrade_view && label.starts_with("Upgrade revision") {
+                        if succeeded && app.upgrade_view && matches!(kind, ActionKind::UpgradeRevision) {
                             start_revision_discovery(&mut app, &sender);
                         }
                         if refresh && (succeeded || batch) {
@@ -339,9 +340,9 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
     app.status = ACTION_IN_PROGRESS.into();
     tokio::spawn(async move {
         let mut failed = Vec::new();
-        let (label, result, refresh) = match action {
+        let (kind, result, refresh) = match action {
             UiAction::Describe(target) => (
-                format!("Describe: {}", target.identity),
+                ActionKind::Describe(target.identity.clone()),
                 capture_kubectl_describe(
                     &kubernetes,
                     &target,
@@ -353,17 +354,16 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
                 false,
             ),
             UiAction::Yaml(target) => (
-                format!("YAML: {}", target.identity),
+                ActionKind::Yaml(target.identity.clone()),
                 kubernetes.yaml(&target).await.map(Some),
                 false,
             ),
             UiAction::Events(target) => (
-                format!("Events: {}", target.identity),
+                ActionKind::Events(target.identity.clone()),
                 kubernetes.events(&target).await.map(Some),
                 false,
             ),
             UiAction::Delete(targets, propagation) => {
-                let label = batch_label(format!("Delete ({propagation})"), targets.len());
                 let (result, failures) = run_batch(
                     &targets,
                     |target| &target.identity,
@@ -371,13 +371,9 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
                 )
                 .await;
                 failed = failures;
-                (label, result.map(|()| None), true)
+                (ActionKind::Delete(propagation), result.map(|()| None), true)
             }
             UiAction::SetPaused(targets, paused) => {
-                let label = batch_label(
-                    if paused { "Pause" } else { "Unpause" }.into(),
-                    targets.len(),
-                );
                 let (result, failures) = run_batch(
                     &targets,
                     |target| &target.identity,
@@ -385,10 +381,9 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
                 )
                 .await;
                 failed = failures;
-                (label, result.map(|()| None), true)
+                (ActionKind::SetPaused(paused), result.map(|()| None), true)
             }
             UiAction::Reconcile(targets) => {
-                let label = batch_label("Request reconcile".into(), targets.len());
                 let (result, failures) = run_batch(
                     &targets,
                     |target| &target.identity,
@@ -396,10 +391,9 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
                 )
                 .await;
                 failed = failures;
-                (label, result.map(|()| None), true)
+                (ActionKind::Reconcile, result.map(|()| None), true)
             }
             UiAction::RemoveFinalizers(removals) => {
-                let label = batch_label("Remove finalizers".into(), removals.len());
                 let (result, failures) = run_batch(
                     &removals,
                     |removal| &removal.target.identity,
@@ -413,10 +407,9 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
                 )
                 .await;
                 failed = failures;
-                (label, result.map(|()| None), true)
+                (ActionKind::RemoveFinalizers, result.map(|()| None), true)
             }
             UiAction::UpgradeRevisions(plans) => {
-                let label = batch_label("Upgrade revision".into(), plans.len());
                 let (result, failures) = run_batch(
                     &plans,
                     |plan| &plan.target.identity,
@@ -431,7 +424,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
                 )
                 .await;
                 failed = failures;
-                (label, result.map(|()| None), true)
+                (ActionKind::UpgradeRevision, result.map(|()| None), true)
             }
             UiAction::None
             | UiAction::Refresh
@@ -443,7 +436,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
         let result = result.map_err(|error| crate::kubernetes::format_error(&error));
         let _ = sender
             .send(AppEvent::ActionFinished {
-                label,
+                kind,
                 identities,
                 failed,
                 result,
@@ -466,14 +459,6 @@ fn mutation_identities(action: &UiAction) -> Vec<&Identity> {
             .map(|removal| &removal.target.identity)
             .collect(),
         _ => Vec::new(),
-    }
-}
-
-fn batch_label(label: String, count: usize) -> String {
-    if count > 1 {
-        format!("{label} {count} resources")
-    } else {
-        label
     }
 }
 

@@ -23,19 +23,37 @@ fn maybe_add_command(
     }
 }
 
-/// Turns an action label such as `YAML: Kind.group/name` into the view title
-/// `Kind.group/name — YAML`.
-pub(super) fn view_title(label: &str) -> String {
-    for (prefix, word) in [
-        ("YAML: ", "YAML"),
-        ("Events: ", "events"),
-        ("Describe: ", "describe"),
-    ] {
-        if let Some(identity) = label.strip_prefix(prefix) {
-            return format!("{identity} — {word}");
+impl ActionKind {
+    pub(super) fn label(&self, count: usize) -> String {
+        let label = match self {
+            Self::Describe(identity) => return format!("Describe: {identity}"),
+            Self::Yaml(identity) => return format!("YAML: {identity}"),
+            Self::Events(identity) => return format!("Events: {identity}"),
+            Self::Delete(propagation) => format!("Delete ({propagation})"),
+            Self::SetPaused(true) => "Pause".into(),
+            Self::SetPaused(false) => "Unpause".into(),
+            Self::Reconcile => "Request reconcile".into(),
+            Self::RemoveFinalizers => "Remove finalizers".into(),
+            Self::UpgradeRevision => "Upgrade revision".into(),
+        };
+        if count > 1 {
+            format!("{label} {count} resources")
+        } else {
+            label
         }
     }
-    label.to_owned()
+
+    /// The modal title and content kind of an inspection, such as `Kind.group/name — YAML`.
+    pub(super) fn view(&self) -> Option<(String, ContentKind)> {
+        match self {
+            Self::Yaml(identity) => Some((format!("{identity} — YAML"), ContentKind::Yaml)),
+            Self::Events(identity) => Some((format!("{identity} — events"), ContentKind::Events)),
+            Self::Describe(identity) => {
+                Some((format!("{identity} — describe"), ContentKind::Describe))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Unique finalizer names across the targets with the number of targets holding each.
@@ -636,10 +654,11 @@ impl App {
 
     pub(super) fn finish_action(
         &mut self,
-        label: &str,
+        kind: &ActionKind,
         identity: Option<Identity>,
         result: Result<Option<String>, String>,
     ) -> bool {
+        let label = kind.label(1);
         if let Some(identity) = &identity {
             self.active_mutations.remove(identity);
         }
@@ -648,24 +667,21 @@ impl App {
                 if self.status == ACTION_IN_PROGRESS {
                     self.status.clear();
                 }
-                let kind = match label {
-                    label if label.starts_with("YAML:") => ContentKind::Yaml,
-                    label if label.starts_with("Events:") => ContentKind::Events,
-                    _ => ContentKind::Describe,
-                };
-                self.modal = Some(Modal::text(view_title(label), content, kind));
+                if let Some((title, content_kind)) = kind.view() {
+                    self.modal = Some(Modal::text(title, content, content_kind));
+                }
                 true
             }
             Ok(None) => {
                 if let Some(identity) = &identity {
-                    self.clear_mark(label, identity);
+                    self.clear_mark(kind, identity);
                 }
                 self.status = format!("{label} succeeded");
                 true
             }
             Err(error) => {
                 if let Some(identity) = identity {
-                    if label.starts_with("Upgrade revision") {
+                    if matches!(kind, ActionKind::UpgradeRevision) {
                         self.revisions.clear_pending(&identity);
                     }
                     self.status = format!("{label} failed");
@@ -673,10 +689,7 @@ impl App {
                         format!("{label} failed"),
                         text::sanitize(&format!("Resource: {identity}\n\n{error}\n")),
                     ));
-                } else if ["Describe:", "YAML:", "Events:"]
-                    .iter()
-                    .any(|prefix| label.starts_with(prefix))
-                {
+                } else if kind.view().is_some() {
                     self.show_error(format!("{label} failed"), &format!("{error}\n"));
                 } else {
                     self.status = text::sanitize(&format!("{label} failed: {error}"));
@@ -687,8 +700,8 @@ impl App {
     }
 
     /// Upgrade actions use their own marks, so they never clear another action's targets.
-    fn clear_mark(&mut self, label: &str, identity: &Identity) {
-        if label.starts_with("Upgrade revision") {
+    fn clear_mark(&mut self, kind: &ActionKind, identity: &Identity) {
+        if matches!(kind, ActionKind::UpgradeRevision) {
             self.upgrade_marked.remove(identity);
         } else {
             self.marked.remove(identity);
@@ -697,16 +710,17 @@ impl App {
 
     pub(super) fn finish_batch(
         &mut self,
-        label: &str,
+        kind: &ActionKind,
         identities: &[Identity],
         failed: &[Identity],
         result: Result<Option<String>, String>,
     ) -> bool {
+        let label = kind.label(identities.len());
         for identity in identities {
             self.active_mutations.remove(identity);
             if !failed.contains(identity) {
-                self.clear_mark(label, identity);
-            } else if label.starts_with("Upgrade revision") {
+                self.clear_mark(kind, identity);
+            } else if matches!(kind, ActionKind::UpgradeRevision) {
                 self.revisions.clear_pending(identity);
             }
         }
