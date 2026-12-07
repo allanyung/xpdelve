@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::cli::Cli;
 
@@ -263,7 +264,7 @@ pub fn persist_skin(path: &Path, name: &str) -> Result<()> {
     } else {
         String::new()
     };
-    let updated = update_skin_name(&source, name);
+    let updated = update_skin_name(&source, name)?;
     toml::from_str::<Config>(&updated)
         .with_context(|| format!("updated configuration {} is invalid", path.display()))?;
 
@@ -271,76 +272,33 @@ pub fn persist_skin(path: &Path, name: &str) -> Result<()> {
         .with_context(|| format!("failed to write configuration {}", path.display()))
 }
 
-fn update_skin_name(source: &str, name: &str) -> String {
-    let quoted = toml::Value::String(name.to_owned()).to_string();
-    let mut lines = source.lines().map(str::to_owned).collect::<Vec<_>>();
-    let mut current_table = "";
-    let mut skin_header = None;
-    let mut skin_end = lines.len();
-    let mut nested_skin_header = None;
-
-    for (index, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        let declaration = trimmed.split('#').next().unwrap_or_default().trim();
-        if declaration.starts_with('[') && declaration.ends_with(']') {
-            if skin_header.is_some() && skin_end == lines.len() {
-                skin_end = index;
-            }
-            current_table = declaration;
-            if declaration == "[skin]" {
-                skin_header = Some(index);
-                skin_end = lines.len();
-            } else if declaration.starts_with("[skin.") && nested_skin_header.is_none() {
-                nested_skin_header = Some(index);
-            }
-            continue;
+fn update_skin_name(source: &str, name: &str) -> Result<String> {
+    let mut document = source
+        .parse::<DocumentMut>()
+        .context("failed to parse configuration")?;
+    let skin = document
+        .as_table_mut()
+        .entry("skin")
+        .or_insert_with(|| Item::Table(Table::new()));
+    if let Item::Table(table) = skin
+        && !table.is_dotted()
+    {
+        table.set_implicit(false);
+    }
+    let skin = skin
+        .as_table_like_mut()
+        .context("`skin` in the configuration is not a table")?;
+    match skin.get_mut("name") {
+        Some(Item::Value(previous)) => {
+            let mut updated = Value::from(name);
+            *updated.decor_mut() = previous.decor().clone();
+            *previous = updated;
         }
-        let Some((key, _)) = trimmed.split_once('=') else {
-            continue;
-        };
-        if (current_table.is_empty() && key.trim() == "skin.name")
-            || (current_table == "[skin]" && key.trim() == "name")
-        {
-            let indent = line.len() - line.trim_start().len();
-            let comment = line.find('#').map_or("", |comment| &line[comment..]);
-            lines[index] = format!(
-                "{}{}name = {quoted}{}{}",
-                " ".repeat(indent),
-                if current_table.is_empty() {
-                    "skin."
-                } else {
-                    ""
-                },
-                if comment.is_empty() { "" } else { " " },
-                comment
-            );
-            return finish_config(lines, source);
+        _ => {
+            skin.insert("name", Item::Value(Value::from(name)));
         }
     }
-
-    if let Some(header) = skin_header {
-        lines.insert((header + 1).min(skin_end), format!("name = {quoted}"));
-    } else {
-        let insertion = nested_skin_header.unwrap_or(lines.len());
-        let mut block = vec![
-            "[skin]".to_owned(),
-            format!("name = {quoted}"),
-            String::new(),
-        ];
-        if insertion == lines.len() && lines.last().is_some_and(|line| !line.is_empty()) {
-            block.insert(0, String::new());
-        }
-        lines.splice(insertion..insertion, block);
-    }
-    finish_config(lines, source)
-}
-
-fn finish_config(lines: Vec<String>, source: &str) -> String {
-    let mut result = lines.join("\n");
-    if source.ends_with('\n') || !result.is_empty() {
-        result.push('\n');
-    }
-    result
+    Ok(document.to_string())
 }
 
 #[cfg(test)]
@@ -482,7 +440,7 @@ mod tests {
     #[test]
     fn skin_updates_preserve_extra_column_arrays() {
         let source = "# keep columns\n[[extra_columns.Secret]]\nname='OWNER'\npath='/metadata/name'\n[[extra_columns.Secret]]\nname='NAMESPACE'\npath='/metadata/namespace'\nwidth=20\n";
-        let updated = update_skin_name(source, "nord");
+        let updated = update_skin_name(source, "nord").unwrap();
         assert!(updated.starts_with(source));
         let config: Config = toml::from_str(&updated).unwrap();
         config.validate().unwrap();
@@ -519,7 +477,7 @@ mod tests {
     #[test]
     fn updates_skin_without_discarding_other_configuration() {
         let source = "# keep me\nread_only = true\n\n[skin]\n# skin comment\nname = 'nord' # choice\n\n[skin.colors]\nred = '#ff0000'\n";
-        let updated = update_skin_name(source, "dracula");
+        let updated = update_skin_name(source, "dracula").unwrap();
         assert!(updated.contains("# keep me"));
         assert!(updated.contains("name = \"dracula\" # choice"));
         assert!(updated.contains("red = '#ff0000'"));
@@ -530,12 +488,68 @@ mod tests {
     #[test]
     fn adds_skin_before_an_existing_colors_table() {
         let source = "[skin.colors]\nred = '#ff0000'\n";
-        let updated = update_skin_name(source, "nord");
+        let updated = update_skin_name(source, "nord").unwrap();
         let config: Config = toml::from_str(&updated).unwrap();
         assert_eq!(config.skin.name.as_deref(), Some("nord"));
         assert_eq!(
             config.skin.colors.get("red").map(String::as_str),
             Some("#ff0000")
         );
+    }
+
+    #[test]
+    fn skin_update_keeps_comments_order_and_unrelated_keys() {
+        let source = "# top\nread_only = true\n\n[ui]\n# ui note\nsomething = 1 # trailing\n\n[skin]\n# skin comment\nname = 'nord' # choice\n\n[trace]\nx = 2\n";
+        let updated = update_skin_name(source, "dracula").unwrap();
+        assert_eq!(
+            updated,
+            source.replace("name = 'nord'", "name = \"dracula\"")
+        );
+    }
+
+    #[test]
+    fn skin_update_does_not_treat_a_hash_in_a_quoted_value_as_a_comment() {
+        let source = "title = \"a # b\"\n\n[skin]\nname = \"x # y\" # real comment\n";
+        let updated = update_skin_name(source, "nord").unwrap();
+        assert!(updated.contains("title = \"a # b\""));
+        assert!(updated.contains("name = \"nord\" # real comment"));
+        let document: toml::Table = toml::from_str(&updated).unwrap();
+        assert_eq!(document["skin"]["name"].as_str(), Some("nord"));
+        assert_eq!(document["title"].as_str(), Some("a # b"));
+    }
+
+    #[test]
+    fn skin_update_handles_empty_source_and_a_missing_table() {
+        assert_eq!(
+            update_skin_name("", "nord").unwrap(),
+            "[skin]\nname = \"nord\"\n"
+        );
+        let updated = update_skin_name("read_only = true\n", "nord").unwrap();
+        assert!(updated.starts_with("read_only = true\n"));
+        let config: Config = toml::from_str(&updated).unwrap();
+        assert!(config.read_only);
+        assert_eq!(config.skin.name.as_deref(), Some("nord"));
+    }
+
+    #[test]
+    fn skin_update_adds_a_name_to_an_existing_skin_table() {
+        let source = "[skin]\nbackground = true\n";
+        let updated = update_skin_name(source, "nord").unwrap();
+        let config: Config = toml::from_str(&updated).unwrap();
+        assert!(config.skin.background);
+        assert_eq!(config.skin.name.as_deref(), Some("nord"));
+    }
+
+    #[test]
+    fn skin_update_replaces_a_dotted_name() {
+        let updated =
+            update_skin_name("skin.name = 'nord'\nread_only = true\n", "dracula").unwrap();
+        assert_eq!(updated, "skin.name = \"dracula\"\nread_only = true\n");
+    }
+
+    #[test]
+    fn skin_update_rejects_invalid_toml_and_a_non_table_skin() {
+        assert!(update_skin_name("this is = = bad", "nord").is_err());
+        assert!(update_skin_name("skin = 'nord'\n", "nord").is_err());
     }
 }
