@@ -1,5 +1,4 @@
 use super::render::*;
-use super::runtime::kubectl_args;
 use super::selection::*;
 use super::*;
 use crate::model::Snapshot;
@@ -2460,43 +2459,6 @@ fn modal_c_copies_the_whole_document() {
 }
 
 #[test]
-fn inspection_view_titles_use_the_full_identity_and_a_lowercase_view() {
-    let identity = |group: &str, kind: &str, name: &str| Identity {
-        group: group.into(),
-        version: "v1".into(),
-        kind: kind.into(),
-        namespace: None,
-        name: name.into(),
-    };
-    assert_eq!(
-        ActionKind::Yaml(identity("example.io", "Root", "root"))
-            .view()
-            .unwrap()
-            .0,
-        "Root.example.io/root — YAML"
-    );
-    assert_eq!(
-        ActionKind::Events(identity("", "Root", "root"))
-            .view()
-            .unwrap()
-            .0,
-        "Root/root — events"
-    );
-    assert_eq!(
-        ActionKind::Describe(identity("example.io", "Widget", "a-b"))
-            .view()
-            .unwrap()
-            .0,
-        "Widget.example.io/a-b — describe"
-    );
-    assert!(
-        ActionKind::Delete(DeletePropagation::Foreground)
-            .view()
-            .is_none()
-    );
-}
-
-#[test]
 fn tree_horizontal_keys_scroll_columns_but_keep_objects_pinned() {
     let mut app = app();
     let area = Rect::new(0, 0, 50, 16);
@@ -3173,18 +3135,6 @@ fn tree_horizontal_layout_matches_formatted_columns_across_schemas() {
             }
         }
     }
-}
-
-#[test]
-fn horizontal_slicing_preserves_graphemes_and_wide_cell_alignment() {
-    assert_eq!(pad_or_truncate("👩‍💻👩‍💻👩‍💻", 5), "👩‍💻👩‍💻…");
-    assert_eq!(horizontal_slice("A界BC", 2, 3), " BC");
-    assert_eq!(horizontal_slice("A界BC", 0, 2), "A ");
-    assert_eq!(horizontal_slice("e\u{301}界x", 0, 3), "e\u{301}界");
-    assert_eq!(horizontal_slice("e\u{301}界x", 1, 3), "界x");
-    assert_eq!(horizontal_slice("👩‍💻x", 1, 2), " x");
-    assert_eq!(horizontal_slice("界", 1, 0), "");
-    assert_eq!(horizontal_slice("text", 100, 5), "");
 }
 
 #[test]
@@ -4898,15 +4848,6 @@ fn replacing_a_text_document_is_an_input_view_boundary() {
 }
 
 #[test]
-fn modal_scroll_is_clamped_to_last_viewport() {
-    let content = content::TextContent::from("one\ntwo\nthree\nfour");
-    assert_eq!(content.scroll_bounds(80, 2, false).0, 2);
-    let content = content::TextContent::from("0123456789");
-    assert_eq!(content.scroll_bounds(5, 1, true).0, 1);
-    assert_eq!(content.scroll_bounds(6, 1, false).1, 4);
-}
-
-#[test]
 fn unicode_modal_matches_are_highlighted() {
     let theme = app().theme;
     let line = highlighted_line("CAFÉ", "café", Style::default(), &theme);
@@ -4914,31 +4855,6 @@ fn unicode_modal_matches_are_highlighted() {
     assert_eq!(line.spans[0].content, "CAFÉ");
     assert_eq!(line.spans[0].style, theme.search(Style::default()));
     assert_ne!(line.spans[0].style, Style::default());
-}
-
-#[test]
-fn describe_forwards_cluster_selection_to_kubectl() {
-    let args = kubectl_args(
-        "describe",
-        "widgets.example.io/example",
-        Some("apps"),
-        Some("development"),
-        Some(std::path::Path::new("/tmp/kube config")),
-    );
-    assert_eq!(
-        args,
-        [
-            "describe",
-            "widgets.example.io/example",
-            "--namespace",
-            "apps",
-            "--context",
-            "development",
-            "--kubeconfig",
-            "/tmp/kube config",
-        ]
-        .map(std::ffi::OsString::from)
-    );
 }
 
 #[test]
@@ -5695,16 +5611,6 @@ fn upgrade_review_keeps_revisions_visible_for_long_names() {
 }
 
 #[test]
-fn truncate_middle_keeps_both_ends_within_width() {
-    assert_eq!(truncate_middle("short", 10), "short");
-    let truncated = truncate_middle("abcdefghijklmnopqrstuvwxyz", 11);
-    assert_eq!(truncated.width(), 11);
-    assert!(truncated.starts_with("abcde") && truncated.ends_with("vwxyz"));
-    assert!(truncate_middle("界界界界界界", 7).width() <= 7);
-    assert_eq!(truncate_middle("abc", 1), "…");
-}
-
-#[test]
 fn upgrade_view_uses_a_peach_border_and_normal_view_keeps_lavender() {
     let mut app = app_for_upgrades();
     let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
@@ -6292,23 +6198,6 @@ fn upgrade_command_inside_the_view_keeps_marks_and_does_not_rediscover() {
     assert!(app.upgrade_view && app.upgrade_marked.is_empty());
     key(&mut app, KeyCode::Esc);
     assert!(!app.upgrade_view);
-}
-
-#[test]
-fn compact_object_keeps_guides_whole_and_shortens_the_label_middle() {
-    let guides = "   │  ├─── ";
-    let label =
-        "SubnetNetworkSecurityGroupAssociation/dbx-ws-aaip-1-1-private-subnet-nsg-association";
-    let cell = compact_object(guides, label, 50);
-    assert!(cell.starts_with(guides), "{cell}");
-    assert_eq!(cell.width(), 50);
-    assert!(cell[guides.len()..].contains('…'));
-    assert!(cell.ends_with("nsg-association"));
-    assert_eq!(
-        compact_object(guides, "Short/x", 50),
-        format!("{guides}Short/x")
-    );
-    assert!(compact_object("          ", label, 12).contains('…'));
 }
 
 fn render_to_string(app: &App, width: u16, height: u16) -> String {

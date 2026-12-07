@@ -3009,3 +3009,47 @@ pub(super) fn content_modal_body(area: Rect, kind: ContentKind) -> Rect {
     let inner = Block::default().borders(Borders::ALL).inner(area);
     Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner)[0]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_slicing_preserves_graphemes_and_wide_cell_alignment() {
+        assert_eq!(pad_or_truncate("👩‍💻👩‍💻👩‍💻", 5), "👩‍💻👩‍💻…");
+        assert_eq!(horizontal_slice("A界BC", 2, 3), " BC");
+        assert_eq!(horizontal_slice("A界BC", 0, 2), "A ");
+        assert_eq!(horizontal_slice("e\u{301}界x", 0, 3), "e\u{301}界");
+        assert_eq!(horizontal_slice("e\u{301}界x", 1, 3), "界x");
+        assert_eq!(horizontal_slice("👩‍💻x", 1, 2), " x");
+        assert_eq!(horizontal_slice("界", 1, 0), "");
+        assert_eq!(horizontal_slice("text", 100, 5), "");
+    }
+
+    #[test]
+    fn truncate_middle_keeps_both_ends_within_width() {
+        assert_eq!(truncate_middle("short", 10), "short");
+        let truncated = truncate_middle("abcdefghijklmnopqrstuvwxyz", 11);
+        assert_eq!(truncated.width(), 11);
+        assert!(truncated.starts_with("abcde") && truncated.ends_with("vwxyz"));
+        assert!(truncate_middle("界界界界界界", 7).width() <= 7);
+        assert_eq!(truncate_middle("abc", 1), "…");
+    }
+
+    #[test]
+    fn compact_object_keeps_guides_whole_and_shortens_the_label_middle() {
+        let guides = "   │  ├─── ";
+        let label =
+            "SubnetNetworkSecurityGroupAssociation/dbx-ws-aaip-1-1-private-subnet-nsg-association";
+        let cell = compact_object(guides, label, 50);
+        assert!(cell.starts_with(guides), "{cell}");
+        assert_eq!(cell.width(), 50);
+        assert!(cell[guides.len()..].contains('…'));
+        assert!(cell.ends_with("nsg-association"));
+        assert_eq!(
+            compact_object(guides, "Short/x", 50),
+            format!("{guides}Short/x")
+        );
+        assert!(compact_object("          ", label, 12).contains('…'));
+    }
+}

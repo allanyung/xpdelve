@@ -1040,3 +1040,45 @@ impl App {
         self.set_selection(self.selection.visible_index);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspection_view_titles_use_the_full_identity_and_a_lowercase_view() {
+        let identity = |group: &str, kind: &str, name: &str| Identity {
+            group: group.into(),
+            version: "v1".into(),
+            kind: kind.into(),
+            namespace: None,
+            name: name.into(),
+        };
+        assert_eq!(
+            ActionKind::Yaml(identity("example.io", "Root", "root"))
+                .view()
+                .unwrap()
+                .0,
+            "Root.example.io/root — YAML"
+        );
+        assert_eq!(
+            ActionKind::Events(identity("", "Root", "root"))
+                .view()
+                .unwrap()
+                .0,
+            "Root/root — events"
+        );
+        assert_eq!(
+            ActionKind::Describe(identity("example.io", "Widget", "a-b"))
+                .view()
+                .unwrap()
+                .0,
+            "Widget.example.io/a-b — describe"
+        );
+        assert!(
+            ActionKind::Delete(DeletePropagation::Foreground)
+                .view()
+                .is_none()
+        );
+    }
+}
