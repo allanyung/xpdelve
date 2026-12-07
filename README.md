@@ -104,6 +104,12 @@ By default, configuration is read from `$XDG_CONFIG_HOME/xpdelve/config.toml`, o
 Run `xpdelve --help` for the complete CLI reference. Shell completions can be
 generated with `xpdelve completion SHELL`.
 
+The header shows the root resource, its namespace as `ns:NAME` (`ns:<cluster>`
+for a cluster-scoped root), and `[read-only]` when mutations are disabled. The
+namespace comes from the trace result; before the first trace completes it is
+the `--namespace` value, if given. On narrow terminals the namespace is dropped
+first.
+
 ### Sofka Integration
 
 `xpdelve` can be launched for the selected Kubernetes resource from

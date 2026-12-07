@@ -3092,7 +3092,8 @@ fn tree_scrollbar_has_static_square_thumb_and_left_arrow_in_separator_gap() {
             wide_terminal.draw(|frame| render(frame, &app)).unwrap();
             let wide = wide_terminal.backend().to_string();
             assert!(!wide.contains(['▪', '◀', '▶']));
-            assert!(!wide.contains("<"));
+            // The header row may show `ns:<cluster>`; only the tree rows are checked.
+            assert!(wide.lines().skip(1).all(|line| !line.contains('<')));
         }
     }
 }
@@ -6303,6 +6304,103 @@ fn render_to_string(app: &App, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| render(frame, app)).unwrap();
     terminal.backend().to_string()
+}
+
+fn header_app(root_namespace: Option<&str>, read_only: bool) -> App {
+    let mut app = app();
+    app.config.read_only = read_only;
+    let namespace = root_namespace
+        .map(|namespace| format!(r#","namespace":"{namespace}""#))
+        .unwrap_or_default();
+    let json = format!(
+        r#"{{"object":{{"apiVersion":"v1","kind":"Root","metadata":{{"name":"root"{namespace}}}}}}}"#
+    );
+    app.snapshot = Some(Arc::new(Snapshot::parse(json.as_bytes()).unwrap()));
+    app
+}
+
+fn header_buffer(app: &App, width: u16) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+    terminal
+        .draw(|frame| render_header(frame, frame.area(), app))
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn ns_header_text(app: &App, width: u16) -> String {
+    let buffer = header_buffer(app, width);
+    (0..width).map(|x| buffer[(x, 0)].symbol()).collect()
+}
+
+#[test]
+fn header_shows_namespace_badge() {
+    let app = header_app(Some("prod"), true);
+    let text = ns_header_text(&app, 100);
+    assert!(text.contains("Root/root  ns:prod [read-only]"), "{text}");
+
+    let app = header_app(None, false);
+    let text = ns_header_text(&app, 100);
+    assert!(text.contains("ns:<cluster>"), "{text}");
+    assert!(!text.contains("read-only"), "{text}");
+
+    let app = header_app(Some("prod"), true);
+    let text = ns_header_text(&app, 40);
+    assert!(!text.contains("ns:"), "{text}");
+    assert!(text.contains("[read-only]"), "{text}");
+
+    let mut app = header_app(Some("prod"), false);
+    app.snapshot = None;
+    assert!(!ns_header_text(&app, 100).contains("ns:"));
+}
+
+#[test]
+fn header_namespace_falls_back_to_cli_before_the_first_snapshot() {
+    let mut app = header_app(Some("prod"), false);
+    app.snapshot = None;
+    app.cli.namespace = Some("requested".into());
+    assert!(ns_header_text(&app, 100).contains("ns:requested"));
+
+    let interstitial = render_to_string(&app, 100, 20);
+    let first_row = interstitial.lines().next().unwrap();
+    assert!(first_row.contains("ns:requested"), "{first_row}");
+    assert!(interstitial.contains("Waiting for the first complete trace"));
+
+    app.cli.namespace = None;
+    let interstitial = render_to_string(&app, 100, 20);
+    assert!(!interstitial.lines().next().unwrap().contains("ns:"));
+}
+
+#[test]
+fn header_namespace_prefers_the_snapshot_over_cli() {
+    let mut app = header_app(Some("prod"), false);
+    app.cli.namespace = Some("requested".into());
+    let text = ns_header_text(&app, 100);
+    assert!(text.contains("ns:prod"), "{text}");
+    assert!(!text.contains("requested"), "{text}");
+
+    let mut app = header_app(None, false);
+    app.cli.namespace = Some("requested".into());
+    assert!(ns_header_text(&app, 100).contains("ns:<cluster>"));
+}
+
+#[test]
+fn header_resource_is_bold_default_foreground_and_leaves_box_titles_teal() {
+    let app = header_app(Some("prod"), true);
+    let buffer = header_buffer(&app, 100);
+    let palette = &app.theme.palette;
+    let resource = &buffer[(1, 0)];
+    assert_eq!(resource.fg, Color::Reset);
+    assert_ne!(resource.fg, palette.teal());
+    assert!(resource.modifier.contains(Modifier::BOLD));
+    assert_eq!(buffer[(15, 0)].fg, palette.mauve());
+    assert_eq!(app.theme.title().fg, Some(palette.teal()));
+}
+
+#[test]
+fn header_namespace_badge_without_colors_keeps_prefix() {
+    let mut app = header_app(Some("prod"), true);
+    app.theme.colors_enabled = false;
+    assert!(ns_header_text(&app, 100).contains("ns:prod"));
 }
 
 #[test]

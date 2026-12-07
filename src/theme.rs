@@ -125,6 +125,16 @@ impl Theme {
         self.fg(self.palette.teal()).bold()
     }
 
+    /// Namespace value in the header; mauve contrasts with the lavender border.
+    pub fn namespace(&self) -> Style {
+        self.fg(self.palette.mauve())
+    }
+
+    /// Root `Kind/name` in the header: default foreground, so only the badges carry accents.
+    pub fn resource_title(&self) -> Style {
+        Style::default().bold()
+    }
+
     pub fn syntax_key(&self) -> Style {
         self.fg(self.palette.sky())
     }
