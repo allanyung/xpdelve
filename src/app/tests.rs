@@ -29,7 +29,13 @@ fn app_with_theme(name: &str, color: crate::config::ColorMode) -> App {
         Some(terminal_colorsaurus::ThemeMode::Dark),
     )
     .unwrap();
-    let mut app = App::new("Root/root".into(), config, &cli, theme);
+    let mut app = App::new(
+        "Root/root".into(),
+        config,
+        config::default_path(),
+        &cli,
+        theme,
+    );
     app.apply_snapshot(
             Snapshot::parse(
                 br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}},"children":[{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"child"}}}]}"#,
@@ -622,7 +628,7 @@ fn reload_configuration_preserves_command_line_overrides_and_filters() {
     ]);
     let config = Config::load(&cli).unwrap();
     let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
-    let mut app = App::new("Root/root".into(), config, &cli, theme);
+    let mut app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
     app.filter = "child".into();
     app.kind_filter = Some(resource_kind("", "Child"));
     app.health_filter = HealthFilter::Unhealthy;
@@ -1715,7 +1721,7 @@ fn logical_name_visibility_uses_config_and_reload_applies_changed_values() {
     let cli = Cli::parse_from(["xpdelve", "--config", path.to_str().unwrap(), "Root/root"]);
     let config = Config::load(&cli).unwrap();
     let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
-    let mut app = App::new("Root/root".into(), config, &cli, theme);
+    let mut app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
     let trace = br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}}}"#;
     app.apply_snapshot(Snapshot::parse(trace).unwrap());
     let area = Rect::new(0, 0, 240, 16);
@@ -2008,7 +2014,7 @@ fn external_name_visibility_uses_config_and_reload_applies_only_changed_values()
     let cli = Cli::parse_from(["xpdelve", "--config", path.to_str().unwrap(), "Root/root"]);
     let config = Config::load(&cli).unwrap();
     let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
-    let mut app = App::new("Root/root".into(), config, &cli, theme);
+    let mut app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
     let area = Rect::new(0, 0, 100, 16);
     assert!(app.show_external_name);
     assert!(!app.show_logical_name);
@@ -6688,7 +6694,13 @@ fn sync_indicator_shows_syncing_before_first_snapshot_and_hides_when_missing() {
         Some(terminal_colorsaurus::ThemeMode::Dark),
     )
     .unwrap();
-    let mut app = App::new("Root/root".into(), config, &cli, theme);
+    let mut app = App::new(
+        "Root/root".into(),
+        config,
+        config::default_path(),
+        &cli,
+        theme,
+    );
     app.loading = true;
     assert_eq!(sync_indicator(&app).unwrap().1, "syncing");
     app.apply_resource_not_found();
@@ -6729,7 +6741,13 @@ fn status_is_empty_at_startup_and_after_the_first_snapshot() {
         Some(terminal_colorsaurus::ThemeMode::Dark),
     )
     .unwrap();
-    let app = App::new("Root/root".into(), config, &cli, theme);
+    let app = App::new(
+        "Root/root".into(),
+        config,
+        config::default_path(),
+        &cli,
+        theme,
+    );
     assert!(app.status.is_empty());
 }
 

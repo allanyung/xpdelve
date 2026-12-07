@@ -111,7 +111,13 @@ pub(super) fn finalizer_removals(
 }
 
 impl App {
-    pub(super) fn new(resource: String, config: Config, cli: &Cli, theme: Theme) -> Self {
+    pub(super) fn new(
+        resource: String,
+        config: Config,
+        config_path: PathBuf,
+        cli: &Cli,
+        theme: Theme,
+    ) -> Self {
         Self {
             resource,
             snapshot: None,
@@ -141,7 +147,7 @@ impl App {
             status: String::new(),
             quit: false,
             config,
-            config_path: cli.config.clone().unwrap_or_else(config::default_path),
+            config_path,
             cli: cli.clone(),
             theme,
             kubernetes: None,
