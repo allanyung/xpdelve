@@ -304,38 +304,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_check_waits_a_day_and_keeps_the_known_release() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("update-check.toml");
-        check_at(&path, 0, || async { Ok(body("0.9.0")) })
-            .await
-            .unwrap();
-        let calls = Cell::new(0);
-        let failing = || async {
-            calls.set(calls.get() + 1);
-            Err::<Vec<u8>, _>(anyhow!("offline"))
-        };
-        let error = check_at(&path, 86_400, failing).await.unwrap_err();
-        assert_eq!(error.to_string(), "offline");
-        assert_eq!(cached(&path), Some(release("0.9.0")));
-        let skipped = check_at(&path, 86_400 + 60, failing).await.unwrap();
-        assert_eq!(skipped, release("0.9.0"));
-        assert_eq!(calls.get(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_failed_first_check_is_not_retried_within_a_day() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("update-check.toml");
-        let calls = Cell::new(0);
-        let failing = || async {
-            calls.set(calls.get() + 1);
-            Err::<Vec<u8>, _>(anyhow!("offline"))
-        };
-        assert!(check_at(&path, 10, failing).await.is_err());
-        assert!(check_at(&path, 20, failing).await.is_err());
-        assert_eq!(calls.get(), 1);
-        assert_eq!(cached(&path), None);
+    async fn a_failed_check_waits_a_day_with_or_without_a_known_release() {
+        for known in [Some("0.9.0"), None] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("update-check.toml");
+            let start = if known.is_some() { 86_400 } else { 10 };
+            if known.is_some() {
+                check_at(&path, 0, || async { Ok(body("0.9.0")) })
+                    .await
+                    .unwrap();
+            }
+            let calls = Cell::new(0);
+            let failing = || async {
+                calls.set(calls.get() + 1);
+                Err::<Vec<u8>, _>(anyhow!("offline"))
+            };
+            let error = check_at(&path, start, failing).await.unwrap_err();
+            assert_eq!(error.to_string(), "offline");
+            assert_eq!(cached(&path), known.map(release));
+            let again = check_at(&path, start + 60, failing).await;
+            match known {
+                Some(version) => assert_eq!(again.unwrap(), release(version)),
+                None => assert!(again.is_err()),
+            }
+            assert_eq!(calls.get(), 1);
+        }
     }
 
     #[test]

@@ -374,40 +374,40 @@ mod tests {
     }
 
     #[test]
-    fn management_policies_visibility_defaults_to_false_and_accepts_only_booleans() {
-        let config: Config = toml::from_str("[ui]").unwrap();
-        assert!(!config.ui.show_management_policies);
-        let config: Config = toml::from_str("[ui]\nshow_management_policies = true").unwrap();
-        assert!(config.ui.show_management_policies);
-        for value in ["'false'", "0", "[]"] {
-            assert!(
-                toml::from_str::<Config>(&format!("[ui]\nshow_management_policies = {value}"))
-                    .is_err()
-            );
+    fn column_visibility_settings_default_to_false_and_accept_only_booleans() {
+        const SETTINGS: [&str; 3] = [
+            "show_logical_name",
+            "show_external_name",
+            "show_management_policies",
+        ];
+        fn enabled(config: &Config) -> [bool; 3] {
+            [
+                config.ui.show_logical_name,
+                config.ui.show_external_name,
+                config.ui.show_management_policies,
+            ]
         }
-    }
 
-    #[test]
-    fn name_column_visibility_defaults_to_false_and_accepts_only_booleans() {
         for source in [
             "",
             "[ui]",
             "[ui]\nshort = true",
             "[ui]\nshow_logical_name = false\nshow_external_name = false",
+            "[ui]\nshow_management_policies = false",
         ] {
             let config: Config = toml::from_str(source).unwrap();
-            assert!(!config.ui.show_logical_name, "{source}");
-            assert!(!config.ui.show_external_name, "{source}");
+            assert_eq!(enabled(&config), [false; 3], "{source}");
         }
-        for setting in ["show_logical_name", "show_external_name"] {
+        for (index, setting) in SETTINGS.into_iter().enumerate() {
             let config: Config = toml::from_str(&format!("[ui]\n{setting} = true")).unwrap();
-            assert_eq!(config.ui.show_logical_name, setting == "show_logical_name");
-            assert_eq!(
-                config.ui.show_external_name,
-                setting == "show_external_name"
-            );
+            let mut expected = [false; 3];
+            expected[index] = true;
+            assert_eq!(enabled(&config), expected, "{setting}");
             for value in ["'false'", "0", "[]"] {
-                assert!(toml::from_str::<Config>(&format!("[ui]\n{setting} = {value}")).is_err());
+                assert!(
+                    toml::from_str::<Config>(&format!("[ui]\n{setting} = {value}")).is_err(),
+                    "{setting} = {value}"
+                );
             }
         }
     }

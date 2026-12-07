@@ -157,6 +157,25 @@ fn assert_header_matches_layout(plan: &TablePlan) {
     );
 }
 
+fn assert_pinned_regions_match(
+    before: &[String],
+    after: &[String],
+    left: usize,
+    right_start: usize,
+    right_width: usize,
+) {
+    for (before, after) in before.iter().zip(after) {
+        assert_eq!(
+            horizontal_slice(before, 0, left),
+            horizontal_slice(after, 0, left)
+        );
+        assert_eq!(
+            horizontal_slice(before, right_start, right_width),
+            horizontal_slice(after, right_start, right_width)
+        );
+    }
+}
+
 fn assert_destructive_modal_style(buffer: &Buffer, theme: &Theme) {
     assert_eq!(buffer.cell((10, 4)).unwrap().fg, theme.palette.red());
     assert_eq!(buffer.cell((12, 4)).unwrap().fg, theme.palette.red());
@@ -1801,16 +1820,13 @@ fn logical_name_toggle_removes_the_column_and_preserves_pinned_regions() {
                 let right = hidden.horizontal.pinned_width + hidden.horizontal.viewport_width;
                 let pinned = hidden.horizontal.pinned_width;
                 let right_pinned = hidden.horizontal.right_pinned_width;
-                for (before, hidden) in before.lines.iter().zip(&hidden.lines) {
-                    assert_eq!(
-                        horizontal_slice(before, 0, pinned),
-                        horizontal_slice(hidden, 0, pinned)
-                    );
-                    assert_eq!(
-                        horizontal_slice(before, right, right_pinned),
-                        horizontal_slice(hidden, right, right_pinned)
-                    );
-                }
+                assert_pinned_regions_match(
+                    &before.lines,
+                    &hidden.lines,
+                    pinned,
+                    right,
+                    right_pinned,
+                );
                 app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
                 assert!(!app.show_logical_name);
                 assert_eq!(rendered_tree(&app, tree).unwrap().lines, hidden.lines);
@@ -1871,35 +1887,45 @@ fn logical_name_toggle_does_not_intercept_text_inputs_or_help() {
 }
 
 #[test]
-fn logical_name_annotation_is_sanitized_and_missing_or_non_string_values_use_dash() {
-    for (annotation, expected) in [
-        (
-            serde_json::json!("first\nsecond\t\u{1b}[31m"),
-            "first second \\x1b[31m",
-        ),
-        (serde_json::Value::Null, "-"),
-        (serde_json::json!(42), "-"),
-    ] {
-        let mut app = app();
-        app.show_logical_name = true;
-        let trace = serde_json::json!({"object": {
-            "apiVersion": "v1", "kind": "Root",
-            "metadata": {"name": "root", "annotations": {
-                "crossplane.io/composition-resource-name": annotation
-            }}
-        }});
-        app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
-        let rendered =
-            rendered_tree(&app, resource_tree_area(Rect::new(0, 0, 240, 16)).unwrap()).unwrap();
-        assert_eq!(
-            horizontal_slice(
-                &rendered.lines[1],
-                rendered.horizontal.pinned_width,
-                expected.width()
+fn name_column_annotations_are_sanitized_and_non_string_values_use_dash() {
+    type Enable = fn(&mut App);
+    let columns: [(&str, &str, Enable); 2] = [
+        ("crossplane.io/composition-resource-name", "Root", |app| {
+            app.show_logical_name = true
+        }),
+        ("crossplane.io/external-name", "Secret", |app| {
+            app.show_external_name = true
+        }),
+    ];
+    for (annotation_key, kind, enable) in columns {
+        for (annotation, expected) in [
+            (
+                serde_json::json!("first\nsecond\t\u{1b}[31m"),
+                "first second \\x1b[31m",
             ),
-            expected
-        );
-        assert!(!rendered.lines[1].contains(['\n', '\t', '\u{1b}']));
+            (serde_json::Value::Null, "-"),
+            (serde_json::json!(42), "-"),
+        ] {
+            let mut app = app();
+            enable(&mut app);
+            let trace = serde_json::json!({"object": {
+                "apiVersion": "v1", "kind": kind,
+                "metadata": {"name": "root", "annotations": {annotation_key: annotation}}
+            }});
+            app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
+            let rendered =
+                rendered_tree(&app, resource_tree_area(Rect::new(0, 0, 240, 16)).unwrap()).unwrap();
+            assert_eq!(
+                horizontal_slice(
+                    &rendered.lines[1],
+                    rendered.horizontal.pinned_width,
+                    expected.width()
+                ),
+                expected,
+                "{annotation_key}"
+            );
+            assert!(!rendered.lines[1].contains(['\n', '\t', '\u{1b}']));
+        }
     }
 }
 
@@ -1970,16 +1996,7 @@ fn external_name_column_order_and_toggle_preserve_pinned_regions_in_all_modes() 
                     external.width() + 2
                 );
                 let right = start + shown.horizontal.viewport_width;
-                for (hidden, shown) in hidden.lines.iter().zip(&shown.lines) {
-                    assert_eq!(
-                        horizontal_slice(hidden, 0, start),
-                        horizontal_slice(shown, 0, start)
-                    );
-                    assert_eq!(
-                        horizontal_slice(hidden, right, 9),
-                        horizontal_slice(shown, right, 9)
-                    );
-                }
+                assert_pinned_regions_match(&hidden.lines, &shown.lines, start, right, 9);
                 app.apply_snapshot(Snapshot::parse(&bytes).unwrap());
                 assert_eq!(rendered_tree(&app, tree).unwrap().lines, shown.lines);
                 shift(&mut app, 'L', area);
@@ -1988,12 +2005,7 @@ fn external_name_column_order_and_toggle_preserve_pinned_regions_in_all_modes() 
                 assert!(
                     header.find("LOGICAL NAME").unwrap() < header.find("EXTERNAL NAME").unwrap()
                 );
-                assert_eq!(
-                    header.width() + 1,
-                    plan.horizontal_layout(0).pinned_width
-                        + plan.horizontal_layout(0).content_width
-                        + plan.horizontal_layout(0).right_pinned_width
-                );
+                assert_header_matches_layout(&plan);
                 press(&mut app, KeyCode::Char('X'), area);
                 assert!(!app.show_external_name);
                 assert!(app.show_logical_name);
@@ -2059,39 +2071,6 @@ fn external_name_toggle_clamps_scroll_and_does_not_intercept_text_inputs_or_help
     shift(&mut app, 'X', area);
     assert!(!app.show_external_name);
     assert_eq!(app.mode, InputMode::Help);
-}
-
-#[test]
-fn external_name_annotation_is_sanitized_and_non_string_values_use_dash() {
-    for (annotation, expected) in [
-        (
-            serde_json::json!("first\nsecond\t\u{1b}[31m"),
-            "first second \\x1b[31m",
-        ),
-        (serde_json::Value::Null, "-"),
-        (serde_json::json!(42), "-"),
-    ] {
-        let mut app = app();
-        app.show_external_name = true;
-        let trace = serde_json::json!({"object": {
-            "apiVersion": "v1", "kind": "Secret",
-            "metadata": {"name": "root", "annotations": {
-                "crossplane.io/external-name": annotation
-            }}
-        }});
-        app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
-        let rendered =
-            rendered_tree(&app, resource_tree_area(Rect::new(0, 0, 240, 16)).unwrap()).unwrap();
-        assert_eq!(
-            horizontal_slice(
-                &rendered.lines[1],
-                rendered.horizontal.pinned_width,
-                expected.width()
-            ),
-            expected
-        );
-        assert!(!rendered.lines[1].contains(['\n', '\t', '\u{1b}']));
-    }
 }
 
 #[test]
@@ -2496,14 +2475,7 @@ fn tree_horizontal_keys_scroll_columns_but_keep_objects_pinned() {
     let pinned = before.horizontal.pinned_width;
     assert_eq!(after.horizontal.offset, 4);
     assert_ne!(before.lines[0], after.lines[0]);
-    assert_eq!(
-        horizontal_slice(&before.lines[0], 0, pinned),
-        horizontal_slice(&after.lines[0], 0, pinned)
-    );
-    assert_eq!(
-        horizontal_slice(&before.lines[1], 0, pinned),
-        horizontal_slice(&after.lines[1], 0, pinned)
-    );
+    assert_pinned_regions_match(&before.lines[..2], &after.lines[..2], pinned, pinned, 0);
     assert_eq!(horizontal_slice(&after.lines[0], pinned, 1), "P");
     assert_eq!(app.selection.visible_index, 0);
     press(&mut app, KeyCode::Char('h'), area);
