@@ -817,6 +817,77 @@ fn health_palette_command_filters_unhealthy_resources_with_ancestors() {
     assert_eq!(*app.visible_shared(), vec![0, 1, 2]);
 }
 
+fn press(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+#[test]
+fn list_picker_wraps_lines_and_clamps_pages_at_the_boundaries() {
+    let mut picker = ListPicker::with_cursor(99, 4);
+    assert_eq!(picker.cursor(), 3);
+    picker.handle_key(press(KeyCode::Down), 2);
+    assert_eq!(picker.cursor(), 0);
+    picker.handle_key(press(KeyCode::Up), 2);
+    assert_eq!(picker.cursor(), 3);
+    picker.handle_key(press(KeyCode::Home), 2);
+    picker.handle_key(press(KeyCode::PageDown), 2);
+    assert_eq!(picker.cursor(), 2);
+    picker.handle_key(press(KeyCode::PageDown), 2);
+    assert_eq!(picker.cursor(), 3);
+    picker.handle_key(press(KeyCode::PageUp), 9);
+    assert_eq!(picker.cursor(), 0);
+    picker.handle_key(press(KeyCode::End), 2);
+    assert_eq!(picker.cursor(), 3);
+
+    let mut single = ListPicker::with_cursor(0, 1);
+    single.handle_key(press(KeyCode::Down), 1);
+    assert_eq!(single.cursor(), 0);
+    single.handle_key(press(KeyCode::Up), 1);
+    assert_eq!(single.cursor(), 0);
+}
+
+#[test]
+fn exclude_picker_scroll_follows_the_cursor_through_wraps() {
+    let mut app = app();
+    let kinds = (0..30)
+        .map(|index| crate::model::ResourceKind {
+            group: "example.io".into(),
+            kind: format!("Kind{index:02}"),
+        })
+        .collect::<Vec<_>>();
+    app.modal = Some(Modal::ExcludePicker {
+        kinds,
+        excluded: HashSet::new(),
+        cursor: 0,
+        scroll: 0,
+    });
+    let area = Rect::new(0, 0, 100, 24);
+    let viewport = usize::from(exclude_picker_area(area, 30).height.saturating_sub(3));
+    let state = |app: &App| match &app.modal {
+        Some(Modal::ExcludePicker { cursor, scroll, .. }) => (*cursor, *scroll),
+        _ => panic!("expected exclusion picker"),
+    };
+
+    for step in 1..viewport {
+        app.handle_key(press(KeyCode::Down), area);
+        assert_eq!(state(&app), (step, 0));
+    }
+    app.handle_key(press(KeyCode::Down), area);
+    assert_eq!(state(&app), (viewport, 1));
+    app.handle_key(press(KeyCode::End), area);
+    assert_eq!(state(&app), (29, 30 - viewport));
+    app.handle_key(press(KeyCode::Down), area);
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(press(KeyCode::Up), area);
+    assert_eq!(state(&app), (29, 30 - viewport));
+    app.handle_key(press(KeyCode::Home), area);
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(press(KeyCode::PageDown), area);
+    app.handle_key(press(KeyCode::Up), area);
+    let (cursor, scroll) = state(&app);
+    assert!(cursor >= scroll && cursor < scroll + viewport);
+}
+
 #[test]
 fn exclude_palette_puts_usage_first_and_applies_hidden_kinds() {
     let mut app = app();
