@@ -6,7 +6,7 @@ use super::*;
 
 const KUBERNETES_UNAVAILABLE: &str = "Kubernetes client is unavailable";
 
-pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
+pub async fn run(cli: &Cli, resource: String, config: Config, config_path: PathBuf) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(anyhow!("xpdelve requires an interactive terminal"));
     }
@@ -24,7 +24,7 @@ pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
     let mut refresh =
         time::interval_at(time::Instant::now() + config.interval(), config.interval());
     refresh.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    let mut app = App::new(resource, config, cli, theme);
+    let mut app = App::new(resource, config, config_path, cli, theme);
     let mut active = None;
     let mut wheel_input = WheelInput::default();
     let mut input_view = InputView::of(&app);
@@ -101,11 +101,9 @@ pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
                     }
                     TerminalEvent::Mouse(mouse) => {
                         let area = terminal.terminal.size()?;
-                        let action = match app.handle_mouse(mouse, area.into()) {
-                            Some(MouseAction::Copy(value)) => UiAction::CopyWithToast(value),
-                            Some(MouseAction::Action(action)) => action,
-                            None => UiAction::None,
-                        };
+                        let action = app
+                            .handle_mouse(mouse, area.into())
+                            .unwrap_or(UiAction::None);
                         handle_ui_action(&mut app, &mut terminal, cli, &sender, &mut active, action)
                             .await;
                     }

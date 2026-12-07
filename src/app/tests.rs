@@ -29,7 +29,13 @@ fn app_with_theme(name: &str, color: crate::config::ColorMode) -> App {
         Some(terminal_colorsaurus::ThemeMode::Dark),
     )
     .unwrap();
-    let mut app = App::new("Root/root".into(), config, &cli, theme);
+    let mut app = App::new(
+        "Root/root".into(),
+        config,
+        config::default_path(),
+        &cli,
+        theme,
+    );
     app.apply_snapshot(
             Snapshot::parse(
                 br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}},"children":[{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"child"}}}]}"#,
@@ -49,10 +55,10 @@ fn root_identity() -> Identity {
     }
 }
 
-fn copied_mouse_text(action: Option<MouseAction>) -> Option<String> {
+fn copied_mouse_text(action: Option<UiAction>) -> Option<String> {
     match action {
-        Some(MouseAction::Copy(value)) => Some(value),
-        Some(MouseAction::Action(_)) => panic!("expected no mouse action"),
+        Some(UiAction::CopyWithToast(value)) => Some(value),
+        Some(_) => panic!("expected no mouse action"),
         None => None,
     }
 }
@@ -622,7 +628,7 @@ fn reload_configuration_preserves_command_line_overrides_and_filters() {
     ]);
     let config = Config::load(&cli).unwrap();
     let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
-    let mut app = App::new("Root/root".into(), config, &cli, theme);
+    let mut app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
     app.filter = "child".into();
     app.kind_filter = Some(resource_kind("", "Child"));
     app.health_filter = HealthFilter::Unhealthy;
@@ -641,7 +647,7 @@ fn reload_configuration_preserves_command_line_overrides_and_filters() {
     assert_eq!(app.config.trace.program, "custom-trace");
     assert_eq!(app.config.trace.args, ["--json"]);
     assert_eq!(app.config.interval(), Duration::from_secs(8));
-    assert!(app.no_watch);
+    assert!(app.cli.no_watch);
     assert_eq!(app.filter, "child");
     assert_eq!(app.kind_filter, Some(resource_kind("", "Child")));
     assert_eq!(app.health_filter, HealthFilter::Unhealthy);
@@ -815,6 +821,77 @@ fn health_palette_command_filters_unhealthy_resources_with_ancestors() {
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
     assert_eq!(app.health_filter, HealthFilter::All);
     assert_eq!(*app.visible_shared(), vec![0, 1, 2]);
+}
+
+fn press(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+#[test]
+fn list_picker_wraps_lines_and_clamps_pages_at_the_boundaries() {
+    let mut picker = ListPicker::with_cursor(99, 4);
+    assert_eq!(picker.cursor(), 3);
+    picker.handle_key(press(KeyCode::Down), 2);
+    assert_eq!(picker.cursor(), 0);
+    picker.handle_key(press(KeyCode::Up), 2);
+    assert_eq!(picker.cursor(), 3);
+    picker.handle_key(press(KeyCode::Home), 2);
+    picker.handle_key(press(KeyCode::PageDown), 2);
+    assert_eq!(picker.cursor(), 2);
+    picker.handle_key(press(KeyCode::PageDown), 2);
+    assert_eq!(picker.cursor(), 3);
+    picker.handle_key(press(KeyCode::PageUp), 9);
+    assert_eq!(picker.cursor(), 0);
+    picker.handle_key(press(KeyCode::End), 2);
+    assert_eq!(picker.cursor(), 3);
+
+    let mut single = ListPicker::with_cursor(0, 1);
+    single.handle_key(press(KeyCode::Down), 1);
+    assert_eq!(single.cursor(), 0);
+    single.handle_key(press(KeyCode::Up), 1);
+    assert_eq!(single.cursor(), 0);
+}
+
+#[test]
+fn exclude_picker_scroll_follows_the_cursor_through_wraps() {
+    let mut app = app();
+    let kinds = (0..30)
+        .map(|index| crate::model::ResourceKind {
+            group: "example.io".into(),
+            kind: format!("Kind{index:02}"),
+        })
+        .collect::<Vec<_>>();
+    app.modal = Some(Modal::ExcludePicker {
+        kinds,
+        excluded: HashSet::new(),
+        cursor: 0,
+        scroll: 0,
+    });
+    let area = Rect::new(0, 0, 100, 24);
+    let viewport = usize::from(exclude_picker_area(area, 30).height.saturating_sub(3));
+    let state = |app: &App| match &app.modal {
+        Some(Modal::ExcludePicker { cursor, scroll, .. }) => (*cursor, *scroll),
+        _ => panic!("expected exclusion picker"),
+    };
+
+    for step in 1..viewport {
+        app.handle_key(press(KeyCode::Down), area);
+        assert_eq!(state(&app), (step, 0));
+    }
+    app.handle_key(press(KeyCode::Down), area);
+    assert_eq!(state(&app), (viewport, 1));
+    app.handle_key(press(KeyCode::End), area);
+    assert_eq!(state(&app), (29, 30 - viewport));
+    app.handle_key(press(KeyCode::Down), area);
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(press(KeyCode::Up), area);
+    assert_eq!(state(&app), (29, 30 - viewport));
+    app.handle_key(press(KeyCode::Home), area);
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(press(KeyCode::PageDown), area);
+    app.handle_key(press(KeyCode::Up), area);
+    let (cursor, scroll) = state(&app);
+    assert!(cursor >= scroll && cursor < scroll + viewport);
 }
 
 #[test]
@@ -1297,8 +1374,8 @@ fn successful_snapshot_recovers_from_resource_not_found() {
 fn resource_not_found_renders_empty_panel_and_retry_legend() {
     let mut app = app();
     app.resource = "Widget/example".into();
-    app.namespace = Some("apps".into());
-    app.context = Some("development".into());
+    app.cli.namespace = Some("apps".into());
+    app.cli.context = Some("development".into());
     app.apply_resource_not_found();
     let backend = TestBackend::new(100, 20);
     let mut terminal = Terminal::new(backend).unwrap();
@@ -1644,7 +1721,7 @@ fn logical_name_visibility_uses_config_and_reload_applies_changed_values() {
     let cli = Cli::parse_from(["xpdelve", "--config", path.to_str().unwrap(), "Root/root"]);
     let config = Config::load(&cli).unwrap();
     let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
-    let mut app = App::new("Root/root".into(), config, &cli, theme);
+    let mut app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
     let trace = br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}}}"#;
     app.apply_snapshot(Snapshot::parse(trace).unwrap());
     let area = Rect::new(0, 0, 240, 16);
@@ -1937,7 +2014,7 @@ fn external_name_visibility_uses_config_and_reload_applies_only_changed_values()
     let cli = Cli::parse_from(["xpdelve", "--config", path.to_str().unwrap(), "Root/root"]);
     let config = Config::load(&cli).unwrap();
     let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
-    let mut app = App::new("Root/root".into(), config, &cli, theme);
+    let mut app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
     let area = Rect::new(0, 0, 100, 16);
     assert!(app.show_external_name);
     assert!(!app.show_logical_name);
@@ -4409,7 +4486,7 @@ fn tree_mouse_double_click_opens_yaml_for_clicked_resource() {
                 .is_none()
         );
         let action = app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left)), area);
-        if let Some(MouseAction::Action(UiAction::Yaml(target))) = action {
+        if let Some(UiAction::Yaml(target)) = action {
             assert_eq!(target.identity.kind, "Child");
             assert_eq!(target.identity.name, "child");
             return;
@@ -4469,16 +4546,16 @@ fn context_menu_options_dispatch_matching_actions() {
         });
         let action = click_context_item(&mut app, area, item);
         let (actual, target) = match action {
-            Some(MouseAction::Action(UiAction::Yaml(target))) => ("yaml", target),
-            Some(MouseAction::Action(UiAction::Edit(target))) => ("edit", target),
-            Some(MouseAction::Action(UiAction::Events(target))) => ("events", target),
-            Some(MouseAction::Action(UiAction::Describe(target))) => ("describe", target),
-            Some(MouseAction::Action(UiAction::SetPaused(mut targets, pause))) => {
+            Some(UiAction::Yaml(target)) => ("yaml", target),
+            Some(UiAction::Edit(target)) => ("edit", target),
+            Some(UiAction::Events(target)) => ("events", target),
+            Some(UiAction::Describe(target)) => ("describe", target),
+            Some(UiAction::SetPaused(mut targets, pause)) => {
                 assert_eq!(pause, !paused);
                 assert_eq!(targets.len(), 1);
                 (if pause { "pause" } else { "unpause" }, targets.remove(0))
             }
-            Some(MouseAction::Action(UiAction::Reconcile(mut targets))) => {
+            Some(UiAction::Reconcile(mut targets)) => {
                 assert_eq!(targets.len(), 1);
                 ("reconcile", targets.remove(0))
             }
@@ -4490,7 +4567,7 @@ fn context_menu_options_dispatch_matching_actions() {
     }
 }
 
-fn click_context_item(app: &mut App, area: Rect, item: usize) -> Option<MouseAction> {
+fn click_context_item(app: &mut App, area: Rect, item: usize) -> Option<UiAction> {
     let menu = context_menu_area(area, 10, 3);
     let inner = Block::default().borders(Borders::ALL).inner(menu);
     let click = |kind| MouseEvent {
@@ -4562,7 +4639,7 @@ fn context_menu_mutations_respect_read_only() {
         });
         assert!(matches!(
             click_context_item(&mut app, area, 0),
-            Some(MouseAction::Action(UiAction::Yaml(_)))
+            Some(UiAction::Yaml(_))
         ));
     }
 }
@@ -6254,7 +6331,7 @@ fn menu_labels(app: &App) -> Vec<&'static str> {
     items.iter().map(|(_, label)| *label).collect()
 }
 
-fn click_menu_label(app: &mut App, area: Rect, label: &str) -> Option<MouseAction> {
+fn click_menu_label(app: &mut App, area: Rect, label: &str) -> Option<UiAction> {
     let Some(Modal::ContextMenu {
         column, row, items, ..
     }) = &app.modal
@@ -6591,9 +6668,9 @@ fn sync_indicator_reflects_trace_state() {
     app.paused = true;
     assert_eq!(sync_indicator(&app).unwrap().1, "paused");
     app.paused = false;
-    app.no_watch = true;
+    app.cli.no_watch = true;
     assert_eq!(sync_indicator(&app).unwrap().1, "static");
-    app.no_watch = false;
+    app.cli.no_watch = false;
 
     app.trace_failed = true;
     assert_eq!(sync_indicator(&app).unwrap().1, "stale");
@@ -6617,7 +6694,13 @@ fn sync_indicator_shows_syncing_before_first_snapshot_and_hides_when_missing() {
         Some(terminal_colorsaurus::ThemeMode::Dark),
     )
     .unwrap();
-    let mut app = App::new("Root/root".into(), config, &cli, theme);
+    let mut app = App::new(
+        "Root/root".into(),
+        config,
+        config::default_path(),
+        &cli,
+        theme,
+    );
     app.loading = true;
     assert_eq!(sync_indicator(&app).unwrap().1, "syncing");
     app.apply_resource_not_found();
@@ -6658,7 +6741,13 @@ fn status_is_empty_at_startup_and_after_the_first_snapshot() {
         Some(terminal_colorsaurus::ThemeMode::Dark),
     )
     .unwrap();
-    let app = App::new("Root/root".into(), config, &cli, theme);
+    let app = App::new(
+        "Root/root".into(),
+        config,
+        config::default_path(),
+        &cli,
+        theme,
+    );
     assert!(app.status.is_empty());
 }
 

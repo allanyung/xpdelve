@@ -37,6 +37,15 @@ pub(super) fn apply_scroll(offset: u16, nav: Nav, page: usize, max: u16) -> u16 
     }
 }
 
+/// Steps one row forward or back in a list of `len > 0` rows, wrapping at both ends.
+pub(super) fn wrap_step(index: usize, forward: bool, len: usize) -> usize {
+    if forward {
+        (index + 1) % len
+    } else {
+        index.checked_sub(1).unwrap_or(len - 1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,5 +83,15 @@ mod tests {
         assert_eq!(apply_scroll(20, Nav::Page(-1), 10, 50), 10);
         assert_eq!(apply_scroll(5, Nav::Bottom, 10, 50), 50);
         assert_eq!(apply_scroll(5, Nav::Top, 10, 50), 0);
+    }
+
+    #[test]
+    fn wrap_step_wraps_at_both_ends() {
+        assert_eq!(wrap_step(0, true, 3), 1);
+        assert_eq!(wrap_step(2, true, 3), 0);
+        assert_eq!(wrap_step(1, false, 3), 0);
+        assert_eq!(wrap_step(0, false, 3), 2);
+        assert_eq!(wrap_step(0, true, 1), 0);
+        assert_eq!(wrap_step(0, false, 1), 0);
     }
 }

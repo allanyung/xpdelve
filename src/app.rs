@@ -147,9 +147,8 @@ impl ListPicker {
                 return ListPickerAction::Select(self.cursor);
             }
             _ => match nav::nav_key(key) {
-                Some(nav::Nav::Line(1)) => self.cursor = (self.cursor + 1) % self.len,
-                Some(nav::Nav::Line(_)) => {
-                    self.cursor = self.cursor.checked_sub(1).unwrap_or(self.len - 1);
+                Some(nav::Nav::Line(step)) => {
+                    self.cursor = nav::wrap_step(self.cursor, step == 1, self.len);
                 }
                 Some(nav::Nav::Page(1)) => {
                     self.cursor = self.cursor.saturating_add(page_size).min(self.len - 1);
@@ -323,11 +322,11 @@ impl TextModalState {
         key: KeyEvent,
         content: &content::TextContent,
         kind: ContentKind,
-        body_size: (usize, usize),
+        body_size: (u16, u16),
     ) -> TextModalAction {
         let (body_width, body_height) = body_size;
         let (max_vertical, max_horizontal) =
-            content.scroll_bounds(body_width as u16, body_height as u16, self.wrapped);
+            content.scroll_bounds(body_width, body_height, self.wrapped);
 
         if let Some(input) = &mut self.search_input {
             match key.code {
@@ -374,8 +373,12 @@ impl TextModalState {
             (KeyCode::Char('N'), _) => TextModalAction::FindPrevious,
             _ => {
                 if let Some(step) = nav::nav_key(key) {
-                    self.vertical_scroll =
-                        nav::apply_scroll(self.vertical_scroll, step, body_height, max_vertical);
+                    self.vertical_scroll = nav::apply_scroll(
+                        self.vertical_scroll,
+                        step,
+                        usize::from(body_height),
+                        max_vertical,
+                    );
                 }
                 TextModalAction::None
             }
@@ -582,7 +585,6 @@ struct App {
     config: Config,
     config_path: PathBuf,
     cli: Cli,
-    no_watch: bool,
     theme: Theme,
     kubernetes: Option<Arc<Kubernetes>>,
     kubernetes_status: String,
@@ -595,8 +597,6 @@ struct App {
     refresh_pending: bool,
     retry_delay: Duration,
     resource_missing: bool,
-    namespace: Option<String>,
-    context: Option<String>,
     toast: Option<Toast>,
     tree_selection: Option<TreeSelection>,
     text_drag: Option<TextDrag>,
@@ -646,12 +646,6 @@ enum ActionKind {
     Reconcile,
     RemoveFinalizers,
     UpgradeRevision,
-}
-
-#[derive(Debug)]
-enum MouseAction {
-    Copy(String),
-    Action(UiAction),
 }
 
 pub use runtime::run;

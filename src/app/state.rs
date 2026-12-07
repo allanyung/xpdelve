@@ -111,7 +111,13 @@ pub(super) fn finalizer_removals(
 }
 
 impl App {
-    pub(super) fn new(resource: String, config: Config, cli: &Cli, theme: Theme) -> Self {
+    pub(super) fn new(
+        resource: String,
+        config: Config,
+        config_path: PathBuf,
+        cli: &Cli,
+        theme: Theme,
+    ) -> Self {
         Self {
             resource,
             snapshot: None,
@@ -141,9 +147,8 @@ impl App {
             status: String::new(),
             quit: false,
             config,
-            config_path: cli.config.clone().unwrap_or_else(config::default_path),
+            config_path,
             cli: cli.clone(),
-            no_watch: cli.no_watch,
             theme,
             kubernetes: None,
             kubernetes_status: "Kubernetes client initializing".into(),
@@ -156,8 +161,6 @@ impl App {
             refresh_pending: false,
             retry_delay: Duration::from_secs(1),
             resource_missing: false,
-            namespace: cli.namespace.clone(),
-            context: cli.context.clone(),
             toast: None,
             tree_selection: None,
             text_drag: None,
@@ -277,8 +280,7 @@ impl App {
     }
 
     pub(super) fn open_exclude_picker(&mut self) {
-        self.mode = InputMode::Normal;
-        self.input.clear();
+        self.leave_prompt();
         self.modal = Some(Modal::ExcludePicker {
             kinds: self.exclusion_kinds(),
             excluded: self.excluded_kinds.clone(),
@@ -296,8 +298,7 @@ impl App {
                 return UiAction::None;
             }
             PaletteAction::OpenHealthPicker => {
-                self.mode = InputMode::Normal;
-                self.input.clear();
+                self.leave_prompt();
                 let selected = HEALTH_FILTERS
                     .iter()
                     .position(|filter| *filter == self.health_filter)
@@ -306,8 +307,7 @@ impl App {
                 return UiAction::None;
             }
             PaletteAction::OpenSkinPicker => {
-                self.mode = InputMode::Normal;
-                self.input.clear();
+                self.leave_prompt();
                 let selected = crate::theme::BUILTIN_NAMES
                     .iter()
                     .position(|name| *name == self.theme.resolved_name)
@@ -319,14 +319,12 @@ impl App {
                 return UiAction::None;
             }
             PaletteAction::ReloadConfig => {
-                self.mode = InputMode::Normal;
-                self.input.clear();
+                self.leave_prompt();
                 self.reload_config();
                 return UiAction::None;
             }
             PaletteAction::OpenUpgradeView => {
-                self.mode = InputMode::Normal;
-                self.input.clear();
+                self.leave_prompt();
                 // Opens the view; running it while already there leaves it untouched.
                 return if self.upgrade_view {
                     UiAction::None
@@ -336,8 +334,7 @@ impl App {
             }
             PaletteAction::Quit => self.quit = true,
         }
-        self.mode = InputMode::Normal;
-        self.input.clear();
+        self.leave_prompt();
         self.set_selection(0);
         UiAction::None
     }
@@ -406,7 +403,7 @@ impl App {
     }
 
     pub(super) fn auto_refresh_enabled(&self) -> bool {
-        !self.no_watch && !self.paused && !self.resource_missing
+        !self.cli.no_watch && !self.paused && !self.resource_missing
     }
 
     pub(super) fn retry_backoff_max(&self) -> Duration {
@@ -978,30 +975,45 @@ impl App {
         self.set_selection(next);
     }
 
+    fn prompt_slot(&mut self) -> Option<&mut String> {
+        match self.mode {
+            InputMode::Filter => Some(&mut self.filter),
+            InputMode::Find => Some(&mut self.find),
+            InputMode::Normal | InputMode::Command | InputMode::Help => None,
+        }
+    }
+
+    pub(super) fn begin_prompt(&mut self, mode: InputMode, value: String) {
+        self.mode = mode;
+        self.input.clone_from(&value);
+        self.prompt_before = value;
+    }
+
+    pub(super) fn leave_prompt(&mut self) {
+        self.mode = InputMode::Normal;
+        self.input.clear();
+    }
+
+    fn set_prompt_value(&mut self, value: String) {
+        let Some(slot) = self.prompt_slot() else {
+            return;
+        };
+        *slot = value;
+        if self.mode == InputMode::Filter {
+            self.reselect_after_filter();
+        }
+    }
+
     /// Applies the prompt text immediately so results update as you type.
     pub(super) fn apply_prompt_value(&mut self) {
         let value = self.input.trim().to_owned();
-        match self.mode {
-            InputMode::Filter => {
-                self.filter = value;
-                self.reselect_after_filter();
-            }
-            InputMode::Find => self.find = value,
-            InputMode::Normal | InputMode::Command | InputMode::Help => {}
-        }
+        self.set_prompt_value(value);
     }
 
     /// Cancels a prompt edit, putting back the value from before it opened.
     pub(super) fn restore_prompt_value(&mut self) {
         let before = std::mem::take(&mut self.prompt_before);
-        match self.mode {
-            InputMode::Filter => {
-                self.filter = before;
-                self.reselect_after_filter();
-            }
-            InputMode::Find => self.find = before,
-            InputMode::Normal | InputMode::Command | InputMode::Help => {}
-        }
+        self.set_prompt_value(before);
     }
 
     /// Keeps the selected resource when it survives the filter, else selects the first row.
@@ -1017,16 +1029,14 @@ impl App {
     }
 
     pub(super) fn submit_input(&mut self) {
-        match self.mode {
-            InputMode::Filter => self.filter = self.input.trim().to_owned(),
-            InputMode::Find => {
-                self.find = self.input.trim().to_owned();
-                self.find_next(false);
-            }
-            InputMode::Normal | InputMode::Command | InputMode::Help => {}
+        let value = self.input.trim().to_owned();
+        if let Some(slot) = self.prompt_slot() {
+            *slot = value;
         }
-        self.mode = InputMode::Normal;
-        self.input.clear();
+        if self.mode == InputMode::Find {
+            self.find_next(false);
+        }
+        self.leave_prompt();
         self.set_selection(self.selection.visible_index);
     }
 }

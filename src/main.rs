@@ -43,8 +43,9 @@ async fn run() -> Result<()> {
         println!();
         return Ok(());
     };
-    let config = Config::load(&cli)?;
-    app::run(&cli, resource, config).await
+    let path = cli.config.clone().unwrap_or_else(config::default_path);
+    let config = Config::load_from(&cli, &path)?;
+    app::run(&cli, resource, config, path).await
 }
 
 fn print_version() {

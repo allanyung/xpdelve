@@ -898,11 +898,12 @@ pub(super) fn health_filter_label(filter: HealthFilter) -> &'static str {
 }
 
 pub(super) fn render_resource_missing(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
-    let scope = app.namespace.as_deref().map_or_else(
+    let scope = app.cli.namespace.as_deref().map_or_else(
         || "the current namespace".to_owned(),
         |namespace| format!("namespace {namespace}"),
     );
     let context = app
+        .cli
         .context
         .as_deref()
         .map(|context| format!("Context: {context}"));
@@ -1871,7 +1872,7 @@ pub(super) fn sync_indicator(app: &App) -> Option<(&'static str, &'static str, S
         ("syncing", theme.warning())
     } else if app.paused {
         ("paused", theme.subtle())
-    } else if app.no_watch {
+    } else if app.cli.no_watch {
         ("static", theme.subtle())
     } else {
         ("live", theme.health(Health::Healthy))
