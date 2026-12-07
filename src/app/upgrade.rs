@@ -499,9 +499,9 @@ impl App {
         }
     }
 
-    /// Keys with a different meaning in the upgrade view. `None` falls through to the
-    /// ordinary navigation, filtering, and help keys.
-    pub(super) fn handle_upgrade_key(&mut self, key: KeyEvent) -> Option<UiAction> {
+    /// Handles keys with a different meaning in the upgrade view. `false` falls through to
+    /// the ordinary navigation, filtering, and help keys.
+    pub(super) fn handle_upgrade_key(&mut self, key: KeyEvent) -> bool {
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => {
                 if self.upgrade_marked.is_empty() {
@@ -517,8 +517,8 @@ impl App {
             | (KeyCode::Char('p' | 'e' | 'f'), KeyModifiers::NONE) => {
                 self.status = "Not available in the upgrade view; press Esc to go back".into();
             }
-            _ => return None,
+            _ => return false,
         }
-        Some(UiAction::None)
+        true
     }
 }

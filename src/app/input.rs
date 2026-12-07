@@ -907,11 +907,9 @@ impl App {
             return UiAction::None;
         }
 
-        if self.upgrade_view
-            && let Some(action) = self.handle_upgrade_key(key)
-        {
+        if self.upgrade_view && self.handle_upgrade_key(key) {
             self.ensure_selection_visible(page_size);
-            return action;
+            return UiAction::None;
         }
         match (key.code, key.modifiers) {
             (KeyCode::Char('q'), _) => {
