@@ -1,20 +1,99 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::render::PlanEntry;
+use std::collections::BTreeMap;
+
+use super::render::TablePlan;
 use super::upgrade::{UpgradeInfos, upgrade_infos};
 use super::*;
+use crate::config::ExtraColumnConfig;
 
 /// Memoized whole-tree derivations, so a frame costs work proportional to the viewport.
 /// Each entry holds the inputs it was built from and is reused only while all still match.
 #[derive(Default)]
 pub(super) struct FrameCache {
     visible: Mutex<Option<VisibleEntry>>,
-    pub(super) plan: Mutex<Option<PlanEntry>>,
+    plan: Mutex<Option<PlanEntry>>,
     upgrades: Mutex<Option<UpgradeEntry>>,
 }
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Every app input that changes the built `TablePlan` besides the snapshot,
+/// the visible rows and the extra column config.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct PlanFlags {
+    pub(super) available: usize,
+    pub(super) package: bool,
+    pub(super) short: bool,
+    pub(super) ascii: bool,
+    pub(super) upgrade: bool,
+    pub(super) checkboxes: bool,
+    pub(super) logical_name: bool,
+    pub(super) external_name: bool,
+    pub(super) management_policies: bool,
+}
+
+impl PlanFlags {
+    pub(super) fn of(app: &App, snapshot: &Snapshot, area: Rect) -> Self {
+        Self {
+            available: area.width.saturating_sub(2) as usize,
+            package: snapshot.nodes.first().is_some_and(|node| node.is_package)
+                && !app.upgrade_view,
+            short: app.config.ui.short,
+            ascii: app.config.ui.ascii,
+            upgrade: app.upgrade_view,
+            checkboxes: !app.active_marks().is_empty(),
+            logical_name: app.show_logical_name,
+            external_name: app.show_external_name,
+            management_policies: app.show_management_policies,
+        }
+    }
+}
+
+/// A built `TablePlan` with every input it depends on. The visible rows are keyed
+/// by the shared `Arc` from `visible_shared`, which is replaced whenever they change.
+struct PlanEntry {
+    snapshot: Arc<Snapshot>,
+    visible: Arc<Vec<usize>>,
+    flags: PlanFlags,
+    extra_columns: BTreeMap<String, Vec<ExtraColumnConfig>>,
+    plan: Arc<TablePlan>,
+}
+
+impl FrameCache {
+    pub(super) fn plan(
+        &self,
+        snapshot: &Arc<Snapshot>,
+        visible: &Arc<Vec<usize>>,
+        flags: PlanFlags,
+        extra_columns: &BTreeMap<String, Vec<ExtraColumnConfig>>,
+    ) -> Arc<TablePlan> {
+        let mut slot = lock(&self.plan);
+        if let Some(entry) = slot.as_ref()
+            && Arc::ptr_eq(&entry.snapshot, snapshot)
+            && Arc::ptr_eq(&entry.visible, visible)
+            && entry.flags == flags
+            && entry.extra_columns == *extra_columns
+        {
+            return Arc::clone(&entry.plan);
+        }
+        let plan = Arc::new(TablePlan::from_flags(
+            snapshot,
+            visible,
+            &flags,
+            extra_columns,
+        ));
+        *slot = Some(PlanEntry {
+            snapshot: Arc::clone(snapshot),
+            visible: Arc::clone(visible),
+            flags,
+            extra_columns: extra_columns.clone(),
+            plan: Arc::clone(&plan),
+        });
+        plan
+    }
 }
 
 struct VisibleEntry {

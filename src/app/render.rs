@@ -1,9 +1,11 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use super::cache::lock;
+use super::cache::PlanFlags;
 use super::selection::*;
 use super::state::chosen_finalizers;
-use super::upgrade::UpgradeInfo;
+use super::upgrade::{UpgradeInfo, UpgradeInfos};
 use super::*;
 use crate::columns::{self, ExtraColumn};
 use crate::config::ExtraColumnConfig;
@@ -11,14 +13,16 @@ use crate::model::Health;
 
 pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
     let area = frame.area();
-    if area.width < 32 || area.height < 8 {
+    let Some(chunks) = screen_regions(area) else {
         frame.render_widget(
-            Paragraph::new("Terminal too small\nResize to at least 32x8")
-                .block(bordered_block(" xpdelve ", &app.theme)),
+            Paragraph::new(format!(
+                "Terminal too small\nResize to at least {MIN_WIDTH}x{MIN_HEIGHT}"
+            ))
+            .block(bordered_block(" xpdelve ", &app.theme)),
             area,
         );
         return;
-    }
+    };
     if let Some(modal @ Modal::Text { kind, .. }) = &app.modal
         && kind.is_full_screen()
     {
@@ -32,15 +36,6 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
         }
         return;
     }
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(3),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .split(area);
     frame.render_widget(Block::default().style(app.theme.canvas()), area);
     render_header(frame, chunks[0], app);
     render_tree(frame, chunks[1], app);
@@ -107,21 +102,45 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
     }
 }
 
-pub(super) fn resource_tree_area(area: Rect) -> Option<Rect> {
-    if area.width < 32 || area.height < 8 {
+const MIN_WIDTH: u16 = 32;
+const MIN_HEIGHT: u16 = 8;
+
+/// Header, resource tree, prompt and status rows, or `None` when the terminal is too small.
+fn screen_regions(area: Rect) -> Option<Rc<[Rect]>> {
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         return None;
     }
     Some(
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Min(3),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .split(area)[1],
+        Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(area),
     )
+}
+
+pub(super) fn resource_tree_area(area: Rect) -> Option<Rect> {
+    screen_regions(area).map(|regions| regions[1])
+}
+
+/// Scrollable body, a fixed-height summary and the action row of a review modal.
+fn review_regions(inner: Rect, summary_height: u16) -> Rc<[Rect]> {
+    Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(summary_height),
+        Constraint::Length(1),
+    ])
+    .split(inner)
+}
+
+fn danger_action_style(theme: &Theme) -> Style {
+    if theme.colors_enabled {
+        theme.danger()
+    } else {
+        Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    }
 }
 
 pub(super) fn render_toast(
@@ -221,8 +240,12 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
         return;
     };
     let visible = app.visible_shared();
-    let Some(rendered) = build_rendered_tree(app, area, &visible, app.tree_selection.is_some())
-    else {
+    let content = if app.tree_selection.is_some() {
+        TreeContent::Joined
+    } else {
+        TreeContent::Omitted
+    };
+    let Some(rendered) = build_rendered_tree(app, area, &visible, content) else {
         return;
     };
     let find = app.find.to_lowercase();
@@ -248,7 +271,7 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
         } else {
             app.theme.health(node.health)
         };
-        if !find.is_empty() && !selected && content.to_lowercase().contains(&find) {
+        if !find.is_empty() && !selected && contains_lowercase(&content, &find) {
             style = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
         }
         lines.push(Line::styled(content, style));
@@ -335,7 +358,7 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
             }
         }
     }
-    if let Some(((start, width), infos)) = rendered.upgrade_range.zip(app.upgrade_infos()) {
+    if let Some(((start, width), infos)) = rendered.upgrade_range.zip(rendered.upgrades.as_ref()) {
         let middle = horizontal.pinned_width + horizontal.offset
             ..horizontal.pinned_width + horizontal.offset + horizontal.viewport_width;
         for (row, (position, index)) in visible
@@ -360,7 +383,7 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
         }
     }
     dim_placeholder_cells(frame, app, &rendered, body);
-    subtle_tree_guides(frame, app, &rendered, &visible, body);
+    subtle_tree_guides(frame, app, &rendered, body);
     highlight_filter_matches(frame, app, &rendered, body);
     if horizontal.max_offset() > 0 && horizontal.viewport_width > 0 {
         let scrollbar_area = Rect::new(
@@ -403,6 +426,19 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
             .content
             .render_selection(frame, body, selection.text, TREE_VIEWPORT, &app.theme);
     }
+}
+
+/// `haystack.to_lowercase().contains(needle)` without allocating for ASCII rows.
+pub(super) fn contains_lowercase(haystack: &str, needle: &str) -> bool {
+    if !haystack.is_ascii() {
+        return haystack.to_lowercase().contains(needle);
+    }
+    let needle = needle.as_bytes();
+    needle.is_empty()
+        || haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// Splits a rendered header into `(label, start column)` pairs. Columns are
@@ -491,11 +527,7 @@ fn highlight_filter_matches(
     if field.is_some_and(|field| field != "kind") && column_range.is_none() {
         return;
     }
-    let checkbox = if app.active_marks().is_empty() {
-        0
-    } else {
-        CHECKBOX_WIDTH
-    };
+    let checkbox = rendered.checkbox_width;
     let style = if app.theme.colors_enabled {
         app.theme.fg(app.theme.palette.yellow()).bold()
     } else {
@@ -561,40 +593,30 @@ fn subtle_tree_guides(
     frame: &mut ratatui::Frame<'_>,
     app: &App,
     rendered: &RenderedTree,
-    visible: &[usize],
     body: Rect,
 ) {
-    let Some(snapshot) = app.snapshot.as_ref() else {
-        return;
-    };
-    let checkbox = if app.active_marks().is_empty() {
-        0
-    } else {
-        CHECKBOX_WIDTH
-    };
+    let checkbox = rendered.checkbox_width;
     let object_width = rendered.horizontal.pinned_width.saturating_sub(2);
+    let available = object_width.saturating_sub(checkbox);
     let subtle = app.theme.subtle();
-    for (row, index) in visible
+    for (row, (guides, label_width)) in rendered
+        .guides
         .iter()
-        .skip(rendered.start)
-        .take(rendered.row_count)
+        .zip(&rendered.label_widths)
         .enumerate()
     {
         if rendered.start + row == app.selection.visible_index {
             continue;
         }
-        let node = &snapshot.nodes[*index];
-        let guides = rendered.guides[row].as_str();
-        let available = object_width.saturating_sub(checkbox);
+        let guides_width = guides.width();
         // When the guides leave no room for the label, the cell falls back to
         // keeping only its first marker before the ellipsis.
-        let guides_width = if guides.width() + object_label(node).width() > available
-            && guides_overflow(guides.width(), available)
-        {
-            1
-        } else {
-            guides.width()
-        };
+        let guides_width =
+            if guides_width + label_width > available && guides_overflow(guides_width, available) {
+                1
+            } else {
+                guides_width
+            };
         let width = (checkbox + guides_width).min(object_width);
         let y = body.y + 1 + row as u16;
         for x in checkbox..width {
@@ -649,10 +671,16 @@ fn dim_placeholder_cells(
 }
 
 const CHECKBOX_WIDTH: usize = 4;
-const UPGRADE_WIDTH: usize = 12;
-// CURRENT (7) + LATEST (6) + UPGRADE plus the separators of a six-column row.
-const UPGRADE_FIXED_WIDTH: usize = 7 + 6 + UPGRADE_WIDTH + 10;
 const OBJECT_HEADER: &str = "    OBJECT";
+const COLUMN_GAP: usize = 2;
+const TIMESTAMP_WIDTH: usize = 15;
+const SYNCED_WIDTH: usize = 6;
+const READY_WIDTH: usize = 5;
+const INSTALLED_WIDTH: usize = 9;
+const HEALTHY_WIDTH: usize = 7;
+const CURRENT_WIDTH: usize = 7;
+const LATEST_WIDTH: usize = 6;
+const UPGRADE_WIDTH: usize = 12;
 
 pub(super) struct RenderedTree {
     pub(super) lines: Vec<String>,
@@ -662,6 +690,9 @@ pub(super) struct RenderedTree {
     pub(super) row_count: usize,
     pub(super) horizontal: TreeHorizontalLayout,
     pub(super) upgrade_range: Option<(usize, usize)>,
+    upgrades: Option<Arc<UpgradeInfos>>,
+    checkbox_width: usize,
+    label_widths: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -717,90 +748,36 @@ impl TreeHorizontalLayout {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct PlanFlags {
-    available: usize,
-    package: bool,
-    short: bool,
-    ascii: bool,
-    upgrade: bool,
-    checkboxes: bool,
-    logical_name: bool,
-    external_name: bool,
-    management_policies: bool,
-}
-
-/// A built `TablePlan` with every input it depends on, so it is reused until one changes.
-pub(super) struct PlanEntry {
-    snapshot: Arc<Snapshot>,
-    visible: Vec<usize>,
-    flags: PlanFlags,
-    extra_columns: BTreeMap<String, Vec<ExtraColumnConfig>>,
-    plan: Arc<TablePlan>,
-}
-
-pub(super) fn tree_table_plan(app: &App, area: Rect, visible: &[usize]) -> Option<Arc<TablePlan>> {
+pub(super) fn tree_table_plan(
+    app: &App,
+    area: Rect,
+    visible: &Arc<Vec<usize>>,
+) -> Option<Arc<TablePlan>> {
     let snapshot = app.snapshot.as_ref()?;
-    let flags = PlanFlags {
-        available: area.width.saturating_sub(2) as usize,
-        package: snapshot.nodes.first().is_some_and(|node| node.is_package) && !app.upgrade_view,
-        short: app.config.ui.short,
-        ascii: app.config.ui.ascii,
-        upgrade: app.upgrade_view,
-        checkboxes: !app.active_marks().is_empty(),
-        logical_name: app.show_logical_name,
-        external_name: app.show_external_name,
-        management_policies: app.show_management_policies,
-    };
-    let mut slot = lock(&app.frame_cache.plan);
-    if let Some(entry) = slot.as_ref()
-        && Arc::ptr_eq(&entry.snapshot, snapshot)
-        && entry.flags == flags
-        && entry.visible == visible
-        && entry.extra_columns == app.config.extra_columns
-    {
-        return Some(Arc::clone(&entry.plan));
-    }
-    let plan = Arc::new(
-        TablePlan::new(
-            snapshot,
-            visible,
-            flags.available,
-            flags.package,
-            flags.short,
-            flags.ascii,
-        )
-        .with_upgrade(flags.upgrade)
-        .with_checkboxes(flags.checkboxes)
-        .with_logical_name(flags.logical_name)
-        .with_external_name(flags.external_name)
-        .with_management_policies(flags.management_policies)
-        .with_extra_columns(columns::resolve(
-            &app.config.extra_columns,
-            snapshot,
-            visible,
-        )),
-    );
-    *slot = Some(PlanEntry {
-        snapshot: Arc::clone(snapshot),
-        visible: visible.to_vec(),
-        flags,
-        extra_columns: app.config.extra_columns.clone(),
-        plan: Arc::clone(&plan),
-    });
-    Some(plan)
+    Some(app.frame_cache.plan(
+        snapshot,
+        visible,
+        PlanFlags::of(app, snapshot, area),
+        &app.config.extra_columns,
+    ))
 }
 
 pub(super) fn rendered_tree(app: &App, area: Rect) -> Option<RenderedTree> {
-    build_rendered_tree(app, area, &app.visible_shared(), true)
+    build_rendered_tree(app, area, &app.visible_shared(), TreeContent::Joined)
 }
 
-/// `with_content` joins the visible rows into one string, which only text selection needs.
+/// Whether to join the visible rows into one string, which only text selection needs.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TreeContent {
+    Joined,
+    Omitted,
+}
+
 fn build_rendered_tree(
     app: &App,
     area: Rect,
-    visible: &[usize],
-    with_content: bool,
+    visible: &Arc<Vec<usize>>,
+    content: TreeContent,
 ) -> Option<RenderedTree> {
     let snapshot = app.snapshot.as_ref()?;
     let viewport = area.height.saturating_sub(3) as usize;
@@ -814,9 +791,11 @@ fn build_rendered_tree(
     };
     let show_tree_prefix = app.kind_filter.is_none() || app.health_filter != HealthFilter::All;
     let marks = app.active_marks();
+    let checkbox_width = if marks.is_empty() { 0 } else { CHECKBOX_WIDTH };
     let ascii = app.config.ui.ascii;
     let mut lines = Vec::with_capacity(viewport + 1);
     let mut guides = Vec::with_capacity(viewport);
+    let mut label_widths = Vec::with_capacity(viewport);
     lines.push(horizontal.slice(&plan.header(), ascii));
     for index in visible.iter().skip(start).take(viewport) {
         let node = &snapshot.nodes[*index];
@@ -835,12 +814,12 @@ fn build_rendered_tree(
         );
         lines.push(horizontal.slice(&row, ascii));
         guides.push(row_guides);
+        label_widths.push(object_label(node).width());
     }
     let row_count = lines.len().saturating_sub(1);
-    let content = content::TextContent::from(if with_content {
-        lines.join("\n")
-    } else {
-        String::new()
+    let content = content::TextContent::from(match content {
+        TreeContent::Joined => lines.join("\n"),
+        TreeContent::Omitted => String::new(),
     });
     Some(RenderedTree {
         lines,
@@ -850,6 +829,9 @@ fn build_rendered_tree(
         row_count,
         horizontal,
         upgrade_range: plan.upgrade_range(),
+        upgrades,
+        checkbox_width,
+        label_widths,
     })
 }
 
@@ -963,6 +945,20 @@ pub(super) fn condition_text(value: Option<bool>) -> &'static str {
     }
 }
 
+fn column_width(
+    snapshot: &Snapshot,
+    visible: &[usize],
+    header: &str,
+    cell: &dyn Fn(&ProjectedNode) -> usize,
+) -> usize {
+    visible
+        .iter()
+        .map(|index| cell(&snapshot.nodes[*index]))
+        .max()
+        .unwrap_or_default()
+        .max(header.len())
+}
+
 pub(super) struct TablePlan {
     available: usize,
     object: usize,
@@ -990,65 +986,32 @@ impl TablePlan {
         short: bool,
         ascii: bool,
     ) -> Self {
-        let object = visible
-            .iter()
-            .map(|index| object_cell(snapshot, &snapshot.nodes[*index], ascii).width())
-            .max()
-            .unwrap_or(6)
-            .max("OBJECT".len());
-        let logical_name = visible
-            .iter()
-            .map(|index| logical_name_cell(&snapshot.nodes[*index]).width())
-            .max()
-            .unwrap_or_default()
-            .max("LOGICAL NAME".len());
-        let external_name = visible
-            .iter()
-            .map(|index| external_name_cell(&snapshot.nodes[*index]).width())
-            .max()
-            .unwrap_or_default()
-            .max("EXTERNAL NAME".len());
-        let management_policies = visible
-            .iter()
-            .map(|index| management_policies_cell(&snapshot.nodes[*index]).width())
-            .max()
-            .unwrap_or_default()
-            .max("MANAGEMENT POLICIES".len());
-        let group = visible
-            .iter()
-            .map(|index| group_cell(&snapshot.nodes[*index]).width())
-            .max()
-            .unwrap_or(5)
-            .max("GROUP".len());
+        let width = |header: &str, cell: &dyn Fn(&ProjectedNode) -> usize| {
+            column_width(snapshot, visible, header, cell)
+        };
+        let object = width("OBJECT", &|node| object_cell(snapshot, node, ascii).width());
+        let logical_name = width("LOGICAL NAME", &|node| logical_name_cell(node).width());
+        let external_name = width("EXTERNAL NAME", &|node| external_name_cell(node).width());
+        let management_policies = width("MANAGEMENT POLICIES", &|node| {
+            management_policies_cell(node).width()
+        });
+        let group = width("GROUP", &|node| group_cell(node).width());
         let timestamps = !short;
         let version = if package {
-            visible
-                .iter()
-                .filter_map(|index| snapshot.nodes[*index].version.as_deref())
-                .map(UnicodeWidthStr::width)
-                .max()
-                .unwrap_or_default()
-                .max("VERSION".len())
+            width("VERSION", &|node| {
+                node.version.as_deref().map_or(0, UnicodeWidthStr::width)
+            })
         } else {
             0
         };
         let state = if package {
-            visible
-                .iter()
-                .filter_map(|index| snapshot.nodes[*index].state.as_deref())
-                .map(UnicodeWidthStr::width)
-                .max()
-                .unwrap_or_default()
-                .max("STATE".len())
+            width("STATE", &|node| {
+                node.state.as_deref().map_or(0, UnicodeWidthStr::width)
+            })
         } else {
             0
         };
-        let status = visible
-            .iter()
-            .map(|index| status_cell(&snapshot.nodes[*index]).width())
-            .max()
-            .unwrap_or(6)
-            .max("STATUS".len())
+        let status = width("STATUS", &|node| status_cell(node).width())
             .min(24)
             .min((available / 3).max("STATUS".len()))
             .min(available.saturating_sub(5));
@@ -1080,22 +1043,14 @@ impl TablePlan {
 
     /// Start column and width of the UPGRADE cell within a full (unsliced) row.
     pub(super) fn upgrade_range(&self) -> Option<(usize, usize)> {
-        if !self.upgrade {
-            return None;
+        let mut start = 0;
+        for column in self.columns() {
+            if column.field == Field::Upgrade {
+                return Some((start, column.width));
+            }
+            start += column.width + COLUMN_GAP;
         }
-        let optional = |width: usize| if width > 0 { width + 2 } else { 0 };
-        let start = self.object
-            + 2
-            + optional(self.logical_name)
-            + optional(self.external_name)
-            + optional(self.management_policies)
-            + self.group
-            + 2
-            + 7
-            + 2
-            + 6
-            + 2;
-        Some((start, UPGRADE_WIDTH))
+        None
     }
 
     /// Reserves the pinned checkbox cells; shown only while resources are marked.
@@ -1107,63 +1062,140 @@ impl TablePlan {
         self
     }
 
-    fn with_logical_name(mut self, visible: bool) -> Self {
-        if !visible {
-            self.logical_name = 0;
-        }
-        self
-    }
-
     fn with_extra_columns(mut self, columns: Vec<ExtraColumn>) -> Self {
         self.extra_columns = columns;
         self
     }
 
-    fn with_external_name(mut self, visible: bool) -> Self {
-        if !visible {
-            self.external_name = 0;
-        }
-        self
+    pub(super) fn from_flags(
+        snapshot: &Snapshot,
+        visible: &[usize],
+        flags: &PlanFlags,
+        extra_columns: &BTreeMap<String, Vec<ExtraColumnConfig>>,
+    ) -> Self {
+        Self::new(
+            snapshot,
+            visible,
+            flags.available,
+            flags.package,
+            flags.short,
+            flags.ascii,
+        )
+        .with_upgrade(flags.upgrade)
+        .with_checkboxes(flags.checkboxes)
+        .with_optional_columns(
+            flags.logical_name,
+            flags.external_name,
+            flags.management_policies,
+        )
+        .with_extra_columns(columns::resolve(extra_columns, snapshot, visible))
     }
 
-    fn with_management_policies(mut self, visible: bool) -> Self {
-        if !visible {
+    /// Drops each optional name column that is not shown.
+    fn with_optional_columns(
+        mut self,
+        logical_name: bool,
+        external_name: bool,
+        management_policies: bool,
+    ) -> Self {
+        if !logical_name {
+            self.logical_name = 0;
+        }
+        if !external_name {
+            self.external_name = 0;
+        }
+        if !management_policies {
             self.management_policies = 0;
         }
         self
     }
 
-    pub(super) fn fixed_width(&self) -> usize {
-        let width = if self.package {
-            let displayed = 3
-                + usize::from(self.version > 0)
-                + usize::from(self.state > 0)
-                + usize::from(self.timestamps) * 2;
-            let widths = 9 + 7 + if self.timestamps { 30 } else { 0 } + self.version + self.state;
-            widths + displayed * 2
-        } else if self.upgrade {
-            UPGRADE_FIXED_WIDTH
-        } else if self.timestamps {
-            53
+    /// Every column of the full row, in display order.
+    fn columns(&self) -> Vec<Column<'_>> {
+        let mut columns = vec![Column::new(
+            if self.checkboxes {
+                OBJECT_HEADER
+            } else {
+                "OBJECT"
+            },
+            self.object,
+            Field::Object,
+        )];
+        let optional = [
+            ("LOGICAL NAME", self.logical_name, Field::LogicalName),
+            ("EXTERNAL NAME", self.external_name, Field::ExternalName),
+            (
+                "MANAGEMENT POLICIES",
+                self.management_policies,
+                Field::ManagementPolicies,
+            ),
+        ];
+        columns.extend(
+            optional
+                .into_iter()
+                .filter(|(_, width, _)| *width > 0)
+                .map(|(header, width, field)| Column::new(header, width, field)),
+        );
+        if self.package {
+            if self.version > 0 {
+                columns.push(Column::new("VERSION", self.version, Field::Version));
+            }
+            columns.push(Column::new("INSTALLED", INSTALLED_WIDTH, Field::Synced));
+            if self.timestamps {
+                columns.push(Column::new(
+                    "INSTALLED LAST",
+                    TIMESTAMP_WIDTH,
+                    Field::SyncedLast,
+                ));
+            }
+            columns.push(Column::new("HEALTHY", HEALTHY_WIDTH, Field::Ready));
+            if self.timestamps {
+                columns.push(Column::new(
+                    "HEALTHY LAST",
+                    TIMESTAMP_WIDTH,
+                    Field::ReadyLast,
+                ));
+            }
+            if self.state > 0 {
+                columns.push(Column::new("STATE", self.state, Field::State));
+            }
         } else {
-            19
-        };
-        width
-            + if self.logical_name > 0 {
-                self.logical_name + 2
+            columns.push(Column::new("GROUP", self.group, Field::Group));
+            if self.upgrade {
+                columns.push(Column::new("CURRENT", CURRENT_WIDTH, Field::Current));
+                columns.push(Column::new("LATEST", LATEST_WIDTH, Field::Latest));
+                columns.push(Column::new("UPGRADE", UPGRADE_WIDTH, Field::Upgrade));
             } else {
-                0
+                columns.push(Column::new("SYNCED", SYNCED_WIDTH, Field::Synced));
+                if self.timestamps {
+                    columns.push(Column::new(
+                        "SYNCED LAST",
+                        TIMESTAMP_WIDTH,
+                        Field::SyncedLast,
+                    ));
+                }
+                columns.push(Column::new("READY", READY_WIDTH, Field::Ready));
+                if self.timestamps {
+                    columns.push(Column::new("READY LAST", TIMESTAMP_WIDTH, Field::ReadyLast));
+                }
             }
-            + if self.external_name > 0 {
-                self.external_name + 2
-            } else {
-                0
-            }
-            + if self.management_policies > 0 {
-                self.management_policies + 2
-            } else {
-                0
-            }
+        }
+        columns.extend(
+            self.extra_columns
+                .iter()
+                .enumerate()
+                .map(|(index, column)| {
+                    Column::new(column.header.as_str(), column.width, Field::Extra(index))
+                }),
+        );
+        columns.push(Column::new("STATUS", self.status, Field::Status));
+        columns
+    }
+
+    fn row_width(&self) -> usize {
+        let columns = self.columns();
+        let widths: usize = columns.iter().map(|column| column.width).sum();
+        widths + columns.len().saturating_sub(1) * COLUMN_GAP
     }
 
     pub(super) fn horizontal_layout(&self, offset: usize) -> TreeHorizontalLayout {
@@ -1172,13 +1204,8 @@ impl TablePlan {
         let viewport_width = self
             .available
             .saturating_sub(pinned_width + right_pinned_width);
-        let group = if self.package { 0 } else { self.group };
-        let extra_width: usize = self
-            .extra_columns
-            .iter()
-            .map(|column| column.width + 2)
-            .sum();
-        let content_width = (self.object + group + self.fixed_width() + extra_width + self.status)
+        let content_width = self
+            .row_width()
             .saturating_sub(pinned_width + self.status + 2);
         let mut horizontal = TreeHorizontalLayout {
             pinned_width,
@@ -1192,68 +1219,11 @@ impl TablePlan {
     }
 
     pub(super) fn header(&self) -> String {
-        let object_header = if self.checkboxes {
-            OBJECT_HEADER
-        } else {
-            "OBJECT"
-        };
-        let mut columns = if self.package {
-            let mut columns = vec![(object_header, self.object)];
-            if self.version > 0 {
-                columns.push(("VERSION", self.version));
-            }
-            columns.push(("INSTALLED", 9));
-            if self.timestamps {
-                columns.push(("INSTALLED LAST", 15));
-            }
-            columns.push(("HEALTHY", 7));
-            if self.timestamps {
-                columns.push(("HEALTHY LAST", 15));
-            }
-            if self.state > 0 {
-                columns.push(("STATE", self.state));
-            }
-            columns
-        } else if self.upgrade {
-            vec![
-                (object_header, self.object),
-                ("GROUP", self.group),
-                ("CURRENT", 7),
-                ("LATEST", 6),
-                ("UPGRADE", UPGRADE_WIDTH),
-            ]
-        } else if self.timestamps {
-            vec![
-                (object_header, self.object),
-                ("GROUP", self.group),
-                ("SYNCED", 6),
-                ("SYNCED LAST", 15),
-                ("READY", 5),
-                ("READY LAST", 15),
-            ]
-        } else {
-            vec![
-                (object_header, self.object),
-                ("GROUP", self.group),
-                ("SYNCED", 6),
-                ("READY", 5),
-            ]
-        };
-        if self.management_policies > 0 {
-            columns.insert(1, ("MANAGEMENT POLICIES", self.management_policies));
-        }
-        if self.external_name > 0 {
-            columns.insert(1, ("EXTERNAL NAME", self.external_name));
-        }
-        if self.logical_name > 0 {
-            columns.insert(1, ("LOGICAL NAME", self.logical_name));
-        }
-        columns.extend(
-            self.extra_columns
-                .iter()
-                .map(|column| (column.header.as_str(), column.width)),
-        );
-        columns.push(("STATUS", self.status));
+        let columns: Vec<_> = self
+            .columns()
+            .iter()
+            .map(|column| (column.header, column.width))
+            .collect();
         format_columns(&columns)
     }
 
@@ -1274,81 +1244,83 @@ impl TablePlan {
         } else {
             compact_object(guides, &label, self.object)
         };
-        let logical_name = logical_name_cell(node);
-        let external_name = external_name_cell(node);
-        let management_policies = management_policies_cell(node);
-        let group = group_cell(node);
-        let version = text::sanitize(node.version.as_deref().unwrap_or("-"));
-        let state = text::sanitize(node.state.as_deref().unwrap_or("-"));
-        let status = status_cell(node);
-        let number = |value: Option<i64>| value.map_or_else(|| "-".to_owned(), |n| n.to_string());
-        let current = number(upgrade.and_then(|info| info.current));
-        let latest = number(upgrade.and_then(|info| info.latest));
-        let upgrade_label = upgrade.map_or("", |info| info.state.label(self.ascii));
-        let extra_values: Vec<_> = self
-            .extra_columns
+        let columns = self.columns();
+        let cells: Vec<_> = columns
             .iter()
-            .map(|column| column.value(node))
+            .map(|column| self.cell(column.field, node, &object, upgrade))
             .collect();
-        let mut columns = if self.package {
-            let mut columns = vec![(object.as_str(), self.object)];
-            if self.version > 0 {
-                columns.push((version.as_str(), self.version));
+        let padded: Vec<_> = cells
+            .iter()
+            .zip(&columns)
+            .map(|(cell, column)| (cell.as_ref(), column.width))
+            .collect();
+        format_columns_owned(&padded)
+    }
+
+    fn cell<'a>(
+        &self,
+        field: Field,
+        node: &'a ProjectedNode,
+        object: &'a str,
+        upgrade: Option<&'a UpgradeInfo>,
+    ) -> Cow<'a, str> {
+        let number = |value: Option<i64>| value.map_or_else(|| "-".to_owned(), |n| n.to_string());
+        match field {
+            Field::Object => Cow::Borrowed(object),
+            Field::LogicalName => Cow::Owned(logical_name_cell(node)),
+            Field::ExternalName => Cow::Owned(external_name_cell(node)),
+            Field::ManagementPolicies => Cow::Owned(management_policies_cell(node)),
+            Field::Group => Cow::Owned(group_cell(node)),
+            Field::Version => Cow::Owned(text::sanitize(node.version.as_deref().unwrap_or("-"))),
+            Field::State => Cow::Owned(text::sanitize(node.state.as_deref().unwrap_or("-"))),
+            Field::Synced => Cow::Borrowed(condition_text(node.synced)),
+            Field::SyncedLast => Cow::Borrowed(node.synced_last.as_deref().unwrap_or("-")),
+            Field::Ready => Cow::Borrowed(condition_text(node.ready)),
+            Field::ReadyLast => Cow::Borrowed(node.ready_last.as_deref().unwrap_or("-")),
+            Field::Current => Cow::Owned(number(upgrade.and_then(|info| info.current))),
+            Field::Latest => Cow::Owned(number(upgrade.and_then(|info| info.latest))),
+            Field::Upgrade => {
+                Cow::Borrowed(upgrade.map_or("", |info| info.state.label(self.ascii)))
             }
-            columns.push((condition_text(node.synced), 9));
-            if self.timestamps {
-                columns.push((node.synced_last.as_deref().unwrap_or("-"), 15));
-            }
-            columns.push((condition_text(node.ready), 7));
-            if self.timestamps {
-                columns.push((node.ready_last.as_deref().unwrap_or("-"), 15));
-            }
-            if self.state > 0 {
-                columns.push((state.as_str(), self.state));
-            }
-            columns
-        } else if self.upgrade {
-            vec![
-                (object.as_str(), self.object),
-                (group.as_str(), self.group),
-                (current.as_str(), 7),
-                (latest.as_str(), 6),
-                (upgrade_label, UPGRADE_WIDTH),
-            ]
-        } else if self.timestamps {
-            vec![
-                (object.as_str(), self.object),
-                (group.as_str(), self.group),
-                (condition_text(node.synced), 6),
-                (node.synced_last.as_deref().unwrap_or("-"), 15),
-                (condition_text(node.ready), 5),
-                (node.ready_last.as_deref().unwrap_or("-"), 15),
-            ]
-        } else {
-            vec![
-                (object.as_str(), self.object),
-                (group.as_str(), self.group),
-                (condition_text(node.synced), 6),
-                (condition_text(node.ready), 5),
-            ]
-        };
-        if self.management_policies > 0 {
-            columns.insert(1, (management_policies.as_str(), self.management_policies));
+            Field::Extra(index) => Cow::Owned(self.extra_columns[index].value(node)),
+            Field::Status => Cow::Owned(status_cell(node)),
         }
-        if self.external_name > 0 {
-            columns.insert(1, (external_name.as_str(), self.external_name));
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Field {
+    Object,
+    LogicalName,
+    ExternalName,
+    ManagementPolicies,
+    Group,
+    Version,
+    State,
+    Synced,
+    SyncedLast,
+    Ready,
+    ReadyLast,
+    Current,
+    Latest,
+    Upgrade,
+    Extra(usize),
+    Status,
+}
+
+struct Column<'a> {
+    header: &'a str,
+    width: usize,
+    field: Field,
+}
+
+impl<'a> Column<'a> {
+    fn new(header: &'a str, width: usize, field: Field) -> Self {
+        Self {
+            header,
+            width,
+            field,
         }
-        if self.logical_name > 0 {
-            columns.insert(1, (logical_name.as_str(), self.logical_name));
-        }
-        columns.extend(
-            self.extra_columns
-                .iter()
-                .zip(&extra_values)
-                .map(|(column, value)| (value.as_str(), column.width)),
-        );
-        columns.push((status.as_str(), self.status));
-        format_columns_owned(&columns)
     }
 }
 
@@ -2160,11 +2132,7 @@ pub(super) fn render_modal(
                 }),
                 regions[0],
             );
-            let delete_style = if theme.colors_enabled {
-                theme.danger()
-            } else {
-                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-            };
+            let delete_style = danger_action_style(theme);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(" c", selected_style),
@@ -2184,12 +2152,7 @@ pub(super) fn render_modal(
             let block = destructive_block(title, theme);
             let inner = block.inner(area);
             frame.render_widget(block, area);
-            let regions = Layout::vertical([
-                Constraint::Min(1),
-                Constraint::Length(4),
-                Constraint::Length(1),
-            ])
-            .split(inner);
+            let regions = review_regions(inner, 4);
             let width = usize::from(regions[0].width);
             // Each plan takes two lines: the (middle-truncated) name, then the revisions
             // and Composition, so the revision change is never cut off.
@@ -2242,11 +2205,7 @@ pub(super) fn render_modal(
                 ]),
                 regions[1],
             );
-            let apply_style = if theme.colors_enabled {
-                theme.danger()
-            } else {
-                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-            };
+            let apply_style = danger_action_style(theme);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(" Enter:Apply", apply_style),
@@ -2402,12 +2361,7 @@ pub(super) fn render_modal(
             let block = destructive_block(" Review finalizer removal ", theme);
             let inner = block.inner(area);
             frame.render_widget(block, area);
-            let regions = Layout::vertical([
-                Constraint::Min(1),
-                Constraint::Length(2),
-                Constraint::Length(1),
-            ])
-            .split(inner);
+            let regions = review_regions(inner, 2);
             let chosen = chosen_finalizers(names, selected);
             let rows = finalizer_review_lines(targets, &chosen);
             let max_scroll = rows.len().saturating_sub(usize::from(regions[0].height));
@@ -2437,11 +2391,7 @@ pub(super) fn render_modal(
                 ]),
                 regions[1],
             );
-            let remove_style = if theme.colors_enabled {
-                theme.danger()
-            } else {
-                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-            };
+            let remove_style = danger_action_style(theme);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(" j/k", theme.selected_option()),
