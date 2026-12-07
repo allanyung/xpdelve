@@ -545,7 +545,6 @@ impl App {
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
-        let page_size = terminal_area.height.saturating_sub(6) as usize;
         if key.kind != KeyEventKind::Press {
             return UiAction::None;
         }
@@ -557,356 +556,380 @@ impl App {
             self.quit = true;
             return UiAction::None;
         }
-        if let Some(modal) = &mut self.modal {
-            match modal {
-                Modal::Text {
-                    content,
-                    kind,
-                    state,
-                    ..
-                } => {
-                    let modal_area = content_modal_area(terminal_area, *kind);
-                    let body_width = modal_area.width.saturating_sub(2) as usize;
-                    let body_height = modal_area.height.saturating_sub(3) as usize;
-                    match state.handle_key(key, content, *kind, (body_width, body_height)) {
-                        TextModalAction::Close => self.modal = None,
-                        TextModalAction::FindFirst => {
-                            move_modal_match(
-                                content,
-                                &state.query,
-                                &mut state.vertical_scroll,
-                                (false, true),
-                                body_width as u16,
-                                state.wrapped,
-                            );
-                        }
-                        TextModalAction::FindNext => {
-                            move_modal_match(
-                                content,
-                                &state.query,
-                                &mut state.vertical_scroll,
-                                (false, false),
-                                body_width as u16,
-                                state.wrapped,
-                            );
-                        }
-                        TextModalAction::FindPrevious => {
-                            move_modal_match(
-                                content,
-                                &state.query,
-                                &mut state.vertical_scroll,
-                                (true, false),
-                                body_width as u16,
-                                state.wrapped,
-                            );
-                        }
-                        TextModalAction::Copy => {
-                            let text: &str = content;
-                            return UiAction::CopyWithToast(text.to_owned());
-                        }
-                        TextModalAction::None => {}
+        if self.modal.is_some() {
+            return self.handle_modal_key(key, terminal_area);
+        }
+        if self.resource_missing {
+            return self.handle_missing_resource_key(key);
+        }
+        match self.mode {
+            InputMode::Help => self.handle_help_key(key, terminal_area),
+            InputMode::Command => self.handle_command_key(key),
+            InputMode::Filter | InputMode::Find => self.handle_prompt_key(key, terminal_area),
+            InputMode::Normal => self.handle_normal_key(key, terminal_area),
+        }
+    }
+
+    fn handle_modal_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
+        let page_size = terminal_area.height.saturating_sub(6) as usize;
+        let Some(modal) = &mut self.modal else {
+            return UiAction::None;
+        };
+
+        match modal {
+            Modal::Text {
+                content,
+                kind,
+                state,
+                ..
+            } => {
+                let modal_area = content_modal_area(terminal_area, *kind);
+                let body_width = modal_area.width.saturating_sub(2) as usize;
+                let body_height = modal_area.height.saturating_sub(3) as usize;
+                match state.handle_key(key, content, *kind, (body_width, body_height)) {
+                    TextModalAction::Close => self.modal = None,
+                    TextModalAction::FindFirst => {
+                        move_modal_match(
+                            content,
+                            &state.query,
+                            &mut state.vertical_scroll,
+                            (false, true),
+                            body_width as u16,
+                            state.wrapped,
+                        );
+                    }
+                    TextModalAction::FindNext => {
+                        move_modal_match(
+                            content,
+                            &state.query,
+                            &mut state.vertical_scroll,
+                            (false, false),
+                            body_width as u16,
+                            state.wrapped,
+                        );
+                    }
+                    TextModalAction::FindPrevious => {
+                        move_modal_match(
+                            content,
+                            &state.query,
+                            &mut state.vertical_scroll,
+                            (true, false),
+                            body_width as u16,
+                            state.wrapped,
+                        );
+                    }
+                    TextModalAction::Copy => {
+                        let text: &str = content;
+                        return UiAction::CopyWithToast(text.to_owned());
+                    }
+                    TextModalAction::None => {}
+                }
+            }
+            Modal::Delete {
+                targets,
+                propagation,
+            } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
+                KeyCode::Char('c') if key.modifiers == KeyModifiers::NONE => {
+                    *propagation = propagation.next();
+                }
+                KeyCode::Enter => {
+                    let action = UiAction::Delete(targets.clone(), *propagation);
+                    self.modal = None;
+                    return action;
+                }
+                _ => {}
+            },
+            Modal::UpgradeReview { plans } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
+                KeyCode::Enter => {
+                    let action = UiAction::UpgradeRevisions(plans.clone());
+                    self.modal = None;
+                    return action;
+                }
+                _ => {}
+            },
+            Modal::PauseChoice { targets, pause, .. } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
+                KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => *pause = !*pause,
+                KeyCode::Enter => {
+                    let action = UiAction::SetPaused(targets.clone(), *pause);
+                    self.modal = None;
+                    return action;
+                }
+                _ => {}
+            },
+            Modal::Finalizers {
+                targets,
+                names,
+                selected,
+                cursor,
+            } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *cursor = cursor.saturating_add(1).min(names.len().saturating_sub(1));
+                }
+                KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
+                KeyCode::Char(' ') => {
+                    if !selected.remove(cursor) {
+                        selected.insert(*cursor);
                     }
                 }
-                Modal::Delete {
-                    targets,
-                    propagation,
-                } => match key.code {
+                KeyCode::Enter if !selected.is_empty() => {
+                    self.modal = Some(Modal::FinalizerReview {
+                        targets: std::mem::take(targets),
+                        names: std::mem::take(names),
+                        selected: std::mem::take(selected),
+                        cursor: *cursor,
+                        scroll: 0,
+                    });
+                }
+                _ => {}
+            },
+            Modal::FinalizerReview {
+                targets,
+                names,
+                selected,
+                cursor,
+                scroll,
+            } => {
+                let chosen = chosen_finalizers(names, selected);
+                let last = finalizer_review_lines(targets, &chosen)
+                    .len()
+                    .saturating_sub(1);
+                let page = page_size.max(1);
+                match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
-                    KeyCode::Char('c') if key.modifiers == KeyModifiers::NONE => {
-                        *propagation = propagation.next();
-                    }
-                    KeyCode::Enter => {
-                        let action = UiAction::Delete(targets.clone(), *propagation);
-                        self.modal = None;
-                        return action;
-                    }
-                    _ => {}
-                },
-                Modal::UpgradeReview { plans } => match key.code {
-                    KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
-                    KeyCode::Enter => {
-                        let action = UiAction::UpgradeRevisions(plans.clone());
-                        self.modal = None;
-                        return action;
-                    }
-                    _ => {}
-                },
-                Modal::PauseChoice { targets, pause, .. } => match key.code {
-                    KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
-                    KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => *pause = !*pause,
-                    KeyCode::Enter => {
-                        let action = UiAction::SetPaused(targets.clone(), *pause);
-                        self.modal = None;
-                        return action;
-                    }
-                    _ => {}
-                },
-                Modal::Finalizers {
-                    targets,
-                    names,
-                    selected,
-                    cursor,
-                } => match key.code {
-                    KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        *cursor = cursor.saturating_add(1).min(names.len().saturating_sub(1));
-                    }
-                    KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
-                    KeyCode::Char(' ') => {
-                        if !selected.remove(cursor) {
-                            selected.insert(*cursor);
-                        }
-                    }
-                    KeyCode::Enter if !selected.is_empty() => {
-                        self.modal = Some(Modal::FinalizerReview {
+                    KeyCode::Backspace | KeyCode::Left => {
+                        self.modal = Some(Modal::Finalizers {
                             targets: std::mem::take(targets),
                             names: std::mem::take(names),
                             selected: std::mem::take(selected),
                             cursor: *cursor,
-                            scroll: 0,
                         });
                     }
-                    _ => {}
-                },
-                Modal::FinalizerReview {
-                    targets,
-                    names,
-                    selected,
-                    cursor,
-                    scroll,
-                } => {
-                    let chosen = chosen_finalizers(names, selected);
-                    let last = finalizer_review_lines(targets, &chosen)
-                        .len()
-                        .saturating_sub(1);
-                    let page = page_size.max(1);
-                    match key.code {
-                        KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
-                        KeyCode::Backspace | KeyCode::Left => {
-                            self.modal = Some(Modal::Finalizers {
-                                targets: std::mem::take(targets),
-                                names: std::mem::take(names),
-                                selected: std::mem::take(selected),
-                                cursor: *cursor,
-                            });
-                        }
-                        KeyCode::Enter => {
-                            let action =
-                                UiAction::RemoveFinalizers(finalizer_removals(targets, &chosen));
-                            self.modal = None;
-                            return action;
-                        }
-                        _ => {
-                            if let Some(step) = nav::nav_key(key) {
-                                let max = u16::try_from(last).unwrap_or(u16::MAX);
-                                *scroll = nav::apply_scroll(*scroll, step, page, max);
-                            }
+                    KeyCode::Enter => {
+                        let action =
+                            UiAction::RemoveFinalizers(finalizer_removals(targets, &chosen));
+                        self.modal = None;
+                        return action;
+                    }
+                    _ => {
+                        if let Some(step) = nav::nav_key(key) {
+                            let max = u16::try_from(last).unwrap_or(u16::MAX);
+                            *scroll = nav::apply_scroll(*scroll, step, page, max);
                         }
                     }
                 }
-                Modal::ContextMenu { .. } => {
-                    if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+            }
+            Modal::ContextMenu { .. } => {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+                    self.modal = None;
+                }
+            }
+            Modal::SkinPicker { selected, original } => {
+                let mut picker =
+                    ListPicker::with_cursor(*selected, crate::theme::BUILTIN_NAMES.len());
+                match picker.handle_key(key, 10) {
+                    ListPickerAction::Close => {
+                        self.theme = original.clone();
                         self.modal = None;
                     }
-                }
-                Modal::SkinPicker { selected, original } => {
-                    let mut picker =
-                        ListPicker::with_cursor(*selected, crate::theme::BUILTIN_NAMES.len());
-                    match picker.handle_key(key, 10) {
-                        ListPickerAction::Close => {
-                            self.theme = original.clone();
-                            self.modal = None;
-                        }
-                        ListPickerAction::Select(index) => {
-                            let name = crate::theme::BUILTIN_NAMES[index].to_owned();
-                            // Restore first so a failed save leaves the previous skin.
-                            self.theme = original.clone();
-                            self.modal = None;
-                            self.apply_skin(&name);
-                        }
-                        ListPickerAction::None => {
-                            let cursor = picker.cursor();
-                            if cursor != *selected {
-                                *selected = cursor;
-                                let name = crate::theme::BUILTIN_NAMES[cursor];
-                                self.preview_skin(name);
-                            }
+                    ListPickerAction::Select(index) => {
+                        let name = crate::theme::BUILTIN_NAMES[index].to_owned();
+                        // Restore first so a failed save leaves the previous skin.
+                        self.theme = original.clone();
+                        self.modal = None;
+                        self.apply_skin(&name);
+                    }
+                    ListPickerAction::None => {
+                        let cursor = picker.cursor();
+                        if cursor != *selected {
+                            *selected = cursor;
+                            let name = crate::theme::BUILTIN_NAMES[cursor];
+                            self.preview_skin(name);
                         }
                     }
                 }
-                Modal::HealthPicker { selected } => {
-                    let mut picker = ListPicker::with_cursor(*selected, HEALTH_FILTERS.len());
-                    match picker.handle_key(key, 3) {
-                        ListPickerAction::Close => self.modal = None,
-                        ListPickerAction::Select(index) => {
-                            self.health_filter = HEALTH_FILTERS[index];
-                            self.status = format!(
-                                "Health filter: {}",
-                                health_filter_label(self.health_filter)
-                            );
-                            self.modal = None;
-                            self.set_selection(0);
-                        }
-                        ListPickerAction::None => *selected = picker.cursor(),
+            }
+            Modal::HealthPicker { selected } => {
+                let mut picker = ListPicker::with_cursor(*selected, HEALTH_FILTERS.len());
+                match picker.handle_key(key, 3) {
+                    ListPickerAction::Close => self.modal = None,
+                    ListPickerAction::Select(index) => {
+                        self.health_filter = HEALTH_FILTERS[index];
+                        self.status =
+                            format!("Health filter: {}", health_filter_label(self.health_filter));
+                        self.modal = None;
+                        self.set_selection(0);
                     }
+                    ListPickerAction::None => *selected = picker.cursor(),
                 }
-                Modal::ExcludePicker {
-                    kinds,
-                    excluded,
-                    cursor,
-                    scroll,
-                } => {
-                    let viewport = usize::from(
-                        exclude_picker_area(terminal_area, kinds.len())
-                            .height
-                            .saturating_sub(3),
-                    )
-                    .max(1);
-                    let mut picker = ListPicker::with_cursor(*cursor, kinds.len());
-                    match picker.handle_key(key, viewport) {
-                        ListPickerAction::Close => {
-                            self.modal = None;
-                            return UiAction::None;
-                        }
-                        ListPickerAction::Select(_) => {
-                            self.excluded_kinds.clone_from(excluded);
-                            let count = self.excluded_kinds.len();
-                            self.status = match count {
-                                0 => "All resource kinds shown".into(),
-                                1 => "1 resource kind excluded".into(),
-                                _ => format!("{count} resource kinds excluded"),
-                            };
-                            self.modal = None;
-                            self.set_selection(self.selection.visible_index);
-                            return UiAction::None;
-                        }
-                        ListPickerAction::None => {
-                            match key.code {
-                                KeyCode::Char(' ') => {
-                                    if let Some(kind) = kinds.get(picker.cursor())
-                                        && !excluded.remove(kind)
-                                    {
-                                        excluded.insert(kind.clone());
-                                    }
+            }
+            Modal::ExcludePicker {
+                kinds,
+                excluded,
+                cursor,
+                scroll,
+            } => {
+                let viewport = usize::from(
+                    exclude_picker_area(terminal_area, kinds.len())
+                        .height
+                        .saturating_sub(3),
+                )
+                .max(1);
+                let mut picker = ListPicker::with_cursor(*cursor, kinds.len());
+                match picker.handle_key(key, viewport) {
+                    ListPickerAction::Close => {
+                        self.modal = None;
+                        return UiAction::None;
+                    }
+                    ListPickerAction::Select(_) => {
+                        self.excluded_kinds.clone_from(excluded);
+                        let count = self.excluded_kinds.len();
+                        self.status = match count {
+                            0 => "All resource kinds shown".into(),
+                            1 => "1 resource kind excluded".into(),
+                            _ => format!("{count} resource kinds excluded"),
+                        };
+                        self.modal = None;
+                        self.set_selection(self.selection.visible_index);
+                        return UiAction::None;
+                    }
+                    ListPickerAction::None => {
+                        match key.code {
+                            KeyCode::Char(' ') => {
+                                if let Some(kind) = kinds.get(picker.cursor())
+                                    && !excluded.remove(kind)
+                                {
+                                    excluded.insert(kind.clone());
                                 }
-                                KeyCode::Char('a') => excluded.clear(),
-                                KeyCode::Char('x') => {
+                            }
+                            KeyCode::Char('a') => excluded.clear(),
+                            KeyCode::Char('x') => {
+                                excluded.extend(kinds.iter().cloned());
+                            }
+                            KeyCode::Char('o') => {
+                                if let Some(visible) = kinds.get(picker.cursor()).cloned() {
                                     excluded.extend(kinds.iter().cloned());
+                                    excluded.remove(&visible);
                                 }
-                                KeyCode::Char('o') => {
-                                    if let Some(visible) = kinds.get(picker.cursor()).cloned() {
-                                        excluded.extend(kinds.iter().cloned());
-                                        excluded.remove(&visible);
-                                    }
-                                }
-                                _ => {}
                             }
-                            *cursor = picker.cursor();
-                            if !kinds.is_empty() {
-                                if *cursor < *scroll {
-                                    *scroll = *cursor;
-                                } else if *cursor >= scroll.saturating_add(viewport) {
-                                    *scroll = cursor.saturating_add(1).saturating_sub(viewport);
-                                }
+                            _ => {}
+                        }
+                        *cursor = picker.cursor();
+                        if !kinds.is_empty() {
+                            if *cursor < *scroll {
+                                *scroll = *cursor;
+                            } else if *cursor >= scroll.saturating_add(viewport) {
+                                *scroll = cursor.saturating_add(1).saturating_sub(viewport);
                             }
                         }
                     }
                 }
             }
-            return UiAction::None;
         }
-        if self.resource_missing {
-            return match key.code {
-                KeyCode::Char('q') => {
-                    self.quit = true;
-                    UiAction::None
-                }
-                KeyCode::Char('r') => UiAction::Refresh,
-                _ => UiAction::None,
-            };
-        }
-        if self.mode == InputMode::Help {
-            let area = centered(terminal_area, 72, 20);
-            let body_height = area.height.saturating_sub(3);
-            let max_scroll = help_row_count(area).saturating_sub(body_height);
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
-                    self.mode = InputMode::Normal;
-                }
-                _ => {
-                    if let Some(step) = nav::nav_key(key) {
-                        self.help_scroll = nav::apply_scroll(
-                            self.help_scroll,
-                            step,
-                            usize::from(body_height),
-                            max_scroll,
-                        );
-                    }
-                }
-            }
-            return UiAction::None;
-        }
-        if self.mode == InputMode::Command {
-            let entries = self.palette_entries();
-            let mut follow_up = UiAction::None;
-            match key.code {
-                KeyCode::Esc => {
-                    self.mode = InputMode::Normal;
-                    self.input.clear();
-                }
-                KeyCode::Enter => {
-                    let selected = self.palette_selected.min(entries.len().saturating_sub(1));
-                    if let Some(entry) = entries.get(selected) {
-                        follow_up = self.execute_palette_action(entry.action.clone());
-                    }
-                }
-                KeyCode::Down => {
-                    if !entries.is_empty() {
-                        self.palette_selected = (self.palette_selected + 1) % entries.len();
-                    }
-                }
-                KeyCode::Up => {
-                    if !entries.is_empty() {
-                        self.palette_selected = self
-                            .palette_selected
-                            .checked_sub(1)
-                            .unwrap_or(entries.len() - 1);
-                    }
-                }
-                KeyCode::Backspace => {
-                    self.input.pop();
-                    self.palette_selected = 0;
-                }
-                KeyCode::Char(character) => {
-                    self.input.push(character);
-                    self.palette_selected = 0;
-                }
-                _ => {}
-            }
-            return follow_up;
-        }
-        if matches!(self.mode, InputMode::Filter | InputMode::Find) {
-            match key.code {
-                KeyCode::Esc => {
-                    self.restore_prompt_value();
-                    self.mode = InputMode::Normal;
-                    self.input.clear();
-                }
-                KeyCode::Enter => self.submit_input(),
-                KeyCode::Backspace => {
-                    self.input.pop();
-                    self.apply_prompt_value();
-                }
-                KeyCode::Char(character) => {
-                    self.input.push(character);
-                    self.apply_prompt_value();
-                }
-                _ => {}
-            }
-            self.ensure_selection_visible(page_size);
-            return UiAction::None;
-        }
+        UiAction::None
+    }
 
+    fn handle_missing_resource_key(&mut self, key: KeyEvent) -> UiAction {
+        match key.code {
+            KeyCode::Char('q') => {
+                self.quit = true;
+                UiAction::None
+            }
+            KeyCode::Char('r') => UiAction::Refresh,
+            _ => UiAction::None,
+        }
+    }
+
+    fn handle_help_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
+        let area = centered(terminal_area, 72, 20);
+        let body_height = area.height.saturating_sub(3);
+        let max_scroll = help_row_count(area).saturating_sub(body_height);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
+                self.mode = InputMode::Normal;
+            }
+            _ => {
+                if let Some(step) = nav::nav_key(key) {
+                    self.help_scroll = nav::apply_scroll(
+                        self.help_scroll,
+                        step,
+                        usize::from(body_height),
+                        max_scroll,
+                    );
+                }
+            }
+        }
+        UiAction::None
+    }
+
+    fn handle_command_key(&mut self, key: KeyEvent) -> UiAction {
+        let entries = self.palette_entries();
+        let mut follow_up = UiAction::None;
+        match key.code {
+            KeyCode::Esc => {
+                self.mode = InputMode::Normal;
+                self.input.clear();
+            }
+            KeyCode::Enter => {
+                let selected = self.palette_selected.min(entries.len().saturating_sub(1));
+                if let Some(entry) = entries.get(selected) {
+                    follow_up = self.execute_palette_action(entry.action.clone());
+                }
+            }
+            KeyCode::Down => {
+                if !entries.is_empty() {
+                    self.palette_selected = (self.palette_selected + 1) % entries.len();
+                }
+            }
+            KeyCode::Up => {
+                if !entries.is_empty() {
+                    self.palette_selected = self
+                        .palette_selected
+                        .checked_sub(1)
+                        .unwrap_or(entries.len() - 1);
+                }
+            }
+            KeyCode::Backspace => {
+                self.input.pop();
+                self.palette_selected = 0;
+            }
+            KeyCode::Char(character) => {
+                self.input.push(character);
+                self.palette_selected = 0;
+            }
+            _ => {}
+        }
+        follow_up
+    }
+
+    fn handle_prompt_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
+        let page_size = terminal_area.height.saturating_sub(6) as usize;
+        match key.code {
+            KeyCode::Esc => {
+                self.restore_prompt_value();
+                self.mode = InputMode::Normal;
+                self.input.clear();
+            }
+            KeyCode::Enter => self.submit_input(),
+            KeyCode::Backspace => {
+                self.input.pop();
+                self.apply_prompt_value();
+            }
+            KeyCode::Char(character) => {
+                self.input.push(character);
+                self.apply_prompt_value();
+            }
+            _ => {}
+        }
+        self.ensure_selection_visible(page_size);
+        UiAction::None
+    }
+
+    fn handle_normal_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
+        let page_size = terminal_area.height.saturating_sub(6) as usize;
         if self.upgrade_view && self.handle_upgrade_key(key) {
             self.ensure_selection_visible(page_size);
             return UiAction::None;
