@@ -127,13 +127,9 @@ fn valid_part(value: &str) -> bool {
 
 fn parse_duration(value: &str) -> Result<Duration, String> {
     let value = value.trim();
-    if let Some(seconds) = value.strip_suffix('s') {
-        return seconds
-            .parse::<u64>()
-            .map(Duration::from_secs)
-            .map_err(|error| error.to_string());
-    }
     value
+        .strip_suffix('s')
+        .unwrap_or(value)
         .parse::<u64>()
         .map(Duration::from_secs)
         .map_err(|error| error.to_string())
