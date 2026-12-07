@@ -39,6 +39,16 @@ fn app_with_theme(name: &str, color: crate::config::ColorMode) -> App {
     app
 }
 
+fn root_identity() -> Identity {
+    Identity {
+        group: String::new(),
+        version: "v1".into(),
+        kind: "Root".into(),
+        namespace: None,
+        name: "root".into(),
+    }
+}
+
 fn copied_mouse_text(action: Option<MouseAction>) -> Option<String> {
     match action {
         Some(MouseAction::Copy(value)) => Some(value),
@@ -54,7 +64,7 @@ fn mutation_failure_opens_persistent_error_modal() {
     app.active_mutations.insert(identity.clone());
 
     let succeeded = app.finish_action(
-        "Delete (Foreground)",
+        &ActionKind::Delete(DeletePropagation::Foreground),
         Some(identity.clone()),
         Err("API request failed: admission webhook denied the request".into()),
     );
@@ -112,7 +122,7 @@ fn inspection_failure_opens_error_modal() {
     let mut app = app();
 
     let succeeded = app.finish_action(
-        "Events: Root/root",
+        &ActionKind::Events(root_identity()),
         None,
         Err("request was forbidden".into()),
     );
@@ -2376,7 +2386,7 @@ fn modal_c_copies_the_whole_document() {
     let text = numbered_matches();
     yaml_modal(&mut app, text.clone());
     let action = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), area);
-    assert!(matches!(action, UiAction::CopyText(copied) if copied == text));
+    assert!(matches!(action, UiAction::CopyWithToast(copied) if copied == text));
     assert!(app.modal.is_some());
 
     app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), area);
@@ -2389,21 +2399,38 @@ fn modal_c_copies_the_whole_document() {
 
 #[test]
 fn inspection_view_titles_use_the_full_identity_and_a_lowercase_view() {
+    let identity = |group: &str, kind: &str, name: &str| Identity {
+        group: group.into(),
+        version: "v1".into(),
+        kind: kind.into(),
+        namespace: None,
+        name: name.into(),
+    };
     assert_eq!(
-        super::state::view_title("YAML: Root.example.io/root"),
+        ActionKind::Yaml(identity("example.io", "Root", "root"))
+            .view()
+            .unwrap()
+            .0,
         "Root.example.io/root — YAML"
     );
     assert_eq!(
-        super::state::view_title("Events: Root/root"),
+        ActionKind::Events(identity("", "Root", "root"))
+            .view()
+            .unwrap()
+            .0,
         "Root/root — events"
     );
     assert_eq!(
-        super::state::view_title("Describe: Widget.example.io/a-b"),
+        ActionKind::Describe(identity("example.io", "Widget", "a-b"))
+            .view()
+            .unwrap()
+            .0,
         "Widget.example.io/a-b — describe"
     );
-    assert_eq!(
-        super::state::view_title("Delete (Foreground) failed"),
-        "Delete (Foreground) failed"
+    assert!(
+        ActionKind::Delete(DeletePropagation::Foreground)
+            .view()
+            .is_none()
     );
 }
 
@@ -4907,7 +4934,7 @@ fn yaml_scroll_flood_escape_and_following_keys_do_not_scroll_the_tree() {
 
     let mut app = app();
     app.finish_action(
-        "YAML: Root/root",
+        &ActionKind::Yaml(root_identity()),
         None,
         Ok(Some("key: value\n".repeat(2_000))),
     );
@@ -4972,7 +4999,7 @@ fn coalesced_wheels_match_individual_wheels_in_tree_help_and_yaml() {
                 app.mode = InputMode::Help;
             } else if view == 2 {
                 app.finish_action(
-                    "YAML: Root/root",
+                    &ActionKind::Yaml(root_identity()),
                     None,
                     Ok(Some("key: value\n".repeat(200))),
                 );
@@ -5017,9 +5044,17 @@ fn coalesced_wheels_match_individual_wheels_in_tree_help_and_yaml() {
 #[test]
 fn replacing_a_text_document_is_an_input_view_boundary() {
     let mut app = app();
-    app.finish_action("YAML: Root/root", None, Ok(Some("key: old".into())));
+    app.finish_action(
+        &ActionKind::Yaml(root_identity()),
+        None,
+        Ok(Some("key: old".into())),
+    );
     let old_view = events::InputView::of(&app);
-    app.finish_action("YAML: Root/root", None, Ok(Some("key: new".into())));
+    app.finish_action(
+        &ActionKind::Yaml(root_identity()),
+        None,
+        Ok(Some("key: new".into())),
+    );
     assert_ne!(old_view, events::InputView::of(&app));
 }
 
@@ -5298,7 +5333,7 @@ fn batch_completion_clears_marks_and_reports_partial_failures() {
     key(&mut app, KeyCode::Char(' '));
     let identities: Vec<_> = app.marked.keys().cloned().collect();
     app.active_mutations.extend(identities.iter().cloned());
-    assert!(app.finish_batch("Pause 2 resources", &identities, &[], Ok(None)));
+    assert!(app.finish_batch(&ActionKind::SetPaused(true), &identities, &[], Ok(None)));
     assert!(app.marked.is_empty());
     assert!(app.active_mutations.is_empty());
 
@@ -5313,7 +5348,7 @@ fn batch_completion_clears_marks_and_reports_partial_failures() {
         .collect();
     app.active_mutations.extend(identities.iter().cloned());
     assert!(!app.finish_batch(
-        "Delete (Foreground) 2 resources",
+        &ActionKind::Delete(DeletePropagation::Foreground),
         &identities,
         &failed,
         Err("1 of 2 resources failed".into())
@@ -5807,10 +5842,14 @@ fn upgrade_completion_clears_only_upgrade_marks() {
     let identity = app.marked.keys().next().cloned().unwrap();
     app.upgrade_marked.insert(identity.clone(), None);
     app.active_mutations.insert(identity.clone());
-    assert!(app.finish_action("Upgrade revision", Some(identity.clone()), Ok(None)));
+    assert!(app.finish_action(
+        &ActionKind::UpgradeRevision,
+        Some(identity.clone()),
+        Ok(None)
+    ));
     assert!(app.upgrade_marked.is_empty());
     assert_eq!(app.marked.len(), 1);
-    app.finish_action("Pause", Some(identity), Ok(None));
+    app.finish_action(&ActionKind::SetPaused(true), Some(identity), Ok(None));
     assert!(app.marked.is_empty());
 }
 
@@ -6070,7 +6109,7 @@ fn upgrading_shows_immediately_and_clears_when_a_trace_reflects_it() {
     // Success keeps showing Upgrading until a trace shows the new reference.
     app.active_mutations.insert(plan.target.identity.clone());
     assert!(app.finish_action(
-        "Upgrade revision",
+        &ActionKind::UpgradeRevision,
         Some(plan.target.identity.clone()),
         Ok(None)
     ));
@@ -6098,7 +6137,7 @@ fn a_failed_upgrade_returns_to_available() {
     app.begin_upgrades(std::slice::from_ref(&plan));
     app.active_mutations.insert(identity.clone());
     assert!(!app.finish_action(
-        "Upgrade revision",
+        &ActionKind::UpgradeRevision,
         Some(identity.clone()),
         Err("boom".into())
     ));
@@ -6112,7 +6151,7 @@ fn a_failed_upgrade_returns_to_available() {
     let identities = [identity, other.clone()];
     app.active_mutations.extend(identities.iter().cloned());
     app.finish_batch(
-        "Upgrade revision 2 resources",
+        &ActionKind::UpgradeRevision,
         &identities,
         &identities[..1],
         Err("1 of 2 failed".into()),
@@ -6188,7 +6227,7 @@ fn reconcile_completion_clears_only_the_normal_marks() {
     key(&mut app, KeyCode::Char(' '));
     let identity = app.marked.keys().next().cloned().unwrap();
     app.active_mutations.insert(identity.clone());
-    assert!(app.finish_action("Request reconcile", Some(identity), Ok(None)));
+    assert!(app.finish_action(&ActionKind::Reconcile, Some(identity), Ok(None)));
     assert!(app.marked.is_empty());
     assert_eq!(app.status, "Request reconcile succeeded");
 }
@@ -6627,7 +6666,11 @@ fn status_is_empty_at_startup_and_after_the_first_snapshot() {
 fn viewing_content_clears_the_in_progress_status() {
     let mut app = app();
     app.status = super::state::ACTION_IN_PROGRESS.into();
-    assert!(app.finish_action("YAML: Root/root", None, Ok(Some("a: b\n".into()))));
+    assert!(app.finish_action(
+        &ActionKind::Yaml(root_identity()),
+        None,
+        Ok(Some("a: b\n".into()))
+    ));
     assert!(app.status.is_empty());
     assert!(app.modal.is_some());
 }

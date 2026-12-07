@@ -23,19 +23,46 @@ fn maybe_add_command(
     }
 }
 
-/// Turns an action label such as `YAML: Kind.group/name` into the view title
-/// `Kind.group/name — YAML`.
-pub(super) fn view_title(label: &str) -> String {
-    for (prefix, word) in [
-        ("YAML: ", "YAML"),
-        ("Events: ", "events"),
-        ("Describe: ", "describe"),
-    ] {
-        if let Some(identity) = label.strip_prefix(prefix) {
-            return format!("{identity} — {word}");
+impl ProjectedNode {
+    pub(super) fn target(&self) -> Target {
+        Target {
+            identity: self.identity.clone(),
+            expected_uid: self.uid.clone(),
         }
     }
-    label.to_owned()
+}
+
+impl ActionKind {
+    pub(super) fn label(&self, count: usize) -> String {
+        let label = match self {
+            Self::Describe(identity) => return format!("Describe: {identity}"),
+            Self::Yaml(identity) => return format!("YAML: {identity}"),
+            Self::Events(identity) => return format!("Events: {identity}"),
+            Self::Delete(propagation) => format!("Delete ({propagation})"),
+            Self::SetPaused(true) => "Pause".into(),
+            Self::SetPaused(false) => "Unpause".into(),
+            Self::Reconcile => "Request reconcile".into(),
+            Self::RemoveFinalizers => "Remove finalizers".into(),
+            Self::UpgradeRevision => "Upgrade revision".into(),
+        };
+        if count > 1 {
+            format!("{label} {count} resources")
+        } else {
+            label
+        }
+    }
+
+    /// The modal title and content kind of an inspection, such as `Kind.group/name — YAML`.
+    pub(super) fn view(&self) -> Option<(String, ContentKind)> {
+        match self {
+            Self::Yaml(identity) => Some((format!("{identity} — YAML"), ContentKind::Yaml)),
+            Self::Events(identity) => Some((format!("{identity} — events"), ContentKind::Events)),
+            Self::Describe(identity) => {
+                Some((format!("{identity} — describe"), ContentKind::Describe))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Unique finalizer names across the targets with the number of targets holding each.
@@ -158,9 +185,7 @@ impl App {
     pub(super) fn palette_entries(&self) -> Vec<PaletteEntry> {
         let mut seen = HashSet::new();
         let mut kinds = self
-            .snapshot
-            .iter()
-            .flat_map(|snapshot| snapshot.nodes.iter())
+            .all_nodes()
             .map(|node| &node.resource_kind)
             .filter(|kind| seen.insert(*kind))
             .cloned()
@@ -225,9 +250,7 @@ impl App {
 
     pub(super) fn kind_filter_label(&self, kind: &ResourceKind) -> String {
         let groups = self
-            .snapshot
-            .iter()
-            .flat_map(|snapshot| snapshot.nodes.iter())
+            .all_nodes()
             .filter(|node| node.resource_kind.kind == kind.kind)
             .map(|node| node.resource_kind.group.as_str())
             .collect::<HashSet<_>>();
@@ -242,12 +265,7 @@ impl App {
 
     pub(super) fn exclusion_kinds(&self) -> Vec<ResourceKind> {
         let mut kinds = self.excluded_kinds.clone();
-        kinds.extend(
-            self.snapshot
-                .iter()
-                .flat_map(|snapshot| snapshot.nodes.iter())
-                .map(|node| node.resource_kind.clone()),
-        );
+        kinds.extend(self.all_nodes().map(|node| node.resource_kind.clone()));
         let mut kinds = kinds.into_iter().collect::<Vec<_>>();
         kinds.sort_by(|left, right| {
             (left.kind != "Usage")
@@ -344,9 +362,7 @@ impl App {
                 }
                 self.config = config;
                 self.theme = theme;
-                self.retry_delay = self.retry_delay.min(Duration::from_secs(
-                    self.config.trace.retry_backoff_max_seconds,
-                ));
+                self.retry_delay = self.retry_delay.min(self.retry_backoff_max());
                 self.clear_tree_interaction();
                 self.status = "Configuration reloaded".into();
             }
@@ -389,6 +405,14 @@ impl App {
         self.status = format!("Skin: {name}");
     }
 
+    pub(super) fn auto_refresh_enabled(&self) -> bool {
+        !self.no_watch && !self.paused && !self.resource_missing
+    }
+
+    pub(super) fn retry_backoff_max(&self) -> Duration {
+        Duration::from_secs(self.config.trace.retry_backoff_max_seconds)
+    }
+
     pub(super) fn selected_index(&self) -> Option<usize> {
         self.visible_shared()
             .get(self.selection.visible_index)
@@ -400,10 +424,7 @@ impl App {
     }
 
     pub(super) fn selected_target(&self) -> Option<Target> {
-        self.selected_node().map(|node| Target {
-            identity: node.identity.clone(),
-            expected_uid: node.uid.clone(),
-        })
+        self.selected_node().map(ProjectedNode::target)
     }
 
     pub(super) fn toggle_mark(&mut self) {
@@ -460,25 +481,31 @@ impl App {
         if self.marked.is_empty() {
             return self.selected_node().into_iter().collect();
         }
+        self.marked_nodes(&self.marked)
+            .map(|(_, node)| node)
+            .collect()
+    }
+
+    pub(super) fn all_nodes(&self) -> impl Iterator<Item = &ProjectedNode> {
         self.snapshot
             .iter()
             .flat_map(|snapshot| snapshot.nodes.iter())
-            .filter(|node| self.marked.contains_key(&node.identity))
-            .collect()
+    }
+
+    /// The nodes whose identity is in `marks`, with their snapshot index, in tree order.
+    pub(super) fn marked_nodes<'a>(
+        &'a self,
+        marks: &'a HashMap<Identity, Option<String>>,
+    ) -> impl Iterator<Item = (usize, &'a ProjectedNode)> {
+        self.all_nodes()
+            .enumerate()
+            .filter(|(_, node)| marks.contains_key(&node.identity))
     }
 
     pub(super) fn action_targets(&self) -> Vec<(Target, bool)> {
         self.action_nodes()
             .into_iter()
-            .map(|node| {
-                (
-                    Target {
-                        identity: node.identity.clone(),
-                        expected_uid: node.uid.clone(),
-                    },
-                    node.paused,
-                )
-            })
+            .map(|node| (node.target(), node.paused))
             .collect()
     }
 
@@ -497,10 +524,7 @@ impl App {
             .action_nodes()
             .into_iter()
             .map(|node| FinalizerTarget {
-                target: Target {
-                    identity: node.identity.clone(),
-                    expected_uid: node.uid.clone(),
-                },
+                target: node.target(),
                 finalizers: node
                     .object
                     .pointer("/metadata/finalizers")
@@ -636,10 +660,11 @@ impl App {
 
     pub(super) fn finish_action(
         &mut self,
-        label: &str,
+        kind: &ActionKind,
         identity: Option<Identity>,
         result: Result<Option<String>, String>,
     ) -> bool {
+        let label = kind.label(1);
         if let Some(identity) = &identity {
             self.active_mutations.remove(identity);
         }
@@ -648,24 +673,21 @@ impl App {
                 if self.status == ACTION_IN_PROGRESS {
                     self.status.clear();
                 }
-                let kind = match label {
-                    label if label.starts_with("YAML:") => ContentKind::Yaml,
-                    label if label.starts_with("Events:") => ContentKind::Events,
-                    _ => ContentKind::Describe,
-                };
-                self.modal = Some(Modal::text(view_title(label), content, kind));
+                if let Some((title, content_kind)) = kind.view() {
+                    self.modal = Some(Modal::text(title, content, content_kind));
+                }
                 true
             }
             Ok(None) => {
                 if let Some(identity) = &identity {
-                    self.clear_mark(label, identity);
+                    self.clear_mark(kind, identity);
                 }
                 self.status = format!("{label} succeeded");
                 true
             }
             Err(error) => {
                 if let Some(identity) = identity {
-                    if label.starts_with("Upgrade revision") {
+                    if matches!(kind, ActionKind::UpgradeRevision) {
                         self.revisions.clear_pending(&identity);
                     }
                     self.status = format!("{label} failed");
@@ -673,10 +695,7 @@ impl App {
                         format!("{label} failed"),
                         text::sanitize(&format!("Resource: {identity}\n\n{error}\n")),
                     ));
-                } else if ["Describe:", "YAML:", "Events:"]
-                    .iter()
-                    .any(|prefix| label.starts_with(prefix))
-                {
+                } else if kind.view().is_some() {
                     self.show_error(format!("{label} failed"), &format!("{error}\n"));
                 } else {
                     self.status = text::sanitize(&format!("{label} failed: {error}"));
@@ -687,8 +706,8 @@ impl App {
     }
 
     /// Upgrade actions use their own marks, so they never clear another action's targets.
-    fn clear_mark(&mut self, label: &str, identity: &Identity) {
-        if label.starts_with("Upgrade revision") {
+    fn clear_mark(&mut self, kind: &ActionKind, identity: &Identity) {
+        if matches!(kind, ActionKind::UpgradeRevision) {
             self.upgrade_marked.remove(identity);
         } else {
             self.marked.remove(identity);
@@ -697,16 +716,17 @@ impl App {
 
     pub(super) fn finish_batch(
         &mut self,
-        label: &str,
+        kind: &ActionKind,
         identities: &[Identity],
         failed: &[Identity],
         result: Result<Option<String>, String>,
     ) -> bool {
+        let label = kind.label(identities.len());
         for identity in identities {
             self.active_mutations.remove(identity);
             if !failed.contains(identity) {
-                self.clear_mark(label, identity);
-            } else if label.starts_with("Upgrade revision") {
+                self.clear_mark(kind, identity);
+            } else if matches!(kind, ActionKind::UpgradeRevision) {
                 self.revisions.clear_pending(identity);
             }
         }

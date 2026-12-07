@@ -238,7 +238,7 @@ enum AppEvent {
         result: Result<Vec<CompositionRevisionInfo>, String>,
     },
     ActionFinished {
-        label: String,
+        kind: ActionKind,
         identities: Vec<Identity>,
         failed: Vec<Identity>,
         result: Result<Option<String>, String>,
@@ -626,14 +626,26 @@ enum UiAction {
     Yaml(Target),
     Events(Target),
     Edit(Target),
-    Copy(String),
-    CopyText(String),
+    CopyWithStatus(String),
+    CopyWithToast(String),
     Delete(Vec<Target>, DeletePropagation),
     SetPaused(Vec<Target>, bool),
     Reconcile(Vec<Target>),
     RemoveFinalizers(Vec<FinalizerRemoval>),
     DiscoverRevisions,
     UpgradeRevisions(Vec<UpgradePlan>),
+}
+
+#[derive(Clone, Debug)]
+enum ActionKind {
+    Describe(Identity),
+    Yaml(Identity),
+    Events(Identity),
+    Delete(DeletePropagation),
+    SetPaused(bool),
+    Reconcile,
+    RemoveFinalizers,
+    UpgradeRevision,
 }
 
 #[derive(Debug)]

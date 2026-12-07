@@ -602,7 +602,7 @@ impl App {
                         }
                         TextModalAction::Copy => {
                             let text: &str = content;
-                            return UiAction::CopyText(text.to_owned());
+                            return UiAction::CopyWithToast(text.to_owned());
                         }
                         TextModalAction::None => {}
                     }
@@ -907,11 +907,9 @@ impl App {
             return UiAction::None;
         }
 
-        if self.upgrade_view
-            && let Some(action) = self.handle_upgrade_key(key)
-        {
+        if self.upgrade_view && self.handle_upgrade_key(key) {
             self.ensure_selection_visible(page_size);
-            return action;
+            return UiAction::None;
         }
         match (key.code, key.modifiers) {
             (KeyCode::Char('q'), _) => {
@@ -1015,7 +1013,7 @@ impl App {
             }
             (KeyCode::Char('c'), _) => {
                 if let Some(target) = self.selected_target() {
-                    return UiAction::Copy(target.identity.to_string());
+                    return UiAction::CopyWithStatus(target.identity.to_string());
                 }
             }
             (KeyCode::Char('p'), _) => return self.request_pause_toggle(),
