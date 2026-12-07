@@ -162,11 +162,8 @@ pub enum ModelError {
 
 impl fmt::Display for Identity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.group.is_empty() {
-            write!(formatter, "{}/{}", self.kind, self.name)
-        } else {
-            write!(formatter, "{}.{}/{}", self.kind, self.group, self.name)
-        }
+        write_kind(formatter, &self.kind, &self.group)?;
+        write!(formatter, "/{}", self.name)
     }
 }
 
@@ -181,11 +178,15 @@ impl Identity {
 
 impl fmt::Display for ResourceKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.group.is_empty() {
-            formatter.write_str(&self.kind)
-        } else {
-            write!(formatter, "{}.{}", self.kind, self.group)
-        }
+        write_kind(formatter, &self.kind, &self.group)
+    }
+}
+
+fn write_kind(formatter: &mut fmt::Formatter<'_>, kind: &str, group: &str) -> fmt::Result {
+    if group.is_empty() {
+        formatter.write_str(kind)
+    } else {
+        write!(formatter, "{kind}.{group}")
     }
 }
 
@@ -601,23 +602,22 @@ fn status_text(
             .into()
         });
     }
-    if !projection.package
-        && projection.ready == ConditionState::True
-        && projection.synced == ConditionState::Missing
-    {
-        return projection
-            .ready_condition
-            .reason()
-            .unwrap_or_else(|| "Ready".into());
-    }
-    if !projection.package
-        && projection.ready == ConditionState::Missing
-        && projection.synced == ConditionState::True
-    {
-        return projection
-            .synced_condition
-            .reason()
-            .unwrap_or_else(|| "Synced".into());
+    if !projection.package {
+        match (projection.ready, projection.synced) {
+            (ConditionState::True, ConditionState::Missing) => {
+                return projection
+                    .ready_condition
+                    .reason()
+                    .unwrap_or_else(|| "Ready".into());
+            }
+            (ConditionState::Missing, ConditionState::True) => {
+                return projection
+                    .synced_condition
+                    .reason()
+                    .unwrap_or_else(|| "Synced".into());
+            }
+            _ => {}
+        }
     }
     "-".into()
 }
@@ -765,17 +765,18 @@ fn split_image_reference(reference: &str) -> (Option<String>, Option<String>) {
     )
 }
 
+fn error_field<'a>(error: &'a Value, key: &str) -> Option<&'a Value> {
+    error
+        .get(key)
+        .or_else(|| error.pointer(&format!("/ErrStatus/{key}")))
+        .or_else(|| error.pointer(&format!("/errStatus/{key}")))
+}
+
 fn error_text(error: &Value) -> String {
-    let message = error
-        .get("message")
-        .or_else(|| error.pointer("/ErrStatus/message"))
-        .or_else(|| error.pointer("/errStatus/message"))
+    let message = error_field(error, "message")
         .and_then(Value::as_str)
         .filter(|message| !message.is_empty());
-    let fallback = error
-        .get("reason")
-        .or_else(|| error.pointer("/ErrStatus/reason"))
-        .or_else(|| error.pointer("/errStatus/reason"))
+    let fallback = error_field(error, "reason")
         .and_then(Value::as_str)
         .filter(|reason| !reason.is_empty())
         .unwrap_or("Unknown trace error");
@@ -783,16 +784,8 @@ fn error_text(error: &Value) -> String {
 }
 
 fn error_code_and_reason(error: &Value) -> (Option<u64>, Option<&str>) {
-    let code = error
-        .get("code")
-        .or_else(|| error.pointer("/ErrStatus/code"))
-        .or_else(|| error.pointer("/errStatus/code"))
-        .and_then(Value::as_u64);
-    let reason = error
-        .get("reason")
-        .or_else(|| error.pointer("/ErrStatus/reason"))
-        .or_else(|| error.pointer("/errStatus/reason"))
-        .and_then(Value::as_str);
+    let code = error_field(error, "code").and_then(Value::as_u64);
+    let reason = error_field(error, "reason").and_then(Value::as_str);
     (code, reason)
 }
 
