@@ -982,8 +982,7 @@ fn exclude_picker_scroll_follows_the_cursor_through_wraps() {
     assert!(cursor >= scroll && cursor < scroll + viewport);
 }
 
-#[test]
-fn exclude_palette_puts_usage_first_and_applies_hidden_kinds() {
+fn app_with_usage_snapshot() -> App {
     let mut app = app();
     app.apply_snapshot(
             Snapshot::parse(
@@ -997,6 +996,12 @@ fn exclude_palette_puts_usage_first_and_applies_hidden_kinds() {
             )
             .unwrap(),
         );
+    app
+}
+
+#[test]
+fn exclude_palette_command_opens_the_picker_with_usage_first() {
+    let mut app = app_with_usage_snapshot();
     let area = Rect::new(0, 0, 100, 24);
     type_keys(&mut app, ":exclude", area);
 
@@ -1019,6 +1024,14 @@ fn exclude_palette_puts_usage_first_and_applies_hidden_kinds() {
             .to_string()
             .contains("[ ] Usage.protection.crossplane.io")
     );
+}
+
+#[test]
+fn exclude_picker_applies_hidden_kinds_to_the_tree_and_later_snapshots() {
+    let mut app = app_with_usage_snapshot();
+    let area = Rect::new(0, 0, 100, 24);
+    app.open_exclude_picker();
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
 
     press(&mut app, KeyCode::Char(' '), area);
     terminal.draw(|frame| render(frame, &app)).unwrap();
