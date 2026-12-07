@@ -49,10 +49,10 @@ fn root_identity() -> Identity {
     }
 }
 
-fn copied_mouse_text(action: Option<MouseAction>) -> Option<String> {
+fn copied_mouse_text(action: Option<UiAction>) -> Option<String> {
     match action {
-        Some(MouseAction::Copy(value)) => Some(value),
-        Some(MouseAction::Action(_)) => panic!("expected no mouse action"),
+        Some(UiAction::CopyWithToast(value)) => Some(value),
+        Some(_) => panic!("expected no mouse action"),
         None => None,
     }
 }
@@ -4480,7 +4480,7 @@ fn tree_mouse_double_click_opens_yaml_for_clicked_resource() {
                 .is_none()
         );
         let action = app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left)), area);
-        if let Some(MouseAction::Action(UiAction::Yaml(target))) = action {
+        if let Some(UiAction::Yaml(target)) = action {
             assert_eq!(target.identity.kind, "Child");
             assert_eq!(target.identity.name, "child");
             return;
@@ -4540,16 +4540,16 @@ fn context_menu_options_dispatch_matching_actions() {
         });
         let action = click_context_item(&mut app, area, item);
         let (actual, target) = match action {
-            Some(MouseAction::Action(UiAction::Yaml(target))) => ("yaml", target),
-            Some(MouseAction::Action(UiAction::Edit(target))) => ("edit", target),
-            Some(MouseAction::Action(UiAction::Events(target))) => ("events", target),
-            Some(MouseAction::Action(UiAction::Describe(target))) => ("describe", target),
-            Some(MouseAction::Action(UiAction::SetPaused(mut targets, pause))) => {
+            Some(UiAction::Yaml(target)) => ("yaml", target),
+            Some(UiAction::Edit(target)) => ("edit", target),
+            Some(UiAction::Events(target)) => ("events", target),
+            Some(UiAction::Describe(target)) => ("describe", target),
+            Some(UiAction::SetPaused(mut targets, pause)) => {
                 assert_eq!(pause, !paused);
                 assert_eq!(targets.len(), 1);
                 (if pause { "pause" } else { "unpause" }, targets.remove(0))
             }
-            Some(MouseAction::Action(UiAction::Reconcile(mut targets))) => {
+            Some(UiAction::Reconcile(mut targets)) => {
                 assert_eq!(targets.len(), 1);
                 ("reconcile", targets.remove(0))
             }
@@ -4561,7 +4561,7 @@ fn context_menu_options_dispatch_matching_actions() {
     }
 }
 
-fn click_context_item(app: &mut App, area: Rect, item: usize) -> Option<MouseAction> {
+fn click_context_item(app: &mut App, area: Rect, item: usize) -> Option<UiAction> {
     let menu = context_menu_area(area, 10, 3);
     let inner = Block::default().borders(Borders::ALL).inner(menu);
     let click = |kind| MouseEvent {
@@ -4633,7 +4633,7 @@ fn context_menu_mutations_respect_read_only() {
         });
         assert!(matches!(
             click_context_item(&mut app, area, 0),
-            Some(MouseAction::Action(UiAction::Yaml(_)))
+            Some(UiAction::Yaml(_))
         ));
     }
 }
@@ -6325,7 +6325,7 @@ fn menu_labels(app: &App) -> Vec<&'static str> {
     items.iter().map(|(_, label)| *label).collect()
 }
 
-fn click_menu_label(app: &mut App, area: Rect, label: &str) -> Option<MouseAction> {
+fn click_menu_label(app: &mut App, area: Rect, label: &str) -> Option<UiAction> {
     let Some(Modal::ContextMenu {
         column, row, items, ..
     }) = &app.modal

@@ -71,7 +71,7 @@ impl App {
         &mut self,
         mouse: MouseEvent,
         terminal_area: Rect,
-    ) -> Option<MouseAction> {
+    ) -> Option<UiAction> {
         self.handle_mouse_events(mouse, 1, terminal_area)
     }
 
@@ -80,7 +80,7 @@ impl App {
         mouse: MouseEvent,
         count: usize,
         terminal_area: Rect,
-    ) -> Option<MouseAction> {
+    ) -> Option<UiAction> {
         if matches!(mouse.kind, MouseEventKind::Down(_) | MouseEventKind::Up(_)) {
             self.text_drag = None;
         }
@@ -114,7 +114,7 @@ impl App {
         mouse: MouseEvent,
         count: usize,
         terminal_area: Rect,
-    ) -> Option<MouseAction> {
+    ) -> Option<UiAction> {
         let Some(Modal::Text {
             content,
             kind,
@@ -206,7 +206,7 @@ impl App {
                 let range = active.range();
                 *modal_selection = Some(active);
                 if !range.is_empty() {
-                    return Some(MouseAction::Copy(content[range].to_owned()));
+                    return Some(UiAction::CopyWithToast(content[range].to_owned()));
                 }
             }
             _ => {}
@@ -268,7 +268,7 @@ impl App {
         &mut self,
         mouse: MouseEvent,
         terminal_area: Rect,
-    ) -> Option<MouseAction> {
+    ) -> Option<UiAction> {
         let Some(Modal::ContextMenu {
             target,
             paused,
@@ -324,21 +324,16 @@ impl App {
             return None;
         }
         match action {
-            ContextAction::Yaml => Some(MouseAction::Action(UiAction::Yaml(target))),
+            ContextAction::Yaml => Some(UiAction::Yaml(target)),
             ContextAction::Status => {
                 self.show_status(&target.identity);
                 None
             }
-            ContextAction::Events => Some(MouseAction::Action(UiAction::Events(target))),
-            ContextAction::Describe => Some(MouseAction::Action(UiAction::Describe(target))),
-            ContextAction::Edit => Some(MouseAction::Action(UiAction::Edit(target))),
-            ContextAction::Pause => Some(MouseAction::Action(UiAction::SetPaused(
-                vec![target],
-                !paused,
-            ))),
-            ContextAction::Reconcile => {
-                Some(MouseAction::Action(UiAction::Reconcile(vec![target])))
-            }
+            ContextAction::Events => Some(UiAction::Events(target)),
+            ContextAction::Describe => Some(UiAction::Describe(target)),
+            ContextAction::Edit => Some(UiAction::Edit(target)),
+            ContextAction::Pause => Some(UiAction::SetPaused(vec![target], !paused)),
+            ContextAction::Reconcile => Some(UiAction::Reconcile(vec![target])),
             ContextAction::Separator => None,
             ContextAction::MarkUpgrade => {
                 self.mark_upgrade(&target, true);
@@ -360,7 +355,7 @@ impl App {
         mouse: MouseEvent,
         count: usize,
         terminal_area: Rect,
-    ) -> Option<MouseAction> {
+    ) -> Option<UiAction> {
         if !self.captures_mouse() {
             return None;
         }
@@ -488,7 +483,7 @@ impl App {
         mouse: MouseEvent,
         body: Rect,
         rendered: &RenderedTree,
-    ) -> Option<MouseAction> {
+    ) -> Option<UiAction> {
         let mut active = self.tree_selection.take()?;
         active.selecting = false;
         if !active.text.dragged {
@@ -508,10 +503,7 @@ impl App {
                 });
                 if double_click {
                     self.last_tree_click = None;
-                    return self
-                        .selected_target()
-                        .map(UiAction::Yaml)
-                        .map(MouseAction::Action);
+                    return self.selected_target().map(UiAction::Yaml);
                 }
                 self.last_tree_click = Some(TreeClick { identity, at: now });
             }
@@ -526,7 +518,7 @@ impl App {
         }
         let range = active.text.range();
         let value =
-            (!range.is_empty()).then(|| MouseAction::Copy(active.content[range].to_owned()));
+            (!range.is_empty()).then(|| UiAction::CopyWithToast(active.content[range].to_owned()));
         self.tree_selection = Some(active);
         value
     }

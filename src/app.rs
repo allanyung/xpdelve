@@ -651,12 +651,6 @@ enum ActionKind {
     UpgradeRevision,
 }
 
-#[derive(Debug)]
-enum MouseAction {
-    Copy(String),
-    Action(UiAction),
-}
-
 pub use runtime::run;
 
 #[cfg(test)]

@@ -101,11 +101,9 @@ pub async fn run(cli: &Cli, resource: String, config: Config) -> Result<()> {
                     }
                     TerminalEvent::Mouse(mouse) => {
                         let area = terminal.terminal.size()?;
-                        let action = match app.handle_mouse(mouse, area.into()) {
-                            Some(MouseAction::Copy(value)) => UiAction::CopyWithToast(value),
-                            Some(MouseAction::Action(action)) => action,
-                            None => UiAction::None,
-                        };
+                        let action = app
+                            .handle_mouse(mouse, area.into())
+                            .unwrap_or(UiAction::None);
                         handle_ui_action(&mut app, &mut terminal, cli, &sender, &mut active, action)
                             .await;
                     }
