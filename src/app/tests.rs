@@ -4210,6 +4210,105 @@ fn completed_tree_selection_survives_unchanged_refresh() {
     assert!(app.deferred_snapshot.is_none());
 }
 
+fn wide_name_snapshot(count: usize) -> Snapshot {
+    let children: Vec<_> = (0..count)
+        .map(|index| {
+            serde_json::json!({"object": {
+                "apiVersion": "v1", "kind": "Child", "metadata": {"name": format!("界界-{index}")}
+            }})
+        })
+        .collect();
+    let trace = serde_json::json!({
+        "object": {"apiVersion": "v1", "kind": "Root", "metadata": {"name": "root"}},
+        "children": children
+    });
+    Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap()
+}
+
+fn drawn_buffer(app: &App, area: Rect) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+    terminal.draw(|frame| render(frame, app)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn highlighted_cells(app: &App, area: Rect, row: u16) -> Vec<(u16, String)> {
+    let selected = app.theme.text_selection(Style::default());
+    let buffer = drawn_buffer(app, area);
+    (0..area.width)
+        .filter_map(|column| {
+            let cell = buffer.cell((column, row)).unwrap();
+            (cell.bg == selected.bg.unwrap()).then(|| (column, cell.symbol().to_owned()))
+        })
+        .collect()
+}
+
+#[test]
+fn tree_selection_over_wide_characters_survives_refresh_and_clears_on_wheel() {
+    let mut app = app();
+    app.apply_snapshot(wide_name_snapshot(20));
+    let area = Rect::new(0, 0, 80, 10);
+    let body = tree_body(area);
+    let row = body.y + 2;
+    let select_wide_name = |app: &mut App, last_offset: u16| {
+        let buffer = drawn_buffer(app, area);
+        let first = (body.x..body.right())
+            .find(|column| buffer.cell((*column, row)).unwrap().symbol() == "界")
+            .unwrap();
+        let mouse = |kind, column| mouse_at(kind, column, row);
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), first), area);
+        app.handle_mouse(
+            mouse(MouseEventKind::Drag(MouseButton::Left), first + last_offset),
+            area,
+        );
+        let copied = copied_mouse_text(app.handle_mouse(
+            mouse(MouseEventKind::Up(MouseButton::Left), first + last_offset),
+            area,
+        ));
+        (first, copied)
+    };
+
+    let (first, copied) = select_wide_name(&mut app, 3);
+    assert_eq!(copied.as_deref(), Some("界界"));
+    let both_cells = vec![(first, "界".to_owned()), (first + 2, "界".to_owned())];
+    assert_eq!(highlighted_cells(&app, area, row), both_cells);
+
+    let (_, copied) = select_wide_name(&mut app, 1);
+    assert_eq!(copied.as_deref(), Some("界"));
+    assert_eq!(
+        highlighted_cells(&app, area, row),
+        vec![(first, "界".to_owned())]
+    );
+
+    let (_, copied) = select_wide_name(&mut app, 3);
+    assert_eq!(copied.as_deref(), Some("界界"));
+    let selection = app.tree_selection.clone();
+    app.apply_snapshot(app.snapshot.as_ref().unwrap().as_ref().clone());
+    assert_eq!(app.tree_selection, selection);
+    assert_eq!(highlighted_cells(&app, area, row), both_cells);
+
+    let wheel = mouse_at(MouseEventKind::ScrollDown, body.x, row);
+    app.handle_mouse_events(wheel, 8, area);
+    assert!(app.tree_selection.is_none());
+    assert!(app.resource_scroll > 0);
+    assert!(highlighted_cells(&app, area, row).is_empty());
+
+    let (first, copied) = select_wide_name(&mut app, 3);
+    assert_eq!(copied.as_deref(), Some("界界"));
+    assert_eq!(
+        highlighted_cells(&app, area, row),
+        vec![(first, "界".to_owned()), (first + 2, "界".to_owned())]
+    );
+
+    app.apply_snapshot(
+        Snapshot::parse(
+            br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"renamed"}}}"#,
+        )
+        .unwrap(),
+    );
+    assert!(app.tree_selection.is_none());
+    assert!(highlighted_cells(&app, area, row).is_empty());
+}
+
 #[test]
 fn tree_mouse_click_selects_resource_row_without_copying() {
     let mut app = app();
