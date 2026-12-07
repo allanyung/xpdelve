@@ -608,4 +608,13 @@ mod tests {
         assert_eq!(content.scroll_bounds(8, 2, false), (1, 21));
         assert_eq!(content.scroll_bounds(8, 2, true).0, narrow);
     }
+
+    #[test]
+    fn modal_scroll_is_clamped_to_last_viewport() {
+        let content = TextContent::from("one\ntwo\nthree\nfour");
+        assert_eq!(content.scroll_bounds(80, 2, false).0, 2);
+        let content = TextContent::from("0123456789");
+        assert_eq!(content.scroll_bounds(5, 1, true).0, 1);
+        assert_eq!(content.scroll_bounds(6, 1, false).1, 4);
+    }
 }

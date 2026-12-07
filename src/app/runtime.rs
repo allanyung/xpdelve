@@ -743,3 +743,33 @@ fn schedule_retry(app: &App, sender: &mpsc::Sender<AppEvent>) {
         let _ = sender.send(AppEvent::Retry { generation }).await;
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describe_forwards_cluster_selection_to_kubectl() {
+        let args = kubectl_args(
+            "describe",
+            "widgets.example.io/example",
+            Some("apps"),
+            Some("development"),
+            Some(std::path::Path::new("/tmp/kube config")),
+        );
+        assert_eq!(
+            args,
+            [
+                "describe",
+                "widgets.example.io/example",
+                "--namespace",
+                "apps",
+                "--context",
+                "development",
+                "--kubeconfig",
+                "/tmp/kube config",
+            ]
+            .map(std::ffi::OsString::from)
+        );
+    }
+}

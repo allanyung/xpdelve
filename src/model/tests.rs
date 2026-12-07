@@ -456,29 +456,24 @@ fn access_denied_trace_errors_are_warnings_with_readable_details() {
 }
 
 #[test]
-fn trace_status_error_displays_nested_message_instead_of_json() {
-    let snapshot = Snapshot::parse(
-        br#"{"object":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"missing"}},"error":{"ErrStatus":{"apiVersion":"v1","code":404,"message":"configmaps \"missing\" not found","reason":"NotFound","status":"Failure"}}}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        snapshot.nodes[0].status_details.as_deref(),
-        Some("Error: configmaps \"missing\" not found")
-    );
-    assert_eq!(snapshot.nodes[0].status, "Deleted");
-}
-
-#[test]
-fn trace_error_without_message_uses_reason_not_json() {
-    let snapshot = Snapshot::parse(
-        br#"{"object":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"missing"}},"error":{"ErrStatus":{"code":404,"reason":"NotFound"}}}"#,
-    )
-    .unwrap();
-    assert_eq!(snapshot.nodes[0].status, "Deleted");
-    assert_eq!(
-        snapshot.nodes[0].status_details.as_deref(),
-        Some("Error: NotFound")
-    );
+fn trace_status_error_displays_its_message_or_reason_instead_of_json() {
+    for (error, expected) in [
+        (
+            r#"{"ErrStatus":{"apiVersion":"v1","code":404,"message":"configmaps \"missing\" not found","reason":"NotFound","status":"Failure"}}"#,
+            "Error: configmaps \"missing\" not found",
+        ),
+        (
+            r#"{"ErrStatus":{"code":404,"reason":"NotFound"}}"#,
+            "Error: NotFound",
+        ),
+    ] {
+        let trace = format!(
+            r#"{{"object":{{"apiVersion":"v1","kind":"ConfigMap","metadata":{{"name":"missing"}}}},"error":{error}}}"#
+        );
+        let snapshot = Snapshot::parse(trace.as_bytes()).unwrap();
+        assert_eq!(snapshot.nodes[0].status, "Deleted");
+        assert_eq!(snapshot.nodes[0].status_details.as_deref(), Some(expected));
+    }
 }
 
 #[test]
@@ -624,6 +619,6 @@ fn transition_time_omits_timezone() {
     )
     .unwrap();
     let timestamp = snapshot.nodes[0].ready_last.as_deref().unwrap();
-    assert_eq!(timestamp.len(), 15);
+    assert!(chrono::NaiveDateTime::parse_from_str(timestamp, "%d %b %y %H:%M").is_ok());
     assert!(!timestamp.ends_with("UTC"));
 }

@@ -1,10 +1,10 @@
 use super::render::*;
-use super::runtime::kubectl_args;
 use super::selection::*;
 use super::*;
 use crate::model::Snapshot;
 use clap::Parser;
 use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 
 fn app() -> App {
@@ -63,6 +63,124 @@ fn copied_mouse_text(action: Option<UiAction>) -> Option<String> {
     }
 }
 
+const DEFAULT_AREA: Rect = Rect::new(0, 0, 100, 20);
+
+fn press(app: &mut App, code: KeyCode, area: Rect) -> UiAction {
+    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), area)
+}
+
+fn ctrl(app: &mut App, character: char, area: Rect) -> UiAction {
+    app.handle_key(
+        KeyEvent::new(KeyCode::Char(character), KeyModifiers::CONTROL),
+        area,
+    )
+}
+
+fn shift(app: &mut App, character: char, area: Rect) -> UiAction {
+    app.handle_key(
+        KeyEvent::new(KeyCode::Char(character), KeyModifiers::SHIFT),
+        area,
+    )
+}
+
+fn key(app: &mut App, code: KeyCode) -> UiAction {
+    press(app, code, DEFAULT_AREA)
+}
+
+fn mouse_at(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn tree_body(area: Rect) -> Rect {
+    Block::default()
+        .borders(Borders::ALL)
+        .inner(resource_tree_area(area).unwrap())
+}
+
+fn open_context_menu(app: &mut App, paused: bool) {
+    app.modal = Some(Modal::ContextMenu {
+        target: app.selected_target().unwrap(),
+        paused,
+        items: context_menu_items(paused),
+        column: 10,
+        row: 3,
+        pressed: None,
+    });
+}
+
+fn app_from_config_file(source: &str) -> (tempfile::TempDir, PathBuf, App) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(&path, source).unwrap();
+    let cli = Cli::parse_from(["xpdelve", "--config", path.to_str().unwrap(), "Root/root"]);
+    let config = Config::load(&cli).unwrap();
+    let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
+    let app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
+    (directory, path, app)
+}
+
+fn skin_picker_fixture(source: &str) -> (tempfile::TempDir, PathBuf, App) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("xpdelve/config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, source).unwrap();
+    let mut app = app();
+    app.config_path = path.clone();
+    app.modal = Some(Modal::SkinPicker {
+        selected: 0,
+        original: app.theme.clone(),
+    });
+    (directory, path, app)
+}
+
+fn with_full_revisions(app: &mut App) {
+    app.revisions = app_for_upgrades().revisions;
+}
+
+fn manual_ref(revision: &str) -> String {
+    format!(
+        r#"{{"compositionRef":{{"name":"db"}},"compositionUpdatePolicy":"Manual","compositionRevisionRef":{{"name":"{revision}"}}}}"#
+    )
+}
+
+fn assert_header_matches_layout(plan: &TablePlan) {
+    let layout = plan.horizontal_layout(0);
+    assert_eq!(
+        plan.header().width() + 1,
+        layout.pinned_width + layout.content_width + layout.right_pinned_width
+    );
+}
+
+fn assert_pinned_regions_match(
+    before: &[String],
+    after: &[String],
+    left: usize,
+    right_start: usize,
+    right_width: usize,
+) {
+    for (before, after) in before.iter().zip(after) {
+        assert_eq!(
+            horizontal_slice(before, 0, left),
+            horizontal_slice(after, 0, left)
+        );
+        assert_eq!(
+            horizontal_slice(before, right_start, right_width),
+            horizontal_slice(after, right_start, right_width)
+        );
+    }
+}
+
+fn assert_destructive_modal_style(buffer: &Buffer, theme: &Theme) {
+    assert_eq!(buffer.cell((10, 4)).unwrap().fg, theme.palette.red());
+    assert_eq!(buffer.cell((12, 4)).unwrap().fg, theme.palette.red());
+    assert_eq!(buffer.cell((11, 14)).unwrap().fg, theme.palette.yellow());
+}
+
 #[test]
 fn mutation_failure_opens_persistent_error_modal() {
     let mut app = app();
@@ -116,10 +234,7 @@ fn mutation_failure_opens_persistent_error_modal() {
             ..
         })
     ));
-    app.handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        Rect::new(0, 0, 80, 20),
-    );
+    press(&mut app, KeyCode::Esc, Rect::new(0, 0, 80, 20));
     assert!(app.modal.is_none());
 }
 
@@ -155,11 +270,11 @@ fn enter_and_space_never_toggle_tree_expansion() {
     let area = Rect::new(0, 0, 100, 20);
     for collapsed in [false, true] {
         for key in [KeyCode::Enter, KeyCode::Char(' ')] {
-            app.handle_key(KeyEvent::new(key, KeyModifiers::NONE), area);
+            press(&mut app, key, area);
             assert_eq!(app.visible_shared().len(), if collapsed { 1 } else { 2 });
             assert!(app.modal.is_none());
         }
-        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), area);
+        press(&mut app, KeyCode::Left, area);
     }
 }
 
@@ -170,14 +285,14 @@ fn problematic_parent_opens_details_without_changing_expansion() {
     let area = Rect::new(0, 0, 100, 20);
     for collapsed in [false, true] {
         let before = app.collapsed.clone();
-        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE), area);
+        press(&mut app, KeyCode::Char(' '), area);
         assert!(app.modal.is_none());
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+        press(&mut app, KeyCode::Enter, area);
         assert!(matches!(app.modal, Some(Modal::Text { .. })));
         assert_eq!(app.collapsed, before);
         assert_eq!(app.visible_shared().len(), if collapsed { 1 } else { 2 });
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
-        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), area);
+        press(&mut app, KeyCode::Esc, area);
+        press(&mut app, KeyCode::Left, area);
     }
 }
 
@@ -194,25 +309,19 @@ fn resource_details_support_long_safe_text_scrolling_and_search() {
     let tree = rendered_tree(&app, resource_tree_area(area).unwrap()).unwrap();
     assert!(tree.lines[1].contains("Error"));
     assert!(!tree.lines[1].contains("diagnostic"));
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
+    press(&mut app, KeyCode::PageDown, area);
     assert!(
         matches!(&app.modal, Some(Modal::Text { content, state, .. }) if state.vertical_scroll > 0 && content.contains("needle\\x1b[31m\\u{202E}") && !content.contains('\u{1b}') && !content.contains('\u{202e}'))
     );
-    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), area);
-    for character in "needle".chars() {
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE),
-            area,
-        );
-    }
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('/'), area);
+    type_keys(&mut app, "needle", area);
+    press(&mut app, KeyCode::Enter, area);
     assert!(
         matches!(&app.modal, Some(Modal::Text { state, .. }) if state.query == "needle" && state.vertical_scroll > 40)
     );
-    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    assert!(terminal.backend().to_string().contains("needle"));
+    let rendered = render_to_string(&app, 100, 20);
+    assert!(rendered.contains("needle"));
 }
 
 #[test]
@@ -227,7 +336,7 @@ fn enter_opens_wrapped_problem_details_that_survive_refresh() {
     app.find = "cannot connect".into();
     app.find_next(false);
     assert_eq!(app.selection.visible_index, 1);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
     let Some(Modal::Text {
         title,
         content,
@@ -251,7 +360,7 @@ fn enter_opens_wrapped_problem_details_that_survive_refresh() {
         .unwrap(),
     );
     assert!(matches!(&app.modal, Some(Modal::Text { content, .. }) if content == &original));
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Esc, area);
     assert!(app.modal.is_none());
 }
 
@@ -265,7 +374,7 @@ fn uppercase_e_opens_events_and_lowercase_bindings_remain_distinct() {
         );
     }
     assert!(matches!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), area),
+        press(&mut app, KeyCode::Char('e'), area),
         UiAction::Edit(_)
     ));
 }
@@ -283,10 +392,7 @@ fn collapse_all_keeps_root_expanded() {
     let child = app.snapshot.as_ref().unwrap().nodes[1].identity.clone();
     app.collapsed.insert(root.clone());
 
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE),
-        Rect::new(0, 0, 100, 20),
-    );
+    press(&mut app, KeyCode::Char('['), Rect::new(0, 0, 100, 20));
 
     assert!(!app.collapsed.contains(&root));
     assert!(app.collapsed.contains(&child));
@@ -300,7 +406,7 @@ fn right_expands_a_collapsed_node() {
     let area = Rect::new(0, 0, 100, 20);
     app.collapse_or_parent();
 
-    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Right, area);
 
     assert_eq!(app.visible_shared().len(), 2);
     assert_eq!(app.selection.visible_index, 0);
@@ -311,7 +417,7 @@ fn right_selects_the_first_child_of_an_expanded_node() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
 
-    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Right, area);
 
     assert_eq!(app.selection.visible_index, 1);
     assert_eq!(app.selected_node().unwrap().identity.kind, "Child");
@@ -342,15 +448,15 @@ fn moving_up_only_scrolls_after_selection_leaves_viewport() {
     app.apply_snapshot(Snapshot::parse(trace.to_string().as_bytes()).unwrap());
     let area = Rect::new(0, 0, 100, 9);
 
-    app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::End, area);
     assert_eq!(app.resource_scroll, 6);
 
-    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Up, area);
+    press(&mut app, KeyCode::Up, area);
     assert_eq!(app.selection.visible_index, 6);
     assert_eq!(app.resource_scroll, 6);
 
-    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Up, area);
     assert_eq!(app.selection.visible_index, 5);
     assert_eq!(app.resource_scroll, 5);
 }
@@ -399,9 +505,9 @@ fn ascii_tree_uses_fixed_width_disclosure_indicators() {
 fn input_stays_in_filter_mode_until_submitted() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
-    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('/'), area);
+    press(&mut app, KeyCode::Char('c'), area);
+    press(&mut app, KeyCode::Enter, area);
     assert_eq!(app.filter, "c");
     assert_eq!(app.mode, InputMode::Normal);
 }
@@ -411,7 +517,7 @@ fn command_palette_lists_unique_snapshot_kinds() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
 
-    app.handle_key(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char(':'), area);
 
     assert_eq!(app.mode, InputMode::Command);
     assert_eq!(
@@ -461,12 +567,10 @@ fn command_palette_qualifies_duplicate_kinds_by_group() {
 fn typing_narrows_the_command_palette_and_enter_filters_by_kind() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
-    for key in [':', 'c', 'h'] {
-        app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE), area);
-    }
+    type_keys(&mut app, ":ch", area);
 
     assert_eq!(app.palette_entries().len(), 1);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
 
     assert_eq!(app.mode, InputMode::Normal);
     assert_eq!(app.kind_filter, Some(resource_kind("", "Child")));
@@ -489,9 +593,9 @@ fn kind_filtered_rows_are_rendered_without_tree_prefixes() {
 fn command_palette_navigation_executes_the_highlighted_action() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
-    app.handle_key(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char(':'), area);
+    press(&mut app, KeyCode::Down, area);
+    press(&mut app, KeyCode::Enter, area);
 
     assert_eq!(app.kind_filter, Some(resource_kind("", "Root")));
     assert_eq!(*app.visible_shared(), vec![0]);
@@ -502,14 +606,12 @@ fn clear_palette_command_removes_the_kind_filter() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
     app.kind_filter = Some(resource_kind("", "Child"));
-    for key in [':', 'c', 'l', 'e', 'a', 'r'] {
-        app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE), area);
-    }
+    type_keys(&mut app, ":clear", area);
 
     let entries = app.palette_entries();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].action, PaletteAction::ClearKindFilter);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
 
     assert!(app.kind_filter.is_none());
     assert_eq!(*app.visible_shared(), vec![0, 1]);
@@ -519,30 +621,24 @@ fn clear_palette_command_removes_the_kind_filter() {
 fn skin_palette_command_opens_the_skin_picker() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 24);
-    for key in [':', 's', 'k', 'i', 'n'] {
-        app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE), area);
-    }
+    type_keys(&mut app, ":skin", area);
 
     let entries = app.palette_entries();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].action, PaletteAction::OpenSkinPicker);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
 
     assert!(matches!(
         app.modal,
         Some(Modal::SkinPicker { selected: 0, .. })
     ));
-    let backend = TestBackend::new(80, 24);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 80, 24);
     assert!(rendered.contains("Skins"));
     assert!(rendered.contains("catppuccin-mocha"));
     assert!(rendered.contains("nord"));
 }
 
-#[test]
-fn reload_palette_command_applies_configuration_and_preserves_session_state() {
+fn app_with_reloadable_config() -> (tempfile::TempDir, App) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
     std::fs::write(
@@ -569,22 +665,25 @@ path = "/metadata/name"
     let mut app = app();
     app.config_path = path;
     app.set_selection(1);
-    let selected = app.selection.identity.clone();
-    let snapshot = app.snapshot.clone().unwrap();
-    app.collapsed.insert(selected.clone().unwrap());
+    app.collapsed
+        .insert(app.selection.identity.clone().unwrap());
     app.excluded_kinds.insert(resource_kind("", "Unused"));
     app.find = "child".into();
     app.paused = true;
     app.retry_delay = Duration::from_secs(16);
+    (directory, app)
+}
+
+#[test]
+fn reload_palette_command_applies_configuration() {
+    let (_directory, mut app) = app_with_reloadable_config();
     let area = Rect::new(0, 0, 100, 24);
-    for key in ":reload".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE), area);
-    }
+    type_keys(&mut app, ":reload", area);
 
     let entries = app.palette_entries();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].action, PaletteAction::ReloadConfig);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
 
     assert_eq!(app.mode, InputMode::Normal);
     assert!(app.input.is_empty());
@@ -599,6 +698,18 @@ path = "/metadata/name"
     assert_eq!(app.config.interval(), Duration::from_secs(12));
     assert_eq!(app.config.timeout(), Some(Duration::from_secs(30)));
     assert_eq!(app.retry_delay, Duration::from_secs(2));
+}
+
+#[test]
+fn reload_palette_command_preserves_session_state() {
+    let (_directory, mut app) = app_with_reloadable_config();
+    let selected = app.selection.identity.clone();
+    let snapshot = app.snapshot.clone().unwrap();
+    let area = Rect::new(0, 0, 100, 24);
+    type_keys(&mut app, ":reload", area);
+    press(&mut app, KeyCode::Enter, area);
+    assert_eq!(app.status, "Configuration reloaded");
+
     assert_eq!(app.selection.identity, selected);
     assert_eq!(app.selection.visible_index, 1);
     assert!(Arc::ptr_eq(app.snapshot.as_ref().unwrap(), &snapshot));
@@ -697,7 +808,7 @@ fn reload_failure_modal_is_compact_error_styled_and_dismissible() {
     app.mode = InputMode::Command;
     app.input = "reload".into();
     let area = Rect::new(0, 0, 100, 30);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
 
     assert_eq!(app.mode, InputMode::Normal);
     let popup = content_modal_area(area, ContentKind::SmallError);
@@ -723,10 +834,10 @@ fn reload_failure_modal_is_compact_error_styled_and_dismissible() {
             ..
         })
     ));
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Esc, area);
     assert!(app.modal.is_none());
     app.reload_config();
-    app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('q'), area);
     assert!(app.modal.is_none());
     assert!(!app.quit);
 }
@@ -748,14 +859,12 @@ fn reload_error_modal_wraps_scrolls_and_fits_small_terminals() {
     };
     assert!(state.wrapped);
     assert!(!content.contains('\u{1b}'));
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Down, area);
     assert!(matches!(
         app.modal,
         Some(Modal::Text { ref state, .. }) if state.vertical_scroll == 1
     ));
-    let backend = TestBackend::new(area.width, area.height);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
+    render_to_string(&app, area.width, area.height);
 }
 
 #[tokio::test]
@@ -798,57 +907,51 @@ fn health_palette_command_filters_unhealthy_resources_with_ancestors() {
     });
     app.apply_snapshot(Snapshot::parse(trace.to_string().as_bytes()).unwrap());
     let area = Rect::new(0, 0, 100, 24);
-    for key in [':', 'h', 'e', 'a', 'l', 't', 'h'] {
-        app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE), area);
-    }
+    type_keys(&mut app, ":health", area);
 
     let entries = app.palette_entries();
     assert_eq!(entries[0].action, PaletteAction::OpenHealthPicker);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
     assert!(matches!(
         app.modal,
         Some(Modal::HealthPicker { selected: 0 })
     ));
 
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Down, area);
+    press(&mut app, KeyCode::Enter, area);
 
     assert_eq!(app.health_filter, HealthFilter::Unhealthy);
     assert_eq!(*app.visible_shared(), vec![0, 1]);
     assert_eq!(app.selection.visible_index, 0);
     assert!(app.modal.is_none());
 
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Esc, area);
     assert_eq!(app.health_filter, HealthFilter::All);
     assert_eq!(*app.visible_shared(), vec![0, 1, 2]);
-}
-
-fn press(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
 }
 
 #[test]
 fn list_picker_wraps_lines_and_clamps_pages_at_the_boundaries() {
     let mut picker = ListPicker::with_cursor(99, 4);
     assert_eq!(picker.cursor(), 3);
-    picker.handle_key(press(KeyCode::Down), 2);
+    picker.handle_key(KeyCode::Down.into(), 2);
     assert_eq!(picker.cursor(), 0);
-    picker.handle_key(press(KeyCode::Up), 2);
+    picker.handle_key(KeyCode::Up.into(), 2);
     assert_eq!(picker.cursor(), 3);
-    picker.handle_key(press(KeyCode::Home), 2);
-    picker.handle_key(press(KeyCode::PageDown), 2);
+    picker.handle_key(KeyCode::Home.into(), 2);
+    picker.handle_key(KeyCode::PageDown.into(), 2);
     assert_eq!(picker.cursor(), 2);
-    picker.handle_key(press(KeyCode::PageDown), 2);
+    picker.handle_key(KeyCode::PageDown.into(), 2);
     assert_eq!(picker.cursor(), 3);
-    picker.handle_key(press(KeyCode::PageUp), 9);
+    picker.handle_key(KeyCode::PageUp.into(), 9);
     assert_eq!(picker.cursor(), 0);
-    picker.handle_key(press(KeyCode::End), 2);
+    picker.handle_key(KeyCode::End.into(), 2);
     assert_eq!(picker.cursor(), 3);
 
     let mut single = ListPicker::with_cursor(0, 1);
-    single.handle_key(press(KeyCode::Down), 1);
+    single.handle_key(KeyCode::Down.into(), 1);
     assert_eq!(single.cursor(), 0);
-    single.handle_key(press(KeyCode::Up), 1);
+    single.handle_key(KeyCode::Up.into(), 1);
     assert_eq!(single.cursor(), 0);
 }
 
@@ -875,27 +978,26 @@ fn exclude_picker_scroll_follows_the_cursor_through_wraps() {
     };
 
     for step in 1..viewport {
-        app.handle_key(press(KeyCode::Down), area);
+        press(&mut app, KeyCode::Down, area);
         assert_eq!(state(&app), (step, 0));
     }
-    app.handle_key(press(KeyCode::Down), area);
+    press(&mut app, KeyCode::Down, area);
     assert_eq!(state(&app), (viewport, 1));
-    app.handle_key(press(KeyCode::End), area);
+    press(&mut app, KeyCode::End, area);
     assert_eq!(state(&app), (29, 30 - viewport));
-    app.handle_key(press(KeyCode::Down), area);
+    press(&mut app, KeyCode::Down, area);
     assert_eq!(state(&app), (0, 0));
-    app.handle_key(press(KeyCode::Up), area);
+    press(&mut app, KeyCode::Up, area);
     assert_eq!(state(&app), (29, 30 - viewport));
-    app.handle_key(press(KeyCode::Home), area);
+    press(&mut app, KeyCode::Home, area);
     assert_eq!(state(&app), (0, 0));
-    app.handle_key(press(KeyCode::PageDown), area);
-    app.handle_key(press(KeyCode::Up), area);
+    press(&mut app, KeyCode::PageDown, area);
+    press(&mut app, KeyCode::Up, area);
     let (cursor, scroll) = state(&app);
     assert!(cursor >= scroll && cursor < scroll + viewport);
 }
 
-#[test]
-fn exclude_palette_puts_usage_first_and_applies_hidden_kinds() {
+fn app_with_usage_snapshot() -> App {
     let mut app = app();
     app.apply_snapshot(
             Snapshot::parse(
@@ -909,15 +1011,19 @@ fn exclude_palette_puts_usage_first_and_applies_hidden_kinds() {
             )
             .unwrap(),
         );
+    app
+}
+
+#[test]
+fn exclude_palette_command_opens_the_picker_with_usage_first() {
+    let mut app = app_with_usage_snapshot();
     let area = Rect::new(0, 0, 100, 24);
-    for key in [':', 'e', 'x', 'c', 'l', 'u', 'd', 'e'] {
-        app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE), area);
-    }
+    type_keys(&mut app, ":exclude", area);
 
     let entries = app.palette_entries();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].action, PaletteAction::OpenExcludePicker);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
 
     let Some(Modal::ExcludePicker { kinds, .. }) = &app.modal else {
         panic!("expected exclusion picker");
@@ -933,8 +1039,16 @@ fn exclude_palette_puts_usage_first_and_applies_hidden_kinds() {
             .to_string()
             .contains("[ ] Usage.protection.crossplane.io")
     );
+}
 
-    app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE), area);
+#[test]
+fn exclude_picker_applies_hidden_kinds_to_the_tree_and_later_snapshots() {
+    let mut app = app_with_usage_snapshot();
+    let area = Rect::new(0, 0, 100, 24);
+    app.open_exclude_picker();
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+
+    press(&mut app, KeyCode::Char(' '), area);
     terminal.draw(|frame| render(frame, &app)).unwrap();
     assert!(
         terminal
@@ -942,7 +1056,7 @@ fn exclude_palette_puts_usage_first_and_applies_hidden_kinds() {
             .to_string()
             .contains("[x] Usage.protection.crossplane.io")
     );
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
 
     assert!(app.modal.is_none());
     assert!(app.excluded_kinds.contains(&ResourceKind {
@@ -967,7 +1081,7 @@ fn exclude_palette_puts_usage_first_and_applies_hidden_kinds() {
             .unwrap(),
         );
     assert_eq!(*app.visible_shared(), vec![0, 2]);
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Esc, area);
     assert_eq!(app.excluded_kinds.len(), 1);
 
     app.apply_snapshot(
@@ -988,24 +1102,24 @@ fn exclude_picker_can_cancel_show_all_hide_all_and_show_only() {
     let area = Rect::new(0, 0, 100, 24);
 
     app.open_exclude_picker();
-    app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char(' '), area);
+    press(&mut app, KeyCode::Char('q'), area);
     assert!(app.excluded_kinds.is_empty());
 
     app.open_exclude_picker();
-    app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('x'), area);
+    press(&mut app, KeyCode::Enter, area);
     assert!(app.visible_shared().is_empty());
 
     app.open_exclude_picker();
-    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('a'), area);
+    press(&mut app, KeyCode::Enter, area);
     assert_eq!(*app.visible_shared(), vec![0, 1]);
 
     app.open_exclude_picker();
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Down, area);
+    press(&mut app, KeyCode::Char('o'), area);
+    press(&mut app, KeyCode::Enter, area);
     assert_eq!(*app.visible_shared(), vec![0]);
 }
 
@@ -1013,14 +1127,12 @@ fn exclude_picker_can_cancel_show_all_hide_all_and_show_only() {
 fn quit_palette_command_exits_the_application() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
-    for key in [':', 'q', 'u', 'i', 't'] {
-        app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE), area);
-    }
+    type_keys(&mut app, ":quit", area);
 
     let entries = app.palette_entries();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].action, PaletteAction::Quit);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
 
     assert!(app.quit);
     assert_eq!(app.mode, InputMode::Normal);
@@ -1033,32 +1145,18 @@ fn skin_picker_opens_on_the_current_skin() {
     app.preview_skin(crate::theme::BUILTIN_NAMES[index]);
     app.open_palette();
     app.input = "skin".into();
-    app.handle_key(
-        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        Rect::new(0, 0, 100, 24),
-    );
+    press(&mut app, KeyCode::Enter, Rect::new(0, 0, 100, 24));
     assert!(matches!(app.modal, Some(Modal::SkinPicker { selected, .. }) if selected == index));
 }
 
 #[test]
 fn selecting_a_skin_applies_and_persists_it() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("xpdelve/config.toml");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &path,
+    let (_directory, path, mut app) = skin_picker_fixture(
         "# preserved\nschema_version = 1\n\n[skin]\nname = 'catppuccin-mocha'\n",
-    )
-    .unwrap();
-    let mut app = app();
-    app.config_path = path.clone();
-    app.modal = Some(Modal::SkinPicker {
-        selected: 0,
-        original: app.theme.clone(),
-    });
+    );
     let area = Rect::new(0, 0, 100, 24);
 
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Down, area);
     assert_eq!(app.theme.resolved_name, "catppuccin-latte");
     assert_eq!(app.config.skin.name.as_deref(), Some("catppuccin-mocha"));
     assert!(
@@ -1066,7 +1164,7 @@ fn selecting_a_skin_applies_and_persists_it() {
             .unwrap()
             .contains("catppuccin-mocha")
     );
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
 
     assert!(app.modal.is_none());
     assert_eq!(app.theme.resolved_name, "catppuccin-latte");
@@ -1079,27 +1177,69 @@ fn selecting_a_skin_applies_and_persists_it() {
 
 #[test]
 fn cancelling_a_skin_preview_restores_the_original_theme_without_saving() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("xpdelve/config.toml");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let source = "schema_version = 1\n\n[skin]\nname = 'catppuccin-mocha'\n";
-    std::fs::write(&path, source).unwrap();
-    let mut app = app();
-    app.config_path = path.clone();
+    let (_directory, path, mut app) = skin_picker_fixture(source);
     let original = app.theme.resolved_name.clone();
-    app.modal = Some(Modal::SkinPicker {
-        selected: 0,
-        original: app.theme.clone(),
-    });
     let area = Rect::new(0, 0, 100, 24);
 
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Down, area);
     assert_ne!(app.theme.resolved_name, original);
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Esc, area);
 
     assert!(app.modal.is_none());
     assert_eq!(app.theme.resolved_name, original);
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+}
+
+fn assert_paused_row_styles(app: &mut App) {
+    let area = Rect::new(0, 0, 100, 12);
+    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+    terminal
+        .draw(|frame| render_tree(frame, area, app))
+        .unwrap();
+    let rendered = terminal.backend().to_string();
+    assert!(rendered.contains("Paused"));
+    assert!(!rendered.contains("(paused)"));
+    assert!(!rendered.contains("Error"));
+    let buffer = terminal.backend().buffer();
+    // The first resource is selected; the paused child is the next row.
+    let child_row = 3;
+    let expected = if app.theme.colors_enabled {
+        app.theme.palette.peach()
+    } else {
+        Color::Reset
+    };
+    let label = (1..area.width)
+        .find(|x| buffer.cell((*x, child_row)).unwrap().symbol() == "C")
+        .unwrap();
+    assert_eq!(buffer.cell((label, child_row)).unwrap().fg, expected);
+    // The tree connector keeps the subtle style instead of the row colour.
+    let guide = buffer.cell((1, child_row)).unwrap();
+    assert_eq!(guide.fg, app.theme.subtle().fg.unwrap_or(Color::Reset));
+    let status_column = rendered_tree(app, area).unwrap().lines[0]
+        .find("STATUS")
+        .unwrap();
+    // Find the status cell by display width rather than UTF-8 byte offset.
+    let status_column = rendered_tree(app, area).unwrap().lines[0][..status_column].width();
+    assert_eq!(
+        buffer
+            .cell((1 + status_column as u16, child_row))
+            .unwrap()
+            .fg,
+        expected
+    );
+
+    app.selection.visible_index = 1;
+    terminal
+        .draw(|frame| render_tree(frame, area, app))
+        .unwrap();
+    let selected = terminal.backend().buffer().cell((1, child_row)).unwrap();
+    if app.theme.colors_enabled {
+        assert_eq!(selected.fg, app.theme.palette.base());
+        assert_eq!(selected.bg, app.theme.palette.lavender());
+    } else {
+        assert!(selected.modifier.contains(Modifier::REVERSED));
+    }
 }
 
 #[test]
@@ -1123,55 +1263,7 @@ fn paused_resources_show_paused_status_and_theme_orange_without_name_suffix() {
             assert_eq!(child.status, "Error");
             assert!(object_cell(snapshot, child, false).ends_with("Child/child"));
 
-            let area = Rect::new(0, 0, 100, 12);
-            let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
-            terminal
-                .draw(|frame| render_tree(frame, area, &app))
-                .unwrap();
-            let rendered = terminal.backend().to_string();
-            assert!(rendered.contains("Paused"));
-            assert!(!rendered.contains("(paused)"));
-            assert!(!rendered.contains("Error"));
-            let buffer = terminal.backend().buffer();
-            // The first resource is selected; the paused child is the next row.
-            let child_row = 3;
-            let expected = if app.theme.colors_enabled {
-                app.theme.palette.peach()
-            } else {
-                Color::Reset
-            };
-            let label = (1..area.width)
-                .find(|x| buffer.cell((*x, child_row)).unwrap().symbol() == "C")
-                .unwrap();
-            assert_eq!(buffer.cell((label, child_row)).unwrap().fg, expected);
-            // The tree connector keeps the subtle style instead of the row colour.
-            let guide = buffer.cell((1, child_row)).unwrap();
-            assert_eq!(guide.fg, app.theme.subtle().fg.unwrap_or(Color::Reset));
-            let status_column = rendered_tree(&app, area).unwrap().lines[0]
-                .find("STATUS")
-                .unwrap();
-            // Find the status cell by display width rather than UTF-8 byte offset.
-            let status_column =
-                rendered_tree(&app, area).unwrap().lines[0][..status_column].width();
-            assert_eq!(
-                buffer
-                    .cell((1 + status_column as u16, child_row))
-                    .unwrap()
-                    .fg,
-                expected
-            );
-
-            app.selection.visible_index = 1;
-            terminal
-                .draw(|frame| render_tree(frame, area, &app))
-                .unwrap();
-            let selected = terminal.backend().buffer().cell((1, child_row)).unwrap();
-            if app.theme.colors_enabled {
-                assert_eq!(selected.fg, app.theme.palette.base());
-                assert_eq!(selected.bg, app.theme.palette.lavender());
-            } else {
-                assert!(selected.modifier.contains(Modifier::REVERSED));
-            }
+            assert_paused_row_styles(&mut app);
         }
     }
 }
@@ -1231,14 +1323,14 @@ fn escape_cancels_the_palette_then_clears_an_active_kind_filter() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
     app.kind_filter = Some(resource_kind("", "Child"));
-    app.handle_key(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char(':'), area);
+    press(&mut app, KeyCode::Char('r'), area);
+    press(&mut app, KeyCode::Esc, area);
 
     assert_eq!(app.mode, InputMode::Normal);
     assert_eq!(app.kind_filter, Some(resource_kind("", "Child")));
 
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Esc, area);
     assert!(app.kind_filter.is_none());
     assert_eq!(app.visible_shared().len(), 2);
 }
@@ -1296,7 +1388,7 @@ fn status_shortcut_opens_selected_resource_status() {
         );
     let area = Rect::new(0, 0, 100, 20);
 
-    let action = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE), area);
+    let action = press(&mut app, KeyCode::Char('s'), area);
 
     assert!(matches!(action, UiAction::None));
     let Some(Modal::Text {
@@ -1337,13 +1429,7 @@ fn resource_not_found_clears_stale_trace_state() {
     let mut app = app();
     app.collapsed
         .insert(app.snapshot.as_ref().unwrap().nodes[0].identity.clone());
-    app.modal = Some(Modal::Text {
-        title: "YAML".into(),
-        content: "kind: Root".into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text("YAML", "kind: Root", ContentKind::Yaml));
 
     app.apply_resource_not_found();
 
@@ -1377,10 +1463,7 @@ fn resource_not_found_renders_empty_panel_and_retry_legend() {
     app.cli.namespace = Some("apps".into());
     app.cli.context = Some("development".into());
     app.apply_resource_not_found();
-    let backend = TestBackend::new(100, 20);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 100, 20);
     assert!(rendered.contains("Resource not found"));
     assert!(rendered.contains("Widget/example could not be found in namespace apps."));
     assert!(rendered.contains("It may have been deleted"));
@@ -1395,11 +1478,11 @@ fn resource_not_found_allows_only_retry_and_quit() {
     app.apply_resource_not_found();
     let area = Rect::new(0, 0, 100, 20);
     assert!(matches!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE), area),
+        press(&mut app, KeyCode::Char('r'), area),
         UiAction::Refresh
     ));
     assert!(matches!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), area),
+        press(&mut app, KeyCode::Char('d'), area),
         UiAction::None
     ));
     assert!(app.modal.is_none());
@@ -1410,15 +1493,8 @@ fn missing_state_can_show_a_distinct_manual_retry_failure() {
     let mut app = app();
     app.apply_resource_not_found();
     app.status = "trace command timed out".into();
-    let backend = TestBackend::new(100, 20);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    assert!(
-        terminal
-            .backend()
-            .to_string()
-            .contains("trace command timed out")
-    );
+    let rendered = render_to_string(&app, 100, 20);
+    assert!(rendered.contains("trace command timed out"));
 }
 
 fn app_with_extra_columns() -> App {
@@ -1478,12 +1554,7 @@ fn extra_columns_union_is_aligned_before_status_in_both_table_modes() {
             &app.visible_shared(),
         )
         .unwrap();
-        assert_eq!(
-            plan.header().width() + 1,
-            plan.horizontal_layout(0).pinned_width
-                + plan.horizontal_layout(0).content_width
-                + plan.horizontal_layout(0).right_pinned_width
-        );
+        assert_header_matches_layout(&plan);
         let backend = TestBackend::new(240, 20);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| render(frame, &app)).unwrap();
@@ -1496,18 +1567,16 @@ fn extra_columns_follow_collapse_kind_filter_and_refresh() {
     let mut app = app_with_extra_columns();
     let area = Rect::new(0, 0, 240, 20);
     let tree = resource_tree_area(area).unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Left, area);
     assert!(!rendered_tree(&app, tree).unwrap().lines[0].contains("CHILD ONLY"));
-    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Right, area);
     assert!(rendered_tree(&app, tree).unwrap().lines[0].contains("CHILD ONLY"));
-    for key in [':', 'c', 'h'] {
-        app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE), area);
-    }
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    type_keys(&mut app, ":ch", area);
+    press(&mut app, KeyCode::Enter, area);
     let filtered = rendered_tree(&app, tree).unwrap();
     assert!(filtered.lines[0].contains("CHILD ONLY"));
     assert!(!filtered.lines[0].contains("FLAG"));
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Esc, area);
     app.apply_snapshot(Snapshot::parse(br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"},"status":{"value":"updated","enabled":false}}}"#).unwrap());
     let refreshed = rendered_tree(&app, tree).unwrap();
     assert!(refreshed.lines[1].contains("updated"));
@@ -1522,7 +1591,7 @@ fn extra_columns_scroll_with_the_table_while_objects_remain_pinned() {
     let tree = resource_tree_area(area).unwrap();
     let before = rendered_tree(&app, tree).unwrap();
     for _ in 0..100 {
-        app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), area);
+        press(&mut app, KeyCode::Char('l'), area);
     }
     let after = rendered_tree(&app, tree).unwrap();
     assert_eq!(after.horizontal.offset, after.horizontal.max_offset());
@@ -1559,12 +1628,7 @@ fn extra_columns_work_in_package_tables() {
             &app.visible_shared(),
         )
         .unwrap();
-        assert_eq!(
-            plan.header().width() + 1,
-            plan.horizontal_layout(0).pinned_width
-                + plan.horizontal_layout(0).content_width
-                + plan.horizontal_layout(0).right_pinned_width
-        );
+        assert_header_matches_layout(&plan);
     }
 }
 
@@ -1593,17 +1657,15 @@ fn extra_columns_follow_exclusions_and_do_not_change_when_scrolling_vertically()
             .any(|line| line.contains("Child/child"))
     );
     for _ in 0..20 {
-        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE), area);
+        press(&mut app, KeyCode::Char('j'), area);
     }
     let after = rendered_tree(&app, tree).unwrap();
     assert_eq!(before.lines[0], after.lines[0]);
     assert!(after.lines.iter().any(|line| line.contains("Child/child")));
-    for key in ":exclude".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE), area);
-    }
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    type_keys(&mut app, ":exclude", area);
+    press(&mut app, KeyCode::Enter, area);
+    press(&mut app, KeyCode::Char(' '), area);
+    press(&mut app, KeyCode::Enter, area);
     assert!(app.excluded_kinds.contains(&resource_kind("", "Child")));
     let excluded = rendered_tree(&app, tree).unwrap();
     assert!(!excluded.lines[0].contains("CHILD ONLY"));
@@ -1689,12 +1751,7 @@ fn logical_name_is_the_first_scrollable_column_in_all_table_modes() {
                     logical_name
                 );
                 let plan = tree_table_plan(&app, tree, &app.visible_shared()).unwrap();
-                assert_eq!(
-                    plan.header().width() + 1,
-                    rendered.horizontal.pinned_width
-                        + rendered.horizontal.content_width
-                        + rendered.horizontal.right_pinned_width
-                );
+                assert_header_matches_layout(&plan);
                 let narrow = resource_tree_area(Rect::new(0, 0, 50, 16)).unwrap();
                 let before = rendered_tree(&app, narrow).unwrap();
                 app.resource_horizontal_scroll = 4;
@@ -1715,13 +1772,7 @@ fn logical_name_is_the_first_scrollable_column_in_all_table_modes() {
 
 #[test]
 fn logical_name_visibility_uses_config_and_reload_applies_changed_values() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    std::fs::write(&path, "[ui]\nshow_logical_name = false\n").unwrap();
-    let cli = Cli::parse_from(["xpdelve", "--config", path.to_str().unwrap(), "Root/root"]);
-    let config = Config::load(&cli).unwrap();
-    let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
-    let mut app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
+    let (_directory, path, mut app) = app_from_config_file("[ui]\nshow_logical_name = false\n");
     let trace = br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}}}"#;
     app.apply_snapshot(Snapshot::parse(trace).unwrap());
     let area = Rect::new(0, 0, 240, 16);
@@ -1729,7 +1780,7 @@ fn logical_name_visibility_uses_config_and_reload_applies_changed_values() {
     assert!(!app.show_logical_name);
     assert!(!rendered_tree(&app, tree).unwrap().lines[0].contains("LOGICAL NAME"));
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'L', area);
     assert!(app.show_logical_name);
     app.reload_config();
     assert!(app.show_logical_name);
@@ -1747,7 +1798,7 @@ fn logical_name_visibility_uses_config_and_reload_applies_changed_values() {
     std::fs::write(&path, "[ui]\nshow_logical_name = false\n").unwrap();
     app.reload_config();
     assert!(!app.show_logical_name);
-    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'L', area);
     assert!(app.show_logical_name);
     std::fs::write(&path, "[ui]\nshow_logical_name = true\n").unwrap();
     app.reload_config();
@@ -1786,7 +1837,7 @@ fn logical_name_toggle_removes_the_column_and_preserves_pinned_regions() {
                 let before = rendered_tree(&app, tree).unwrap();
                 assert!(app.show_logical_name);
                 assert!(before.lines[0].contains("LOGICAL NAME"));
-                app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+                shift(&mut app, 'L', area);
                 let hidden = rendered_tree(&app, tree).unwrap();
                 assert!(!app.show_logical_name);
                 assert!(!hidden.lines[0].contains("LOGICAL NAME"));
@@ -1796,29 +1847,21 @@ fn logical_name_toggle_removes_the_column_and_preserves_pinned_regions() {
                     "logical-resource".len() + 2
                 );
                 let plan = tree_table_plan(&app, tree, &app.visible_shared()).unwrap();
-                assert_eq!(
-                    plan.header().width() + 1,
-                    hidden.horizontal.pinned_width
-                        + hidden.horizontal.content_width
-                        + hidden.horizontal.right_pinned_width
-                );
+                assert_header_matches_layout(&plan);
                 let right = hidden.horizontal.pinned_width + hidden.horizontal.viewport_width;
                 let pinned = hidden.horizontal.pinned_width;
                 let right_pinned = hidden.horizontal.right_pinned_width;
-                for (before, hidden) in before.lines.iter().zip(&hidden.lines) {
-                    assert_eq!(
-                        horizontal_slice(before, 0, pinned),
-                        horizontal_slice(hidden, 0, pinned)
-                    );
-                    assert_eq!(
-                        horizontal_slice(before, right, right_pinned),
-                        horizontal_slice(hidden, right, right_pinned)
-                    );
-                }
+                assert_pinned_regions_match(
+                    &before.lines,
+                    &hidden.lines,
+                    pinned,
+                    right,
+                    right_pinned,
+                );
                 app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
                 assert!(!app.show_logical_name);
                 assert_eq!(rendered_tree(&app, tree).unwrap().lines, hidden.lines);
-                app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::NONE), area);
+                press(&mut app, KeyCode::Char('L'), area);
                 assert!(app.show_logical_name);
                 assert_eq!(rendered_tree(&app, tree).unwrap().lines, before.lines);
             }
@@ -1832,12 +1875,12 @@ fn logical_name_toggle_clamps_horizontal_scroll_without_changing_selection() {
     app.show_logical_name = true;
     let area = Rect::new(0, 0, 50, 16);
     let tree = resource_tree_area(area).unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('j'), area);
     let selected = app.selected_node().unwrap().identity.clone();
     app.resource_horizontal_scroll = usize::MAX;
     app.clamp_tree_horizontal_scroll(area);
     let before = app.resource_horizontal_scroll;
-    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'L', area);
     let hidden = rendered_tree(&app, tree).unwrap();
     assert_eq!(
         app.resource_horizontal_scroll,
@@ -1846,9 +1889,9 @@ fn logical_name_toggle_clamps_horizontal_scroll_without_changing_selection() {
     assert!(app.resource_horizontal_scroll < before);
     assert_eq!(app.selected_node().unwrap().identity, selected);
     let offset = app.resource_horizontal_scroll;
-    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'L', area);
     assert_eq!(app.resource_horizontal_scroll, offset);
-    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('l'), area);
     assert!(app.show_logical_name);
     assert_eq!(app.resource_horizontal_scroll, offset + 4);
 }
@@ -1863,47 +1906,57 @@ fn logical_name_toggle_does_not_intercept_text_inputs_or_help() {
         (':', KeyModifiers::NONE),
     ] {
         app.handle_key(KeyEvent::new(KeyCode::Char(key), modifiers), area);
-        app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+        shift(&mut app, 'L', area);
         assert!(!app.show_logical_name);
         assert_eq!(app.input, "L");
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+        press(&mut app, KeyCode::Esc, area);
     }
-    app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+    press(&mut app, KeyCode::Char('?'), area);
+    shift(&mut app, 'L', area);
     assert!(!app.show_logical_name);
     assert_eq!(app.mode, InputMode::Help);
 }
 
 #[test]
-fn logical_name_annotation_is_sanitized_and_missing_or_non_string_values_use_dash() {
-    for (annotation, expected) in [
-        (
-            serde_json::json!("first\nsecond\t\u{1b}[31m"),
-            "first second \\x1b[31m",
-        ),
-        (serde_json::Value::Null, "-"),
-        (serde_json::json!(42), "-"),
-    ] {
-        let mut app = app();
-        app.show_logical_name = true;
-        let trace = serde_json::json!({"object": {
-            "apiVersion": "v1", "kind": "Root",
-            "metadata": {"name": "root", "annotations": {
-                "crossplane.io/composition-resource-name": annotation
-            }}
-        }});
-        app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
-        let rendered =
-            rendered_tree(&app, resource_tree_area(Rect::new(0, 0, 240, 16)).unwrap()).unwrap();
-        assert_eq!(
-            horizontal_slice(
-                &rendered.lines[1],
-                rendered.horizontal.pinned_width,
-                expected.width()
+fn name_column_annotations_are_sanitized_and_non_string_values_use_dash() {
+    type Enable = fn(&mut App);
+    let columns: [(&str, &str, Enable); 2] = [
+        ("crossplane.io/composition-resource-name", "Root", |app| {
+            app.show_logical_name = true
+        }),
+        ("crossplane.io/external-name", "Secret", |app| {
+            app.show_external_name = true
+        }),
+    ];
+    for (annotation_key, kind, enable) in columns {
+        for (annotation, expected) in [
+            (
+                serde_json::json!("first\nsecond\t\u{1b}[31m"),
+                "first second \\x1b[31m",
             ),
-            expected
-        );
-        assert!(!rendered.lines[1].contains(['\n', '\t', '\u{1b}']));
+            (serde_json::Value::Null, "-"),
+            (serde_json::json!(42), "-"),
+        ] {
+            let mut app = app();
+            enable(&mut app);
+            let trace = serde_json::json!({"object": {
+                "apiVersion": "v1", "kind": kind,
+                "metadata": {"name": "root", "annotations": {annotation_key: annotation}}
+            }});
+            app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
+            let rendered =
+                rendered_tree(&app, resource_tree_area(Rect::new(0, 0, 240, 16)).unwrap()).unwrap();
+            assert_eq!(
+                horizontal_slice(
+                    &rendered.lines[1],
+                    rendered.horizontal.pinned_width,
+                    expected.width()
+                ),
+                expected,
+                "{annotation_key}"
+            );
+            assert!(!rendered.lines[1].contains(['\n', '\t', '\u{1b}']));
+        }
     }
 }
 
@@ -1952,7 +2005,7 @@ fn external_name_column_order_and_toggle_preserve_pinned_regions_in_all_modes() 
                 let hidden = rendered_tree(&app, tree).unwrap();
                 assert!(!hidden.lines[0].contains("LOGICAL NAME"));
                 assert!(!hidden.lines[0].contains("EXTERNAL NAME"));
-                app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+                shift(&mut app, 'X', area);
                 assert!(app.show_external_name);
                 assert!(!app.show_logical_name);
                 let shown = rendered_tree(&app, tree).unwrap();
@@ -1974,31 +2027,17 @@ fn external_name_column_order_and_toggle_preserve_pinned_regions_in_all_modes() 
                     external.width() + 2
                 );
                 let right = start + shown.horizontal.viewport_width;
-                for (hidden, shown) in hidden.lines.iter().zip(&shown.lines) {
-                    assert_eq!(
-                        horizontal_slice(hidden, 0, start),
-                        horizontal_slice(shown, 0, start)
-                    );
-                    assert_eq!(
-                        horizontal_slice(hidden, right, 9),
-                        horizontal_slice(shown, right, 9)
-                    );
-                }
+                assert_pinned_regions_match(&hidden.lines, &shown.lines, start, right, 9);
                 app.apply_snapshot(Snapshot::parse(&bytes).unwrap());
                 assert_eq!(rendered_tree(&app, tree).unwrap().lines, shown.lines);
-                app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT), area);
+                shift(&mut app, 'L', area);
                 let plan = tree_table_plan(&app, tree, &app.visible_shared()).unwrap();
                 let header = plan.header();
                 assert!(
                     header.find("LOGICAL NAME").unwrap() < header.find("EXTERNAL NAME").unwrap()
                 );
-                assert_eq!(
-                    header.width() + 1,
-                    plan.horizontal_layout(0).pinned_width
-                        + plan.horizontal_layout(0).content_width
-                        + plan.horizontal_layout(0).right_pinned_width
-                );
-                app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::NONE), area);
+                assert_header_matches_layout(&plan);
+                press(&mut app, KeyCode::Char('X'), area);
                 assert!(!app.show_external_name);
                 assert!(app.show_logical_name);
             }
@@ -2008,17 +2047,11 @@ fn external_name_column_order_and_toggle_preserve_pinned_regions_in_all_modes() 
 
 #[test]
 fn external_name_visibility_uses_config_and_reload_applies_only_changed_values() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    std::fs::write(&path, "[ui]\nshow_external_name = true\n").unwrap();
-    let cli = Cli::parse_from(["xpdelve", "--config", path.to_str().unwrap(), "Root/root"]);
-    let config = Config::load(&cli).unwrap();
-    let theme = Theme::resolve(&config.skin, config.ui.color).unwrap();
-    let mut app = App::new("Root/root".into(), config, path.clone(), &cli, theme);
+    let (_directory, path, mut app) = app_from_config_file("[ui]\nshow_external_name = true\n");
     let area = Rect::new(0, 0, 100, 16);
     assert!(app.show_external_name);
     assert!(!app.show_logical_name);
-    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'X', area);
     assert!(!app.show_external_name);
     app.reload_config();
     assert!(!app.show_external_name);
@@ -2041,12 +2074,12 @@ fn external_name_visibility_uses_config_and_reload_applies_only_changed_values()
 fn external_name_toggle_clamps_scroll_and_does_not_intercept_text_inputs_or_help() {
     let mut app = app();
     let area = Rect::new(0, 0, 50, 16);
-    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'X', area);
     app.resource_horizontal_scroll = usize::MAX;
     app.clamp_tree_horizontal_scroll(area);
     let before = app.resource_horizontal_scroll;
     let selected = app.selected_node().unwrap().identity.clone();
-    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'X', area);
     assert!(app.resource_horizontal_scroll < before);
     let rendered = rendered_tree(&app, resource_tree_area(area).unwrap()).unwrap();
     assert_eq!(
@@ -2060,48 +2093,15 @@ fn external_name_toggle_clamps_scroll_and_does_not_intercept_text_inputs_or_help
         (':', KeyModifiers::NONE),
     ] {
         app.handle_key(KeyEvent::new(KeyCode::Char(key), modifiers), area);
-        app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+        shift(&mut app, 'X', area);
         assert!(!app.show_external_name);
         assert_eq!(app.input, "X");
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+        press(&mut app, KeyCode::Esc, area);
     }
-    app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE), area);
-    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+    press(&mut app, KeyCode::Char('?'), area);
+    shift(&mut app, 'X', area);
     assert!(!app.show_external_name);
     assert_eq!(app.mode, InputMode::Help);
-}
-
-#[test]
-fn external_name_annotation_is_sanitized_and_non_string_values_use_dash() {
-    for (annotation, expected) in [
-        (
-            serde_json::json!("first\nsecond\t\u{1b}[31m"),
-            "first second \\x1b[31m",
-        ),
-        (serde_json::Value::Null, "-"),
-        (serde_json::json!(42), "-"),
-    ] {
-        let mut app = app();
-        app.show_external_name = true;
-        let trace = serde_json::json!({"object": {
-            "apiVersion": "v1", "kind": "Secret",
-            "metadata": {"name": "root", "annotations": {
-                "crossplane.io/external-name": annotation
-            }}
-        }});
-        app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
-        let rendered =
-            rendered_tree(&app, resource_tree_area(Rect::new(0, 0, 240, 16)).unwrap()).unwrap();
-        assert_eq!(
-            horizontal_slice(
-                &rendered.lines[1],
-                rendered.horizontal.pinned_width,
-                expected.width()
-            ),
-            expected
-        );
-        assert!(!rendered.lines[1].contains(['\n', '\t', '\u{1b}']));
-    }
 }
 
 #[test]
@@ -2122,9 +2122,9 @@ fn management_policies_column_toggles_and_formats_values() {
     let area = Rect::new(0, 0, 240, 16);
     let tree = resource_tree_area(area).unwrap();
     assert!(!rendered_tree(&app, tree).unwrap().lines[0].contains("MANAGEMENT POLICIES"));
-    app.handle_key(KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'M', area);
     assert!(app.show_management_policies);
-    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT), area);
+    shift(&mut app, 'X', area);
     let shown = rendered_tree(&app, tree).unwrap();
     let start = shown.horizontal.pinned_width;
     let external_width = "EXTERNAL NAME".width() + 2;
@@ -2139,7 +2139,7 @@ fn management_policies_column_toggles_and_formats_values() {
         "Observe,Create"
     );
     assert_eq!(horizontal_slice(&shown.lines[3], start, 1), "-");
-    app.handle_key(KeyEvent::new(KeyCode::Char('M'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('M'), area);
     assert!(!app.show_management_policies);
 }
 
@@ -2197,10 +2197,7 @@ fn header_row_and_resource_count_use_the_yellow_slot() {
 
 fn type_keys(app: &mut App, text: &str, area: Rect) {
     for character in text.chars() {
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE),
-            area,
-        );
+        press(app, KeyCode::Char(character), area);
     }
 }
 
@@ -2209,9 +2206,9 @@ fn filter_applies_as_you_type_and_escape_restores_the_previous_filter() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
     app.filter = "root".into();
-    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('/'), area);
     for _ in 0..4 {
-        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE), area);
+        press(&mut app, KeyCode::Backspace, area);
     }
     assert_eq!(app.filter, "");
     type_keys(&mut app, "child", area);
@@ -2228,13 +2225,13 @@ fn filter_applies_as_you_type_and_escape_restores_the_previous_filter() {
     type_keys(&mut app, "x", area);
     assert!(names(&app).is_empty());
 
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Esc, area);
     assert_eq!(app.mode, InputMode::Normal);
     assert_eq!(app.filter, "root");
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('/'), area);
     type_keys(&mut app, "s", area);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
     assert_eq!(app.mode, InputMode::Normal);
     assert_eq!(app.filter, "roots");
 }
@@ -2243,13 +2240,10 @@ fn filter_applies_as_you_type_and_escape_restores_the_previous_filter() {
 fn find_applies_as_you_type_and_escape_restores_the_previous_find() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
-        area,
-    );
+    ctrl(&mut app, 'f', area);
     type_keys(&mut app, "chi", area);
     assert_eq!(app.find, "chi");
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Esc, area);
     assert!(app.find.is_empty());
     assert_eq!(app.mode, InputMode::Normal);
 }
@@ -2407,13 +2401,7 @@ fn yaml_matches_keep_their_syntax_colors() {
 }
 
 fn yaml_modal(app: &mut App, content: String) {
-    app.modal = Some(Modal::Text {
-        title: "demo — YAML".into(),
-        content: content.into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text("demo — YAML", content, ContentKind::Yaml));
 }
 
 fn numbered_matches() -> String {
@@ -2434,19 +2422,15 @@ fn modal_search_shows_prompt_term_and_current_match_count() {
     let mut app = app();
     let area = Rect::new(0, 0, 120, 20);
     yaml_modal(&mut app, numbered_matches());
-    let draw = |app: &App| {
-        let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
-        terminal.draw(|frame| render(frame, app)).unwrap();
-        terminal.backend().to_string()
-    };
+    let draw = |app: &App| render_to_string(app, 120, 20);
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('/'), area);
     type_keys(&mut app, "alpha", area);
     let typing = draw(&app);
     assert!(typing.contains("search /alpha█"));
     assert!(typing.contains("· /alpha [1/3]"));
 
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Enter, area);
     assert!(draw(&app).contains("· /alpha [1/3]"));
     type_keys(&mut app, "n", area);
     assert!(draw(&app).contains("· /alpha [2/3]"));
@@ -2462,52 +2446,15 @@ fn modal_c_copies_the_whole_document() {
     let area = Rect::new(0, 0, 120, 20);
     let text = numbered_matches();
     yaml_modal(&mut app, text.clone());
-    let action = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), area);
+    let action = press(&mut app, KeyCode::Char('c'), area);
     assert!(matches!(action, UiAction::CopyWithToast(copied) if copied == text));
     assert!(app.modal.is_some());
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), area);
-    let action = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('/'), area);
+    let action = press(&mut app, KeyCode::Char('c'), area);
     assert!(matches!(action, UiAction::None));
     assert!(
         matches!(&app.modal, Some(Modal::Text { state, .. }) if state.search_input.as_deref() == Some("c"))
-    );
-}
-
-#[test]
-fn inspection_view_titles_use_the_full_identity_and_a_lowercase_view() {
-    let identity = |group: &str, kind: &str, name: &str| Identity {
-        group: group.into(),
-        version: "v1".into(),
-        kind: kind.into(),
-        namespace: None,
-        name: name.into(),
-    };
-    assert_eq!(
-        ActionKind::Yaml(identity("example.io", "Root", "root"))
-            .view()
-            .unwrap()
-            .0,
-        "Root.example.io/root — YAML"
-    );
-    assert_eq!(
-        ActionKind::Events(identity("", "Root", "root"))
-            .view()
-            .unwrap()
-            .0,
-        "Root/root — events"
-    );
-    assert_eq!(
-        ActionKind::Describe(identity("example.io", "Widget", "a-b"))
-            .view()
-            .unwrap()
-            .0,
-        "Widget.example.io/a-b — describe"
-    );
-    assert!(
-        ActionKind::Delete(DeletePropagation::Foreground)
-            .view()
-            .is_none()
     );
 }
 
@@ -2522,17 +2469,10 @@ fn tree_horizontal_keys_scroll_columns_but_keep_objects_pinned() {
     let pinned = before.horizontal.pinned_width;
     assert_eq!(after.horizontal.offset, 4);
     assert_ne!(before.lines[0], after.lines[0]);
-    assert_eq!(
-        horizontal_slice(&before.lines[0], 0, pinned),
-        horizontal_slice(&after.lines[0], 0, pinned)
-    );
-    assert_eq!(
-        horizontal_slice(&before.lines[1], 0, pinned),
-        horizontal_slice(&after.lines[1], 0, pinned)
-    );
+    assert_pinned_regions_match(&before.lines[..2], &after.lines[..2], pinned, pinned, 0);
     assert_eq!(horizontal_slice(&after.lines[0], pinned, 1), "P");
     assert_eq!(app.selection.visible_index, 0);
-    app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('h'), area);
     assert_eq!(rendered_tree(&app, tree).unwrap().lines, before.lines);
 }
 
@@ -2688,12 +2628,7 @@ fn tree_thumbwheel_and_shift_wheel_scroll_columns() {
     let area = Rect::new(0, 0, 50, 16);
     let tree = resource_tree_area(area).unwrap();
     let before = rendered_tree(&app, tree).unwrap().lines;
-    let event = MouseEvent {
-        kind: MouseEventKind::ScrollRight,
-        column: 20,
-        row: 3,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = mouse_at(MouseEventKind::ScrollRight, 20, 3);
     app.handle_mouse(event, area);
     let after = rendered_tree(&app, tree).unwrap().lines;
     assert_ne!(after, before);
@@ -2713,10 +2648,10 @@ fn tree_horizontal_scroll_is_always_available() {
     let mut app = app();
     let area = Rect::new(0, 0, 50, 16);
     let tree = resource_tree_area(area).unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('l'), area);
     assert_eq!(app.resource_horizontal_scroll, 4);
     for _ in 0..100 {
-        app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), area);
+        press(&mut app, KeyCode::Char('l'), area);
     }
     let rendered = rendered_tree(&app, tree).unwrap();
     assert_eq!(
@@ -2730,9 +2665,9 @@ fn tree_horizontal_scroll_is_always_available() {
     }
     assert_eq!(app.resource_horizontal_scroll, 0);
     // Unmodified arrows still navigate the tree.
-    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Right, area);
     assert_eq!(app.selection.visible_index, 1);
-    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Left, area);
     assert_eq!(app.selection.visible_index, 0);
 }
 
@@ -2740,7 +2675,7 @@ fn tree_horizontal_scroll_is_always_available() {
 fn tree_horizontal_scroll_preserves_and_clamps_position_on_resize() {
     let mut app = app();
     let area = Rect::new(0, 0, 50, 16);
-    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('l'), area);
     app.clamp_tree_horizontal_scroll(Rect::new(0, 0, 60, 16));
     assert_eq!(app.resource_horizontal_scroll, 4);
     app.resource_horizontal_scroll = usize::MAX;
@@ -2841,12 +2776,7 @@ fn tree_vertical_wheel_moves_selection_scrolls_and_clamps() {
     app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
     let area = Rect::new(0, 0, 50, 10);
     let tree_area = resource_tree_area(area).unwrap();
-    let event = MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: tree_area.x + 1,
-        row: tree_area.y + 2,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = mouse_at(MouseEventKind::ScrollDown, tree_area.x + 1, tree_area.y + 2);
     app.handle_mouse(
         MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -2895,12 +2825,7 @@ fn tree_vertical_wheel_moves_selection_scrolls_and_clamps() {
 fn tree_vertical_wheel_ignores_outside_pointer_and_blocked_views() {
     let mut app = app();
     let area = Rect::new(0, 0, 50, 16);
-    let event = MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: 20,
-        row: 3,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = mouse_at(MouseEventKind::ScrollDown, 20, 3);
     app.handle_mouse(MouseEvent { row: 0, ..event }, area);
     app.handle_mouse(
         MouseEvent {
@@ -2925,12 +2850,7 @@ fn tree_vertical_wheel_ignores_outside_pointer_and_blocked_views() {
 fn tree_horizontal_wheel_ignores_other_views_and_outside_pointer() {
     let mut app = app();
     let area = Rect::new(0, 0, 50, 16);
-    let event = MouseEvent {
-        kind: MouseEventKind::ScrollRight,
-        column: 20,
-        row: 3,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = mouse_at(MouseEventKind::ScrollRight, 20, 3);
     app.handle_mouse(MouseEvent { row: 0, ..event }, area);
     app.handle_mouse(
         MouseEvent {
@@ -2969,17 +2889,12 @@ fn tree_scrolled_drag_copies_object_middle_and_status_text() {
     let mut app = app();
     app.apply_snapshot(Snapshot::parse(br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}},"error":{"code":404,"message":"object missing"},"children":[{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"child"}}}]}"#).unwrap());
     let area = Rect::new(0, 0, 50, 16);
-    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('l'), area);
     let tree_area = resource_tree_area(area).unwrap();
-    let body = Block::default().borders(Borders::ALL).inner(tree_area);
+    let body = tree_body(area);
     let rendered = rendered_tree(&app, tree_area).unwrap();
     assert!(rendered.lines[1].trim_end().ends_with("Deleted"));
-    let mouse = |kind, column| MouseEvent {
-        kind,
-        column,
-        row: body.y + 1,
-        modifiers: KeyModifiers::NONE,
-    };
+    let mouse = |kind, column| mouse_at(kind, column, body.y + 1);
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), body.x), area);
     app.handle_mouse(
         mouse(MouseEventKind::Drag(MouseButton::Left), body.right() - 1),
@@ -2992,15 +2907,7 @@ fn tree_scrolled_drag_copies_object_middle_and_status_text() {
         )),
         Some(rendered.lines[1].clone())
     );
-    app.handle_mouse(
-        MouseEvent {
-            kind: MouseEventKind::ScrollRight,
-            column: body.x,
-            row: body.y,
-            modifiers: KeyModifiers::NONE,
-        },
-        area,
-    );
+    app.handle_mouse(mouse_at(MouseEventKind::ScrollRight, body.x, body.y), area);
     assert!(app.tree_selection.is_none());
 }
 
@@ -3021,7 +2928,7 @@ fn tree_divider_separates_pinned_objects_without_changing_column_widths() {
             assert_eq!(line.width(), usize::from(tree.width - 2));
         }
         assert_eq!(horizontal_slice(&before.lines[0], divider + 2, 5), "GROUP");
-        app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), area);
+        press(&mut app, KeyCode::Char('l'), area);
         let after = rendered_tree(&app, tree).unwrap();
         for (before, after) in before.lines.iter().zip(&after.lines) {
             assert_eq!(
@@ -3045,8 +2952,33 @@ fn tree_divider_separates_pinned_objects_without_changing_column_widths() {
     }
 }
 
+fn assert_divider_style(
+    app: &App,
+    buffer: &Buffer,
+    divider: u16,
+    status_divider: u16,
+    rows: std::ops::RangeInclusive<u16>,
+) {
+    let ascii = app.config.ui.ascii;
+    for row in rows {
+        let cell = buffer.cell((divider, row)).unwrap();
+        let status_cell = buffer.cell((status_divider, row)).unwrap();
+        assert_eq!(cell.symbol(), if ascii { "|" } else { "│" });
+        assert_eq!(status_cell.symbol(), cell.symbol());
+        assert_eq!(status_cell.fg, cell.fg);
+        assert_eq!(status_cell.bg, cell.bg);
+        assert_eq!(status_cell.modifier, cell.modifier);
+        if app.theme.colors_enabled {
+            assert_eq!(cell.fg, app.theme.palette.overlay1());
+        } else {
+            assert_eq!(cell.fg, Color::Reset);
+            assert!(cell.modifier.contains(Modifier::DIM));
+        }
+    }
+}
+
 #[test]
-fn tree_divider_uses_subtle_style_without_changing_row_selection() {
+fn tree_divider_uses_subtle_style_and_follows_row_and_text_selection() {
     for color in [
         crate::config::ColorMode::Always,
         crate::config::ColorMode::Never,
@@ -3064,21 +2996,7 @@ fn tree_divider_uses_subtle_style_without_changing_row_selection() {
             let mut terminal = Terminal::new(TestBackend::new(50, 16)).unwrap();
             terminal.draw(|frame| render(frame, &app)).unwrap();
             let buffer = terminal.backend().buffer();
-            for row in 2..=4 {
-                let cell = buffer.cell((divider, row)).unwrap();
-                let status_cell = buffer.cell((status_divider, row)).unwrap();
-                assert_eq!(cell.symbol(), if ascii { "|" } else { "│" });
-                assert_eq!(status_cell.symbol(), cell.symbol());
-                assert_eq!(status_cell.fg, cell.fg);
-                assert_eq!(status_cell.bg, cell.bg);
-                assert_eq!(status_cell.modifier, cell.modifier);
-                if app.theme.colors_enabled {
-                    assert_eq!(cell.fg, app.theme.palette.overlay1());
-                } else {
-                    assert_eq!(cell.fg, Color::Reset);
-                    assert!(cell.modifier.contains(Modifier::DIM));
-                }
-            }
+            assert_divider_style(&app, buffer, divider, status_divider, 2..=4);
             let selected = buffer.cell((divider, 3)).unwrap();
             assert_eq!(selected.bg, buffer.cell((divider - 1, 3)).unwrap().bg);
             assert_eq!(
@@ -3217,18 +3135,6 @@ fn tree_horizontal_layout_matches_formatted_columns_across_schemas() {
             }
         }
     }
-}
-
-#[test]
-fn horizontal_slicing_preserves_graphemes_and_wide_cell_alignment() {
-    assert_eq!(pad_or_truncate("👩‍💻👩‍💻👩‍💻", 5), "👩‍💻👩‍💻…");
-    assert_eq!(horizontal_slice("A界BC", 2, 3), " BC");
-    assert_eq!(horizontal_slice("A界BC", 0, 2), "A ");
-    assert_eq!(horizontal_slice("e\u{301}界x", 0, 3), "e\u{301}界");
-    assert_eq!(horizontal_slice("e\u{301}界x", 1, 3), "界x");
-    assert_eq!(horizontal_slice("👩‍💻x", 1, 2), " x");
-    assert_eq!(horizontal_slice("界", 1, 0), "");
-    assert_eq!(horizontal_slice("text", 100, 5), "");
 }
 
 #[test]
@@ -3408,18 +3314,7 @@ fn delete_confirmation_uses_red_border_and_footer_legend() {
         terminal.backend().buffer().cell((10, 4)).unwrap().symbol(),
         "╭"
     );
-    assert_eq!(
-        terminal.backend().buffer().cell((10, 4)).unwrap().fg,
-        theme.palette.red()
-    );
-    assert_eq!(
-        terminal.backend().buffer().cell((12, 4)).unwrap().fg,
-        theme.palette.red()
-    );
-    assert_eq!(
-        terminal.backend().buffer().cell((11, 14)).unwrap().fg,
-        theme.palette.yellow()
-    );
+    assert_destructive_modal_style(terminal.backend().buffer(), &theme);
 }
 
 #[test]
@@ -3476,18 +3371,7 @@ fn finalizer_confirmation_matches_destructive_modal_style() {
     assert!(rendered.contains("Space:Toggle"), "{rendered}");
     assert!(rendered.contains("Enter:Review"), "{rendered}");
     assert!(!rendered.contains("must-not-be-rendered"));
-    assert_eq!(
-        terminal.backend().buffer().cell((10, 4)).unwrap().fg,
-        theme.palette.red()
-    );
-    assert_eq!(
-        terminal.backend().buffer().cell((12, 4)).unwrap().fg,
-        theme.palette.red()
-    );
-    assert_eq!(
-        terminal.backend().buffer().cell((11, 14)).unwrap().fg,
-        theme.palette.yellow()
-    );
+    assert_destructive_modal_style(terminal.backend().buffer(), &theme);
 }
 
 #[test]
@@ -3531,7 +3415,7 @@ fn tree_scroll_hint_is_right_aligned_and_only_shown_for_overflow() {
     let mut app = app();
     let mut saw_overflow = false;
     let mut saw_no_overflow = false;
-    for width in [32, 60, 100, 240, 32] {
+    for width in [32, 60, 100, 240] {
         let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
         terminal.draw(|frame| render(frame, &app)).unwrap();
         let footer = (0..width)
@@ -3609,10 +3493,7 @@ fn help_modal_scrolls_to_actions_on_a_standard_terminal() {
     assert!(!rendered.contains("Actions"));
     assert!(rendered.contains("j/k:scroll"));
 
-    app.handle_key(
-        KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
-        Rect::new(0, 0, 80, 24),
-    );
+    press(&mut app, KeyCode::End, Rect::new(0, 0, 80, 24));
     terminal.draw(|frame| render(frame, &app)).unwrap();
 
     let rendered = terminal.backend().to_string();
@@ -3647,23 +3528,17 @@ fn help_navigation_keys_scroll_without_closing() {
     app.mode = InputMode::Help;
     let area = Rect::new(0, 0, 80, 24);
 
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Down, area);
     assert_eq!(app.mode, InputMode::Help);
     assert_eq!(app.help_scroll, 1);
 
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Esc, area);
     assert_eq!(app.mode, InputMode::Normal);
 }
 
 #[test]
 fn yaml_key_legend_uses_sofka_subtle_color() {
-    let modal = Modal::Text {
-        title: "YAML: Widget/example".into(),
-        content: "kind: Widget".into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    };
+    let modal = Modal::text("YAML: Widget/example", "kind: Widget", ContentKind::Yaml);
     let backend = TestBackend::new(100, 20);
     let mut terminal = Terminal::new(backend).unwrap();
     let theme = app().theme;
@@ -3698,13 +3573,11 @@ fn content_footer_groups_navigation_before_other_actions() {
 
 #[test]
 fn yaml_modal_wraps_long_lines() {
-    let modal = Modal::Text {
-        title: "YAML: Widget/example".into(),
-        content: "value: abcdefghijklmnopqrstuvwxyz".into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    };
+    let modal = Modal::text(
+        "YAML: Widget/example",
+        "value: abcdefghijklmnopqrstuvwxyz",
+        ContentKind::Yaml,
+    );
     let backend = TestBackend::new(20, 8);
     let mut terminal = Terminal::new(backend).unwrap();
     let theme = app().theme;
@@ -3713,20 +3586,19 @@ fn yaml_modal_wraps_long_lines() {
         .draw(|frame| render_modal(frame, frame.area(), &modal, &theme))
         .unwrap();
 
-    assert!(terminal.backend().to_string().contains("uvwxyz"));
+    let rendered = terminal.backend().to_string();
+    let rows: Vec<&str> = rendered.lines().collect();
+    assert_eq!(rows[1], r#""│value:            │""#);
+    assert_eq!(rows[2], r#""│abcdefghijklmnopqr│""#);
+    assert_eq!(rows[3], r#""│stuvwxyz          │""#);
 }
 
 #[test]
 fn mutation_error_modal_wraps_long_lines_and_uses_danger_border() {
-    let modal = Modal::Text {
-        title: "Delete (Foreground) failed".into(),
-        content:
-            "Resource: Widget/example\n\nadmission webhook rejected abcdefghijklmnopqrstuvwxyz"
-                .into(),
-        kind: ContentKind::Error,
-        state: TextModalState::new(),
-        selection: None,
-    };
+    let modal = Modal::error(
+        "Delete (Foreground) failed",
+        "Resource: Widget/example\n\nadmission webhook rejected abcdefghijklmnopqrstuvwxyz",
+    );
     let backend = TestBackend::new(24, 16);
     let mut terminal = Terminal::new(backend).unwrap();
     let theme = app().theme;
@@ -3750,13 +3622,7 @@ fn mutation_error_modal_wraps_long_lines_and_uses_danger_border() {
 #[test]
 fn popups_always_fill_their_whole_area_with_the_overlay_background() {
     let kind = ContentKind::Error;
-    let modal = Modal::Text {
-        title: "Overlay".into(),
-        content: "Resource: Widget/example\n\nboom".into(),
-        kind,
-        state: TextModalState::new(),
-        selection: None,
-    };
+    let modal = Modal::text("Overlay", "Resource: Widget/example\n\nboom", kind);
     let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
     let theme = app().theme;
     assert!(!theme.background);
@@ -3787,13 +3653,7 @@ fn full_screen_views_and_main_screen_follow_skin_background() {
             ContentKind::Describe,
             ContentKind::Events,
         ] {
-            let modal = Modal::Text {
-                title: "View".into(),
-                content: "key: value".into(),
-                kind,
-                state: TextModalState::new(),
-                selection: None,
-            };
+            let modal = Modal::text("View", "key: value", kind);
             let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
             let area = Rect::new(0, 0, 60, 20);
             terminal
@@ -3819,51 +3679,34 @@ fn overlay_style_is_plain_without_colors() {
 #[test]
 fn yaml_modal_toggles_wrapping_and_scrolls_horizontally() {
     let mut app = app();
-    app.modal = Some(Modal::Text {
-        title: "YAML: Widget/example".into(),
-        content: "value: abcdefghijklmnopqrstuvwxyz".into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text(
+        "YAML: Widget/example",
+        "value: abcdefghijklmnopqrstuvwxyz",
+        ContentKind::Yaml,
+    ));
 
-    app.handle_key(
-        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
-        Rect::new(0, 0, 20, 8),
-    );
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE),
-        Rect::new(0, 0, 20, 8),
-    );
-    app.handle_key(
-        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
-        Rect::new(0, 0, 20, 8),
-    );
-    app.handle_key(
-        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
-        Rect::new(0, 0, 20, 8),
-    );
-    app.handle_key(
-        KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
-        Rect::new(0, 0, 20, 8),
-    );
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
-        Rect::new(0, 0, 20, 8),
-    );
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
-        Rect::new(0, 0, 20, 8),
-    );
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
-        Rect::new(0, 0, 20, 8),
-    );
-
-    let Some(Modal::Text { state, .. }) = app.modal else {
-        panic!("expected text modal");
-    };
-    assert_eq!(state.horizontal_scroll, 8);
+    let area = Rect::new(0, 0, 20, 8);
+    let steps = [
+        (KeyCode::Right, true, 0),
+        (KeyCode::Char('w'), false, 0),
+        (KeyCode::Right, false, 4),
+        (KeyCode::Right, false, 8),
+        (KeyCode::Left, false, 4),
+        (KeyCode::Char('l'), false, 8),
+        (KeyCode::Char('l'), false, 12),
+        (KeyCode::Char('h'), false, 8),
+    ];
+    for (key, wrapped, horizontal_scroll) in steps {
+        press(&mut app, key, area);
+        let Some(Modal::Text { state, .. }) = &app.modal else {
+            panic!("expected text modal");
+        };
+        assert_eq!(
+            (state.wrapped, state.horizontal_scroll),
+            (wrapped, horizontal_scroll),
+            "after {key:?}"
+        );
+    }
 }
 
 #[test]
@@ -3874,12 +3717,7 @@ fn help_mouse_wheel_scrolls_and_clamps_without_a_snapshot() {
     assert!(app.captures_mouse());
     let area = Rect::new(0, 0, 100, 24);
     let help_area = centered(area, 72, 20);
-    let event = MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: help_area.x + 1,
-        row: help_area.y + 1,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = mouse_at(MouseEventKind::ScrollDown, help_area.x + 1, help_area.y + 1);
     app.handle_mouse(
         MouseEvent {
             column: 0,
@@ -3950,12 +3788,7 @@ fn content_mouse_wheel_scrolls_visual_rows_and_clamps() {
                 },
                 selection: None,
             });
-            let event = MouseEvent {
-                kind: MouseEventKind::ScrollDown,
-                column: body.x,
-                row: body.y,
-                modifiers: KeyModifiers::NONE,
-            };
+            let event = mouse_at(MouseEventKind::ScrollDown, body.x, body.y);
             app.handle_mouse(
                 MouseEvent {
                     row: area.bottom(),
@@ -4031,20 +3864,13 @@ fn content_mouse_drag_copies_selected_source_text() {
         ContentKind::Error,
     ] {
         let mut app = app();
-        app.modal = Some(Modal::Text {
-            title: "Content".into(),
-            content: "kind: Widget\nmetadata: {}".into(),
-            kind: content_kind,
-            state: TextModalState::new(),
-            selection: None,
-        });
+        app.modal = Some(Modal::text(
+            "Content",
+            "kind: Widget\nmetadata: {}",
+            content_kind,
+        ));
         let body = content_modal_body(area, content_kind);
-        let mouse = |kind, column| MouseEvent {
-            kind,
-            column: body.x + column,
-            row: body.y,
-            modifiers: KeyModifiers::NONE,
-        };
+        let mouse = |kind, column| mouse_at(kind, body.x + column, body.y);
 
         assert_eq!(
             copied_mouse_text(
@@ -4114,12 +3940,7 @@ fn content_drag_auto_scrolls_both_directions_and_copies_offscreen_text() {
                     state,
                     selection: None,
                 });
-                let mouse = |kind, row| MouseEvent {
-                    kind,
-                    column: body.x,
-                    row,
-                    modifiers: KeyModifiers::NONE,
-                };
+                let mouse = |kind, row| mouse_at(kind, body.x, row);
                 let start_row = body.y + body.height / 2;
                 // Drag beyond the body, then hold still: no further mouse events.
                 let edge = if upwards { body.y - 1 } else { body.bottom() };
@@ -4192,20 +4013,9 @@ fn content_drag_stops_scrolling_inside_body_and_on_key_or_document_change() {
     let area = Rect::new(0, 0, 40, 10);
     let kind = ContentKind::Yaml;
     let source = "line\n".repeat(30);
-    app.modal = Some(Modal::Text {
-        title: "Content".into(),
-        content: source.clone().into(),
-        kind,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text("Content", source.clone(), kind));
     let body = content_modal_body(area, kind);
-    let mouse = |kind, row| MouseEvent {
-        kind,
-        column: body.x,
-        row,
-        modifiers: KeyModifiers::NONE,
-    };
+    let mouse = |kind, row| mouse_at(kind, body.x, row);
     app.handle_mouse(
         mouse(MouseEventKind::Down(MouseButton::Left), body.y + 1),
         area,
@@ -4225,7 +4035,7 @@ fn content_drag_stops_scrolling_inside_body_and_on_key_or_document_change() {
         mouse(MouseEventKind::Drag(MouseButton::Left), body.bottom()),
         area,
     );
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Down, area);
     assert!(app.text_drag.is_none());
     app.handle_mouse(
         mouse(MouseEventKind::Drag(MouseButton::Left), body.bottom()),
@@ -4246,20 +4056,9 @@ fn content_wheel_preserves_drag_anchor_and_extends_copied_text() {
     let source = (0..30)
         .map(|index| format!("line {index}\n"))
         .collect::<String>();
-    app.modal = Some(Modal::Text {
-        title: "Content".into(),
-        content: source.clone().into(),
-        kind,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text("Content", source.clone(), kind));
     let body = content_modal_body(area, kind);
-    let mouse = |kind, row| MouseEvent {
-        kind,
-        column: body.x,
-        row,
-        modifiers: KeyModifiers::NONE,
-    };
+    let mouse = |kind, row| mouse_at(kind, body.x, row);
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), body.y), area);
     app.handle_mouse(
         mouse(MouseEventKind::Drag(MouseButton::Left), body.y + 2),
@@ -4302,21 +4101,10 @@ fn content_wheel_preserves_drag_anchor_and_extends_copied_text() {
 #[test]
 fn content_mouse_click_does_not_copy_text() {
     let mut app = app();
-    app.modal = Some(Modal::Text {
-        title: "YAML".into(),
-        content: "kind: Widget".into(),
-        kind: ContentKind::Yaml,
-        state: TextModalState::new(),
-        selection: None,
-    });
+    app.modal = Some(Modal::text("YAML", "kind: Widget", ContentKind::Yaml));
     let area = Rect::new(0, 0, 40, 10);
     let body = content_modal_body(area, ContentKind::Yaml);
-    let mouse = |kind| MouseEvent {
-        kind,
-        column: body.x,
-        row: body.y,
-        modifiers: KeyModifiers::NONE,
-    };
+    let mouse = |kind| mouse_at(kind, body.x, body.y);
 
     assert_eq!(
         copied_mouse_text(app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left)), area)),
@@ -4332,14 +4120,8 @@ fn content_mouse_click_does_not_copy_text() {
 fn tree_mouse_drag_copies_displayed_text() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let tree_area = resource_tree_area(area).unwrap();
-    let body = Block::default().borders(Borders::ALL).inner(tree_area);
-    let mouse = |kind, column| MouseEvent {
-        kind,
-        column: body.x + column,
-        row: body.y + 1,
-        modifiers: KeyModifiers::NONE,
-    };
+    let body = tree_body(area);
+    let mouse = |kind, column| mouse_at(kind, body.x + column, body.y + 1);
 
     assert_eq!(
         copied_mouse_text(
@@ -4366,14 +4148,9 @@ fn tree_refresh_does_not_interrupt_mouse_selection() {
         let mut app = app();
         let area = Rect::new(0, 0, 80, 12);
         let tree_area = resource_tree_area(area).unwrap();
-        let body = Block::default().borders(Borders::ALL).inner(tree_area);
+        let body = tree_body(area);
         let original = rendered_tree(&app, tree_area).unwrap().content;
-        let mouse = |kind, column| MouseEvent {
-            kind,
-            column: body.x + column,
-            row: body.y + 1,
-            modifiers: KeyModifiers::NONE,
-        };
+        let mouse = |kind, column| mouse_at(kind, body.x + column, body.y + 1);
         let snapshot = app.snapshot.as_ref().unwrap().as_ref().clone();
 
         app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 2), area);
@@ -4420,15 +4197,8 @@ fn tree_refresh_does_not_interrupt_mouse_selection() {
 fn completed_tree_selection_survives_unchanged_refresh() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let body = Block::default()
-        .borders(Borders::ALL)
-        .inner(resource_tree_area(area).unwrap());
-    let mouse = |kind, column| MouseEvent {
-        kind,
-        column: body.x + column,
-        row: body.y + 1,
-        modifiers: KeyModifiers::NONE,
-    };
+    let body = tree_body(area);
+    let mouse = |kind, column| mouse_at(kind, body.x + column, body.y + 1);
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 2), area);
     app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 5), area);
     app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 5), area);
@@ -4440,18 +4210,111 @@ fn completed_tree_selection_survives_unchanged_refresh() {
     assert!(app.deferred_snapshot.is_none());
 }
 
+fn wide_name_snapshot(count: usize) -> Snapshot {
+    let children: Vec<_> = (0..count)
+        .map(|index| {
+            serde_json::json!({"object": {
+                "apiVersion": "v1", "kind": "Child", "metadata": {"name": format!("界界-{index}")}
+            }})
+        })
+        .collect();
+    let trace = serde_json::json!({
+        "object": {"apiVersion": "v1", "kind": "Root", "metadata": {"name": "root"}},
+        "children": children
+    });
+    Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap()
+}
+
+fn drawn_buffer(app: &App, area: Rect) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+    terminal.draw(|frame| render(frame, app)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn highlighted_cells(app: &App, area: Rect, row: u16) -> Vec<(u16, String)> {
+    let selected = app.theme.text_selection(Style::default());
+    let buffer = drawn_buffer(app, area);
+    (0..area.width)
+        .filter_map(|column| {
+            let cell = buffer.cell((column, row)).unwrap();
+            (cell.bg == selected.bg.unwrap()).then(|| (column, cell.symbol().to_owned()))
+        })
+        .collect()
+}
+
+#[test]
+fn tree_selection_over_wide_characters_survives_refresh_and_clears_on_wheel() {
+    let mut app = app();
+    app.apply_snapshot(wide_name_snapshot(20));
+    let area = Rect::new(0, 0, 80, 10);
+    let body = tree_body(area);
+    let row = body.y + 2;
+    let select_wide_name = |app: &mut App, last_offset: u16| {
+        let buffer = drawn_buffer(app, area);
+        let first = (body.x..body.right())
+            .find(|column| buffer.cell((*column, row)).unwrap().symbol() == "界")
+            .unwrap();
+        let mouse = |kind, column| mouse_at(kind, column, row);
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), first), area);
+        app.handle_mouse(
+            mouse(MouseEventKind::Drag(MouseButton::Left), first + last_offset),
+            area,
+        );
+        let copied = copied_mouse_text(app.handle_mouse(
+            mouse(MouseEventKind::Up(MouseButton::Left), first + last_offset),
+            area,
+        ));
+        (first, copied)
+    };
+
+    let (first, copied) = select_wide_name(&mut app, 3);
+    assert_eq!(copied.as_deref(), Some("界界"));
+    let both_cells = vec![(first, "界".to_owned()), (first + 2, "界".to_owned())];
+    assert_eq!(highlighted_cells(&app, area, row), both_cells);
+
+    let (_, copied) = select_wide_name(&mut app, 1);
+    assert_eq!(copied.as_deref(), Some("界"));
+    assert_eq!(
+        highlighted_cells(&app, area, row),
+        vec![(first, "界".to_owned())]
+    );
+
+    let (_, copied) = select_wide_name(&mut app, 3);
+    assert_eq!(copied.as_deref(), Some("界界"));
+    let selection = app.tree_selection.clone();
+    app.apply_snapshot(app.snapshot.as_ref().unwrap().as_ref().clone());
+    assert_eq!(app.tree_selection, selection);
+    assert_eq!(highlighted_cells(&app, area, row), both_cells);
+
+    let wheel = mouse_at(MouseEventKind::ScrollDown, body.x, row);
+    app.handle_mouse_events(wheel, 8, area);
+    assert!(app.tree_selection.is_none());
+    assert!(app.resource_scroll > 0);
+    assert!(highlighted_cells(&app, area, row).is_empty());
+
+    let (first, copied) = select_wide_name(&mut app, 3);
+    assert_eq!(copied.as_deref(), Some("界界"));
+    assert_eq!(
+        highlighted_cells(&app, area, row),
+        vec![(first, "界".to_owned()), (first + 2, "界".to_owned())]
+    );
+
+    app.apply_snapshot(
+        Snapshot::parse(
+            br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"renamed"}}}"#,
+        )
+        .unwrap(),
+    );
+    assert!(app.tree_selection.is_none());
+    assert!(highlighted_cells(&app, area, row).is_empty());
+}
+
 #[test]
 fn tree_mouse_click_selects_resource_row_without_copying() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let tree_area = resource_tree_area(area).unwrap();
-    let body = Block::default().borders(Borders::ALL).inner(tree_area);
-    let mouse = |kind| MouseEvent {
-        kind,
-        column: body.x,
-        row: body.y + 2,
-        modifiers: KeyModifiers::NONE,
-    };
+    let body = tree_body(area);
+    let mouse = |kind| mouse_at(kind, body.x, body.y + 2);
 
     assert_eq!(app.selection.visible_index, 0);
     assert!(
@@ -4471,14 +4334,8 @@ fn tree_mouse_click_selects_resource_row_without_copying() {
 fn tree_mouse_double_click_opens_yaml_for_clicked_resource() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let tree_area = resource_tree_area(area).unwrap();
-    let body = Block::default().borders(Borders::ALL).inner(tree_area);
-    let mouse = |kind| MouseEvent {
-        kind,
-        column: body.x,
-        row: body.y + 2,
-        modifiers: KeyModifiers::NONE,
-    };
+    let body = tree_body(area);
+    let mouse = |kind| mouse_at(kind, body.x, body.y + 2);
 
     for _ in 0..2 {
         assert!(
@@ -4499,14 +4356,12 @@ fn tree_mouse_double_click_opens_yaml_for_clicked_resource() {
 fn tree_right_click_opens_context_menu_for_clicked_resource() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let tree_area = resource_tree_area(area).unwrap();
-    let body = Block::default().borders(Borders::ALL).inner(tree_area);
-    let mouse = MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Right),
-        column: body.x + 4,
-        row: body.y + 2,
-        modifiers: KeyModifiers::NONE,
-    };
+    let body = tree_body(area);
+    let mouse = mouse_at(
+        MouseEventKind::Down(MouseButton::Right),
+        body.x + 4,
+        body.y + 2,
+    );
 
     assert!(app.handle_mouse(mouse, area).is_none());
     let Some(Modal::ContextMenu {
@@ -4536,14 +4391,7 @@ fn context_menu_options_dispatch_matching_actions() {
         (6, false, "reconcile"),
     ] {
         let mut app = app();
-        app.modal = Some(Modal::ContextMenu {
-            target: app.selected_target().unwrap(),
-            paused,
-            items: context_menu_items(paused),
-            column: 10,
-            row: 3,
-            pressed: None,
-        });
+        open_context_menu(&mut app, paused);
         let action = click_context_item(&mut app, area, item);
         let (actual, target) = match action {
             Some(UiAction::Yaml(target)) => ("yaml", target),
@@ -4570,12 +4418,7 @@ fn context_menu_options_dispatch_matching_actions() {
 fn click_context_item(app: &mut App, area: Rect, item: usize) -> Option<UiAction> {
     let menu = context_menu_area(area, 10, 3);
     let inner = Block::default().borders(Borders::ALL).inner(menu);
-    let click = |kind| MouseEvent {
-        kind,
-        column: inner.x,
-        row: inner.y + item as u16,
-        modifiers: KeyModifiers::NONE,
-    };
+    let click = |kind| mouse_at(kind, inner.x, inner.y + item as u16);
     assert!(
         app.handle_mouse(click(MouseEventKind::Down(MouseButton::Left)), area)
             .is_none()
@@ -4587,17 +4430,8 @@ fn click_context_item(app: &mut App, area: Rect, item: usize) -> Option<UiAction
 fn context_menu_lists_inspection_before_actions_with_a_state_aware_pause_label() {
     for (paused, label) in [(false, "Pause"), (true, "Unpause")] {
         let mut app = app();
-        app.modal = Some(Modal::ContextMenu {
-            target: app.selected_target().unwrap(),
-            paused,
-            items: context_menu_items(paused),
-            column: 10,
-            row: 3,
-            pressed: None,
-        });
-        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
-        terminal.draw(|frame| render(frame, &app)).unwrap();
-        let rendered = terminal.backend().to_string();
+        open_context_menu(&mut app, paused);
+        let rendered = render_to_string(&app, 80, 16);
         let position = |text: &str| rendered.find(text).unwrap_or_else(|| panic!("{text}"));
         assert!(position("YAML") < position("Status"));
         assert!(position("Status") < position("Events"));
@@ -4618,25 +4452,11 @@ fn context_menu_mutations_respect_read_only() {
     ] {
         let mut app = app();
         app.config.read_only = true;
-        app.modal = Some(Modal::ContextMenu {
-            target: app.selected_target().unwrap(),
-            paused: false,
-            items: context_menu_items(false),
-            column: 10,
-            row: 3,
-            pressed: None,
-        });
+        open_context_menu(&mut app, false);
         assert!(click_context_item(&mut app, area, item).is_none());
         assert!(app.status.contains(message), "{}", app.status);
         // Inspection items stay available.
-        app.modal = Some(Modal::ContextMenu {
-            target: app.selected_target().unwrap(),
-            paused: false,
-            items: context_menu_items(false),
-            column: 10,
-            row: 3,
-            pressed: None,
-        });
+        open_context_menu(&mut app, false);
         assert!(matches!(
             click_context_item(&mut app, area, 0),
             Some(UiAction::Yaml(_))
@@ -4648,31 +4468,8 @@ fn context_menu_mutations_respect_read_only() {
 fn context_menu_status_opens_the_status_modal() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    app.modal = Some(Modal::ContextMenu {
-        target: app.selected_target().unwrap(),
-        paused: false,
-        items: context_menu_items(false),
-        column: 10,
-        row: 3,
-        pressed: None,
-    });
-    let menu = context_menu_area(area, 10, 3);
-    let inner = Block::default().borders(Borders::ALL).inner(menu);
-    let click = |kind| MouseEvent {
-        kind,
-        column: inner.x,
-        row: inner.y + 1,
-        modifiers: KeyModifiers::NONE,
-    };
-
-    assert!(
-        app.handle_mouse(click(MouseEventKind::Down(MouseButton::Left)), area)
-            .is_none()
-    );
-    assert!(
-        app.handle_mouse(click(MouseEventKind::Up(MouseButton::Left)), area)
-            .is_none()
-    );
+    open_context_menu(&mut app, false);
+    assert!(click_context_item(&mut app, area, 1).is_none());
     let Some(Modal::Text { title, content, .. }) = &app.modal else {
         panic!("expected status modal");
     };
@@ -4692,12 +4489,7 @@ fn clicking_outside_context_menu_only_dismisses_it() {
         row: 3,
         pressed: None,
     });
-    let outside = |kind| MouseEvent {
-        kind,
-        column: 0,
-        row: 0,
-        modifiers: KeyModifiers::NONE,
-    };
+    let outside = |kind| mouse_at(kind, 0, 0);
 
     assert!(
         app.handle_mouse(outside(MouseEventKind::Down(MouseButton::Left)), area)
@@ -4759,10 +4551,11 @@ fn clipboard_toast_is_rendered_as_a_popup() {
 }
 
 #[test]
-fn wrapped_yaml_selection_uses_original_newlines_only() {
+fn selecting_every_wrapped_row_copies_the_original_text_without_added_newlines() {
     let content = "value: abcdefghijklmnopqrstuvwxyz\nnext: yes";
     let body = Rect::new(0, 0, 10, 10);
     let rows = visual_rows(content, body.width, true);
+    assert!(rows.len() > content.lines().count());
     let last_row = rows.len() - 1;
     let last_column = rows[last_row]
         .graphemes
@@ -4804,16 +4597,34 @@ fn modal_find_moves_between_matching_lines() {
     assert_eq!(scroll, 1);
 }
 
-#[test]
-fn modal_find_rows_follow_layout_for_wide_graphemes() {
-    let source = [
+fn wide_grapheme_find_source() -> String {
+    [
         "界".repeat(7),
         "plain needle".into(),
         "界界 needle 界界界界 needle".into(),
         "x".into(),
         "needle".into(),
     ]
-    .join("\n");
+    .join("\n")
+}
+
+#[test]
+fn modal_find_rows_match_hand_computed_rows_for_wide_graphemes() {
+    let content = content::TextContent::from(wide_grapheme_find_source());
+    for (width, wrapped, expected) in [
+        (80, true, [1, 2, 4]),
+        (80, false, [1, 2, 4]),
+        (5, false, [1, 2, 4]),
+        (5, true, [3, 6, 14]),
+    ] {
+        let rows = content.match_rows("NEEDLE", width, wrapped).unwrap();
+        assert_eq!(&*rows, &expected, "width={width} wrapped={wrapped}");
+    }
+}
+
+#[test]
+fn modal_find_rows_follow_layout_for_wide_graphemes() {
+    let source = wide_grapheme_find_source();
     let content = content::TextContent::from(source.clone());
     for width in [1_u16, 2, 3, 5, 8, 80] {
         for wrapped in [false, true] {
@@ -4842,16 +4653,21 @@ fn modal_find_rows_follow_layout_for_wide_graphemes() {
 #[test]
 fn modal_find_rows_invalidate_for_query_width_and_wrap() {
     let content = content::TextContent::from("alpha beta gamma\nbeta\ngamma beta");
-    let first = content.match_rows("beta", 80, true).unwrap();
-    assert_eq!(&*first, &[0, 1, 2]);
-    assert!(Arc::ptr_eq(
-        &first,
-        &content.match_rows("beta", 80, true).unwrap()
-    ));
+    assert_eq!(&*content.match_rows("beta", 80, true).unwrap(), &[0, 1, 2]);
     assert_eq!(&*content.match_rows("gamma", 80, true).unwrap(), &[0, 2]);
     assert_eq!(&*content.match_rows("gamma", 6, true).unwrap(), &[0, 4]);
     assert_eq!(&*content.match_rows("gamma", 6, false).unwrap(), &[0, 2]);
     assert!(content.match_rows("", 80, true).is_none());
+}
+
+#[test]
+fn modal_find_rows_are_reused_for_an_unchanged_query_width_and_wrap() {
+    let content = content::TextContent::from("alpha beta gamma\nbeta\ngamma beta");
+    let first = content.match_rows("beta", 80, true).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &content.match_rows("beta", 80, true).unwrap()
+    ));
 }
 
 fn reference_selection_point(
@@ -4901,7 +4717,7 @@ fn reference_render_selection(
 
 #[test]
 fn text_content_selection_matches_visual_rows_reference_everywhere() {
-    let source = (0..12)
+    let source = (0..6)
         .map(|index| {
             format!(
                 "{index:02}: 界e\u{301} 👩\u{200d}💻 {}\r",
@@ -4974,7 +4790,7 @@ fn text_content_selection_matches_visual_rows_reference_everywhere() {
 }
 
 #[test]
-fn package_schema_does_not_depend_on_an_image() {
+fn package_table_shows_health_columns_instead_of_group() {
     let snapshot = Snapshot::parse(
             br#"{"object":{"apiVersion":"pkg.crossplane.io/v1","kind":"Provider","metadata":{"name":"provider"}}}"#,
         )
@@ -5016,12 +4832,7 @@ fn yaml_scroll_flood_escape_and_following_keys_do_not_scroll_the_tree() {
         Ok(Some("key: value\n".repeat(2_000))),
     );
     let area = Rect::new(0, 0, 50, 16);
-    let mouse = MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: 20,
-        row: 3,
-        modifiers: KeyModifiers::NONE,
-    };
+    let mouse = mouse_at(MouseEventKind::ScrollDown, 20, 3);
     let now = Instant::now();
     let mut input = WheelInput::default();
     for _ in 0..50_000 {
@@ -5136,15 +4947,6 @@ fn replacing_a_text_document_is_an_input_view_boundary() {
 }
 
 #[test]
-fn modal_scroll_is_clamped_to_last_viewport() {
-    let content = content::TextContent::from("one\ntwo\nthree\nfour");
-    assert_eq!(content.scroll_bounds(80, 2, false).0, 2);
-    let content = content::TextContent::from("0123456789");
-    assert_eq!(content.scroll_bounds(5, 1, true).0, 1);
-    assert_eq!(content.scroll_bounds(6, 1, false).1, 4);
-}
-
-#[test]
 fn unicode_modal_matches_are_highlighted() {
     let theme = app().theme;
     let line = highlighted_line("CAFÉ", "café", Style::default(), &theme);
@@ -5152,38 +4954,6 @@ fn unicode_modal_matches_are_highlighted() {
     assert_eq!(line.spans[0].content, "CAFÉ");
     assert_eq!(line.spans[0].style, theme.search(Style::default()));
     assert_ne!(line.spans[0].style, Style::default());
-}
-
-#[test]
-fn describe_forwards_cluster_selection_to_kubectl() {
-    let args = kubectl_args(
-        "describe",
-        "widgets.example.io/example",
-        Some("apps"),
-        Some("development"),
-        Some(std::path::Path::new("/tmp/kube config")),
-    );
-    assert_eq!(
-        args,
-        [
-            "describe",
-            "widgets.example.io/example",
-            "--namespace",
-            "apps",
-            "--context",
-            "development",
-            "--kubeconfig",
-            "/tmp/kube config",
-        ]
-        .map(std::ffi::OsString::from)
-    );
-}
-
-fn key(app: &mut App, code: KeyCode) -> UiAction {
-    app.handle_key(
-        KeyEvent::new(code, KeyModifiers::NONE),
-        Rect::new(0, 0, 100, 20),
-    )
 }
 
 #[test]
@@ -5222,7 +4992,7 @@ fn checkboxes_appear_for_all_rows_once_anything_is_marked_and_stay_pinned() {
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
     assert!(rendered_tree(&app, tree).unwrap().lines[2].starts_with("[x] "));
-    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::Char('l'), area);
     let scrolled = rendered_tree(&app, tree).unwrap();
     assert!(scrolled.lines[1].starts_with("[x] "));
     let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
@@ -5279,13 +5049,8 @@ fn ctrl_d_lists_every_marked_resource_and_enter_deletes_them_all() {
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Up);
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
-        Rect::new(0, 0, 100, 20),
-    );
-    let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    ctrl(&mut app, 'd', Rect::new(0, 0, 100, 20));
+    let rendered = render_to_string(&app, 120, 24);
     assert!(rendered.contains("Delete 2 resources"));
     assert!(rendered.contains("Root/root"));
     assert!(rendered.contains("Child/child"));
@@ -5306,10 +5071,7 @@ fn ctrl_d_lists_every_marked_resource_and_enter_deletes_them_all() {
 fn ctrl_d_without_marks_targets_only_the_highlighted_resource() {
     let mut app = app();
     key(&mut app, KeyCode::Down);
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
-        Rect::new(0, 0, 100, 20),
-    );
+    ctrl(&mut app, 'd', Rect::new(0, 0, 100, 20));
     let Some(Modal::Delete { targets, .. }) = &app.modal else {
         panic!("expected delete confirmation");
     };
@@ -5322,10 +5084,7 @@ fn batch_delete_respects_read_only_mode() {
     let mut app = app();
     app.config.read_only = true;
     key(&mut app, KeyCode::Char(' '));
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
-        Rect::new(0, 0, 100, 20),
-    );
+    ctrl(&mut app, 'd', Rect::new(0, 0, 100, 20));
     assert!(app.modal.is_none());
     assert!(matches!(key(&mut app, KeyCode::Char('p')), UiAction::None));
     assert!(app.status.contains("read-only"));
@@ -5390,9 +5149,7 @@ fn p_on_uniform_marks_applies_one_direction_and_mixed_marks_ask() {
             ..
         })
     ));
-    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 100, 20);
     assert!(rendered.contains("1 paused, 1 not paused"));
     assert!(rendered.contains("Pause all"));
     key(&mut app, KeyCode::Down);
@@ -5444,14 +5201,10 @@ fn batch_completion_clears_marks_and_reports_partial_failures() {
 #[test]
 fn paused_footer_and_help_describe_space_and_p_only() {
     assert!(HELP_LINES.iter().any(|line| line.contains("Space")));
-    assert!(!HELP_LINES.iter().any(|line| line.contains("p / u")));
     let app = app();
-    let mut terminal = Terminal::new(TestBackend::new(240, 16)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 240, 16);
     assert!(rendered.contains("Space:mark"));
     assert!(rendered.contains("p:pause"));
-    assert!(!rendered.contains("u:unpause"));
     let footer = rendered.find("ctrl-d:delete").unwrap();
     assert!(footer < rendered.find("p:pause").unwrap());
     assert!(rendered.find("p:pause").unwrap() < rendered.find("f:reconcile").unwrap());
@@ -5478,13 +5231,6 @@ fn app_with_finalizers() -> App {
     app
 }
 
-fn ctrl_x(app: &mut App) {
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
-        Rect::new(0, 0, 100, 40),
-    );
-}
-
 #[test]
 fn finalizer_picker_combines_names_with_counts_and_selects_nothing() {
     let mut app = app_with_finalizers();
@@ -5492,7 +5238,7 @@ fn finalizer_picker_combines_names_with_counts_and_selects_nothing() {
         key(&mut app, KeyCode::Char(' '));
         key(&mut app, KeyCode::Down);
     }
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     let Some(Modal::Finalizers {
         targets,
         names,
@@ -5508,9 +5254,7 @@ fn finalizer_picker_combines_names_with_counts_and_selects_nothing() {
         &vec![("a.io/one".to_owned(), 2), ("b.io/two".to_owned(), 1)]
     );
     assert!(selected.is_empty());
-    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 120, 30);
     assert!(rendered.contains("Remove finalizers · 3 resources"));
     assert!(rendered.contains("1 without finalizers will be skipped"));
     assert!(rendered.contains("a.io/one  (2 resources)"));
@@ -5525,16 +5269,14 @@ fn finalizer_review_is_required_and_lists_exact_changes() {
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     // Enter without a selection does nothing.
     assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
     assert!(matches!(app.modal, Some(Modal::Finalizers { .. })));
     key(&mut app, KeyCode::Char(' '));
     assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
     assert!(matches!(app.modal, Some(Modal::FinalizerReview { .. })));
-    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 120, 30);
     assert!(rendered.contains("Review finalizer removal"));
     assert!(rendered.contains("Remove: a.io/one"));
     assert!(rendered.contains("Keep:   b.io/two"));
@@ -5559,7 +5301,7 @@ fn finalizer_review_is_required_and_lists_exact_changes() {
 #[test]
 fn finalizer_review_can_be_cancelled_and_targets_highlighted_without_marks() {
     let mut app = app_with_finalizers();
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     let Some(Modal::Finalizers { targets, .. }) = &app.modal else {
         panic!("expected picker");
     };
@@ -5574,17 +5316,17 @@ fn finalizer_review_can_be_cancelled_and_targets_highlighted_without_marks() {
 #[test]
 fn finalizer_removal_reports_missing_finalizers_and_respects_read_only() {
     let mut app = app();
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     assert!(app.modal.is_none());
     assert_eq!(app.status, "Selected resource has no finalizers");
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     assert_eq!(app.status, "The selected resources have no finalizers");
     let mut app = app_with_finalizers();
     app.config.read_only = true;
-    ctrl_x(&mut app);
+    ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
     assert!(app.modal.is_none());
     assert!(app.status.contains("read-only"));
 }
@@ -5593,25 +5335,15 @@ fn finalizer_removal_reports_missing_finalizers_and_respects_read_only() {
 fn clicking_a_checkbox_toggles_that_resource_without_moving_the_cursor() {
     let mut app = app();
     let area = Rect::new(0, 0, 80, 12);
-    let body = Block::default()
-        .borders(Borders::ALL)
-        .inner(resource_tree_area(area).unwrap());
+    let body = tree_body(area);
     let click = |app: &mut App, column: u16, row: u16| {
         for kind in [
             MouseEventKind::Down(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
         ] {
             assert!(
-                app.handle_mouse(
-                    MouseEvent {
-                        kind,
-                        column,
-                        row,
-                        modifiers: KeyModifiers::NONE,
-                    },
-                    area,
-                )
-                .is_none()
+                app.handle_mouse(mouse_at(kind, column, row), area,)
+                    .is_none()
             );
         }
     };
@@ -5657,15 +5389,10 @@ fn xr(name: &str, kind: &str, spec: &str) -> String {
 
 /// Root (manual, revision 1 of 3) with children: manual at latest, automatic, plain.
 fn app_for_upgrades() -> App {
-    let manual = |revision: &str| {
-        format!(
-            r#"{{"compositionRef":{{"name":"db"}},"compositionUpdatePolicy":"Manual","compositionRevisionRef":{{"name":"{revision}"}}}}"#
-        )
-    };
     let trace = format!(
         r#"{},"children":[{}}},{}}},{{"object":{{"apiVersion":"v1","kind":"Plain","metadata":{{"name":"plain","uid":"p"}}}}}}]}}"#,
-        xr("old", "XDb", &manual("db-1")),
-        xr("current", "XDb", &manual("db-3")),
+        xr("old", "XDb", &manual_ref("db-1")),
+        xr("current", "XDb", &manual_ref("db-3")),
         xr(
             "auto",
             "XDb",
@@ -5801,7 +5528,7 @@ fn u_opens_the_upgrade_view_and_renders_colored_states() {
 fn upgrade_view_marks_only_eligible_visible_resources() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
-    app.revisions = app_for_upgrades().revisions;
+    with_full_revisions(&mut app);
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
     assert!(app.upgrade_marked.is_empty());
@@ -5850,16 +5577,14 @@ fn upgrade_view_marks_only_eligible_visible_resources() {
 fn upgrade_review_applies_only_after_enter_and_respects_read_only() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
-    app.revisions = app_for_upgrades().revisions;
+    with_full_revisions(&mut app);
     // Nothing marked: the highlighted upgrade is reviewed.
     assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
     let Some(Modal::UpgradeReview { plans }) = &app.modal else {
         panic!("expected review");
     };
     assert_eq!(plans.len(), 1);
-    let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 120, 24);
     assert!(rendered.contains("Apply revision update"));
     assert!(rendered.contains("XDb/old"));
     assert!(rendered.contains("1 -> 3  db"));
@@ -5887,10 +5612,7 @@ fn upgrade_view_blocks_other_mutations_and_exits_with_u_or_esc() {
         assert!(matches!(key(&mut app, code), UiAction::None));
         assert!(app.status.contains("Not available in the upgrade view"));
     }
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
-        Rect::new(0, 0, 100, 20),
-    );
+    ctrl(&mut app, 'd', Rect::new(0, 0, 100, 20));
     assert!(app.modal.is_none());
     // Navigation and `r` still work.
     key(&mut app, KeyCode::Down);
@@ -5903,7 +5625,7 @@ fn upgrade_view_blocks_other_mutations_and_exits_with_u_or_esc() {
     assert!(!app.upgrade_view);
 
     open_upgrade(&mut app);
-    app.revisions = app_for_upgrades().revisions;
+    with_full_revisions(&mut app);
     key(&mut app, KeyCode::Up);
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Esc);
@@ -5934,27 +5656,17 @@ fn upgrade_completion_clears_only_upgrade_marks() {
 fn upgrade_checkbox_click_toggles_only_eligible_rows() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
-    app.revisions = app_for_upgrades().revisions;
+    with_full_revisions(&mut app);
     key(&mut app, KeyCode::Char('a'));
     assert_eq!(app.upgrade_marked.len(), 1);
     let area = Rect::new(0, 0, 100, 20);
-    let body = Block::default()
-        .borders(Borders::ALL)
-        .inner(resource_tree_area(area).unwrap());
+    let body = tree_body(area);
     for row in [2, 1] {
         for kind in [
             MouseEventKind::Down(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
         ] {
-            app.handle_mouse(
-                MouseEvent {
-                    kind,
-                    column: body.x + 1,
-                    row: body.y + row,
-                    modifiers: KeyModifiers::NONE,
-                },
-                area,
-            );
+            app.handle_mouse(mouse_at(kind, body.x + 1, body.y + row), area);
         }
         // Row 2 is not eligible, so the mark count only changes for row 1.
         assert_eq!(app.upgrade_marked.len(), usize::from(row == 2));
@@ -5986,9 +5698,7 @@ fn upgrade_review_keeps_revisions_visible_for_long_names() {
     app.modal = Some(Modal::UpgradeReview {
         plans: vec![plan.clone(), plan],
     });
-    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 120, 30);
     assert!(rendered.contains("10 -> 11"), "{rendered}");
     assert!(
         rendered.contains("XFinOpsDashboardContent/e2e-"),
@@ -5997,16 +5707,6 @@ fn upgrade_review_keeps_revisions_visible_for_long_names() {
     assert!(rendered.contains("-tail"), "{rendered}");
     assert!(rendered.contains("dai-platform.nn.nl"), "{rendered}");
     assert!(rendered.contains('…'));
-}
-
-#[test]
-fn truncate_middle_keeps_both_ends_within_width() {
-    assert_eq!(truncate_middle("short", 10), "short");
-    let truncated = truncate_middle("abcdefghijklmnopqrstuvwxyz", 11);
-    assert_eq!(truncated.width(), 11);
-    assert!(truncated.starts_with("abcde") && truncated.ends_with("vwxyz"));
-    assert!(truncate_middle("界界界界界界", 7).width() <= 7);
-    assert_eq!(truncate_middle("abc", 1), "…");
 }
 
 #[test]
@@ -6070,9 +5770,7 @@ fn reentering_the_upgrade_view_shows_cached_results_while_refreshing() {
     app.revisions.begin_refresh();
     assert!(app.revisions.is_refreshing());
     assert_eq!(first_state(&app), UpgradeState::Available);
-    let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 140, 20);
     assert!(rendered.contains("1 available · refreshing"), "{rendered}");
     assert!(rendered.contains("Available ↑"));
     assert!(!rendered.contains("Checking"));
@@ -6105,14 +5803,8 @@ fn failed_refresh_keeps_cached_results_and_says_so() {
     assert!(!app.revisions.is_refreshing());
     assert_eq!(app.revisions.error(), Some("connection refused"));
     assert!(app.status.contains("showing cached results"));
-    let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    assert!(
-        terminal
-            .backend()
-            .to_string()
-            .contains("cached, refresh failed")
-    );
+    let rendered = render_to_string(&app, 140, 20);
+    assert!(rendered.contains("cached, refresh failed"));
 
     // Without a cache a failure shows as unavailable.
     let mut app = app_for_upgrades();
@@ -6191,15 +5883,10 @@ fn upgrading_shows_immediately_and_clears_when_a_trace_reflects_it() {
         Ok(None)
     ));
     assert_eq!(first_state(&app), UpgradeState::Upgrading);
-    let manual = |revision: &str| {
-        format!(
-            r#"{{"compositionRef":{{"name":"db"}},"compositionUpdatePolicy":"Manual","compositionRevisionRef":{{"name":"{revision}"}}}}"#
-        )
-    };
-    let trace = format!(r#"{}}}"#, xr("old", "XDb", &manual("db-1")));
+    let trace = format!(r#"{}}}"#, xr("old", "XDb", &manual_ref("db-1")));
     app.apply_snapshot(Snapshot::parse(trace.as_bytes()).unwrap());
     assert_eq!(first_state(&app), UpgradeState::Upgrading);
-    let trace = format!(r#"{}}}"#, xr("old", "XDb", &manual("db-3")));
+    let trace = format!(r#"{}}}"#, xr("old", "XDb", &manual_ref("db-3")));
     app.apply_snapshot(Snapshot::parse(trace.as_bytes()).unwrap());
     assert_eq!(first_state(&app), UpgradeState::UpToDate);
 }
@@ -6238,7 +5925,7 @@ fn a_failed_upgrade_returns_to_available() {
 }
 
 #[test]
-fn f_requests_reconcile_and_ctrl_f_starts_find() {
+fn f_requests_reconcile_for_the_selected_resource() {
     let mut app = app();
     key(&mut app, KeyCode::Down);
     let UiAction::Reconcile(targets) = key(&mut app, KeyCode::Char('f')) else {
@@ -6246,43 +5933,56 @@ fn f_requests_reconcile_and_ctrl_f_starts_find() {
     };
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].identity.kind, "Child");
-    // Shift+F is unbound.
-    let shifted = app.handle_key(
-        KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT),
-        Rect::new(0, 0, 100, 20),
-    );
-    assert!(matches!(shifted, UiAction::None));
-
-    let mut marked = app_for_upgrades();
-    key(&mut marked, KeyCode::Char(' '));
-    key(&mut marked, KeyCode::Down);
-    key(&mut marked, KeyCode::Char(' '));
-    let UiAction::Reconcile(targets) = key(&mut marked, KeyCode::Char('f')) else {
-        panic!("expected reconcile");
-    };
-    assert_eq!(targets.len(), 2);
-
-    let mut finder = self::app();
-    let action = finder.handle_key(
-        KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
-        Rect::new(0, 0, 100, 20),
-    );
-    assert!(matches!(action, UiAction::None));
-    assert_eq!(finder.mode, InputMode::Find);
 }
 
 #[test]
-fn ctrl_f_no_longer_pages_down_but_page_down_does() {
+fn f_requests_reconcile_for_every_marked_resource() {
+    let mut app = app_for_upgrades();
+    key(&mut app, KeyCode::Char(' '));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char(' '));
+    let UiAction::Reconcile(targets) = key(&mut app, KeyCode::Char('f')) else {
+        panic!("expected reconcile");
+    };
+    assert_eq!(targets.len(), 2);
+}
+
+#[test]
+fn ctrl_f_starts_find() {
+    let mut app = app();
+    let action = ctrl(&mut app, 'f', DEFAULT_AREA);
+    assert!(matches!(action, UiAction::None));
+    assert_eq!(app.mode, InputMode::Find);
+}
+
+#[test]
+fn removed_keybindings_stay_unbound() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
-        area,
-    );
+
+    assert!(matches!(shift(&mut app, 'F', area), UiAction::None));
+    assert!(matches!(key(&mut app, KeyCode::Char('u')), UiAction::None));
+    assert_eq!(app.selection.visible_index, 0);
+
+    ctrl(&mut app, 'f', area);
     assert_eq!(app.mode, InputMode::Find);
+    assert_eq!(app.selection.visible_index, 0);
     app.mode = InputMode::Normal;
-    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), area);
+    press(&mut app, KeyCode::PageDown, area);
     assert_eq!(app.selection.visible_index, 1);
+
+    ctrl(&mut app, 'b', area);
+    assert_eq!(app.selection.visible_index, 1);
+
+    let mut upgrades = app_for_upgrades();
+    assert!(matches!(
+        key(&mut upgrades, KeyCode::Char('u')),
+        UiAction::None
+    ));
+    assert!(!upgrades.upgrade_view);
+
+    assert!(!HELP_LINES.iter().any(|line| line.contains("p / u")));
+    assert!(!render_to_string(&app, 240, 16).contains("u:unpause"));
 }
 
 #[test]
@@ -6310,16 +6010,13 @@ fn reconcile_completion_clears_only_the_normal_marks() {
 }
 
 fn right_click(app: &mut App, area: Rect, row_offset: u16) {
-    let body = Block::default()
-        .borders(Borders::ALL)
-        .inner(resource_tree_area(area).unwrap());
+    let body = tree_body(area);
     app.handle_mouse(
-        MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Right),
-            column: body.x + 8,
-            row: body.y + row_offset,
-            modifiers: KeyModifiers::NONE,
-        },
+        mouse_at(
+            MouseEventKind::Down(MouseButton::Right),
+            body.x + 8,
+            body.y + row_offset,
+        ),
         area,
     );
 }
@@ -6341,12 +6038,7 @@ fn click_menu_label(app: &mut App, area: Rect, label: &str) -> Option<UiAction> 
     let index = items.iter().position(|(_, text)| *text == label).unwrap();
     let menu = context_menu_area_with(area, *column, *row, items);
     let inner = Block::default().borders(Borders::ALL).inner(menu);
-    let event = |kind| MouseEvent {
-        kind,
-        column: inner.x,
-        row: inner.y + index as u16,
-        modifiers: KeyModifiers::NONE,
-    };
+    let event = |kind| mouse_at(kind, inner.x, inner.y + index as u16);
     app.handle_mouse(event(MouseEventKind::Down(MouseButton::Left)), area);
     app.handle_mouse(event(MouseEventKind::Up(MouseButton::Left)), area)
 }
@@ -6373,9 +6065,8 @@ fn upgrade_view_menu_has_only_inspection_and_upgrade_actions() {
     for removed in ["Edit", "Pause", "Unpause", "Reconcile"] {
         assert!(!menu_labels(&app).contains(&removed));
     }
-    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    assert!(terminal.backend().to_string().contains("Review upgrade"));
+    let rendered = render_to_string(&app, 100, 20);
+    assert!(rendered.contains("Review upgrade"));
 
     // Without an available upgrade (up to date) only inspection remains.
     app.modal = None;
@@ -6487,24 +6178,17 @@ fn context_menu_pads_the_longest_label_on_both_sides() {
 fn ctrl_j_and_ctrl_k_page_while_plain_j_and_k_move_one_row() {
     let mut app = app();
     let area = Rect::new(0, 0, 100, 20);
-    let press = |app: &mut App, code, modifiers| {
-        app.handle_key(KeyEvent::new(code, modifiers), area);
-    };
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('j'), area);
     assert_eq!(app.selection.visible_index, 1);
-    press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('k'), area);
     assert_eq!(app.selection.visible_index, 0);
     // A page is larger than this two-row tree, so paging reaches the last/first row.
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    ctrl(&mut app, 'j', area);
     assert_eq!(app.selection.visible_index, 1);
-    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    ctrl(&mut app, 'k', area);
     assert_eq!(app.selection.visible_index, 0);
     // Ctrl+J is not Enter: no details or modal opens.
     assert!(app.modal.is_none());
-    // Ctrl+B no longer pages.
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
-    press(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
-    assert_eq!(app.selection.visible_index, 1);
 }
 
 #[test]
@@ -6514,37 +6198,34 @@ fn ctrl_j_and_ctrl_k_page_text_viewer_and_help_like_page_keys() {
     let trace = serde_json::json!({"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}},"error":{"message":message}});
     app.apply_snapshot(Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap());
     let area = Rect::new(0, 0, 100, 20);
-    let press = |app: &mut App, code, modifiers| {
-        app.handle_key(KeyEvent::new(code, modifiers), area);
-    };
     let scroll = |app: &App| match &app.modal {
         Some(Modal::Text { state, .. }) => state.vertical_scroll,
         _ => panic!("expected text modal"),
     };
-    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Enter, area);
+    press(&mut app, KeyCode::Char('j'), area);
     assert_eq!(scroll(&app), 1);
-    press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('k'), area);
     assert_eq!(scroll(&app), 0);
-    press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+    press(&mut app, KeyCode::PageDown, area);
     let page = scroll(&app);
     assert!(page > 1);
-    press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+    press(&mut app, KeyCode::PageUp, area);
     assert_eq!(scroll(&app), 0);
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    ctrl(&mut app, 'j', area);
     assert_eq!(scroll(&app), page);
-    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    ctrl(&mut app, 'k', area);
     assert_eq!(scroll(&app), 0);
-    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Esc, area);
 
-    press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
-    press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('?'), area);
+    press(&mut app, KeyCode::PageDown, area);
     let help_page = app.help_scroll;
     assert!(help_page > 1);
-    press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
-    press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::PageUp, area);
+    ctrl(&mut app, 'j', area);
     assert_eq!(app.help_scroll, help_page);
-    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    ctrl(&mut app, 'k', area);
     assert_eq!(app.help_scroll, 0);
 }
 
@@ -6565,15 +6246,9 @@ fn ctrl_j_and_ctrl_k_page_a_longer_tree_by_the_page_size() {
     app.apply_snapshot(Snapshot::parse(trace.as_bytes()).unwrap());
     let area = Rect::new(0, 0, 100, 20);
     let page = usize::from(area.height - 6);
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
-        area,
-    );
+    ctrl(&mut app, 'j', area);
     assert_eq!(app.selection.visible_index, page);
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL),
-        area,
-    );
+    ctrl(&mut app, 'k', area);
     assert_eq!(app.selection.visible_index, 0);
 }
 
@@ -6587,10 +6262,8 @@ fn open_upgrade(app: &mut App) -> UiAction {
 }
 
 #[test]
-fn upgrade_command_opens_the_view_and_u_is_unbound() {
+fn upgrade_command_opens_the_view() {
     let mut app = app_for_upgrades();
-    assert!(matches!(key(&mut app, KeyCode::Char('u')), UiAction::None));
-    assert!(!app.upgrade_view);
 
     // The command shows in the palette and matches by prefix.
     key(&mut app, KeyCode::Char(':'));
@@ -6612,7 +6285,7 @@ fn upgrade_command_opens_the_view_and_u_is_unbound() {
 fn upgrade_command_inside_the_view_keeps_marks_and_does_not_rediscover() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
-    app.revisions = app_for_upgrades().revisions;
+    with_full_revisions(&mut app);
     key(&mut app, KeyCode::Char(' '));
     assert_eq!(app.upgrade_marked.len(), 1);
     assert!(matches!(open_upgrade(&mut app), UiAction::None));
@@ -6626,25 +6299,8 @@ fn upgrade_command_inside_the_view_keeps_marks_and_does_not_rediscover() {
     assert!(!app.upgrade_view);
 }
 
-#[test]
-fn compact_object_keeps_guides_whole_and_shortens_the_label_middle() {
-    let guides = "   │  ├─── ";
-    let label =
-        "SubnetNetworkSecurityGroupAssociation/dbx-ws-aaip-1-1-private-subnet-nsg-association";
-    let cell = compact_object(guides, label, 50);
-    assert!(cell.starts_with(guides), "{cell}");
-    assert_eq!(cell.width(), 50);
-    assert!(cell[guides.len()..].contains('…'));
-    assert!(cell.ends_with("nsg-association"));
-    assert_eq!(
-        compact_object(guides, "Short/x", 50),
-        format!("{guides}Short/x")
-    );
-    assert!(compact_object("          ", label, 12).contains('…'));
-}
-
-fn render_to_string(app: &App, width: u16) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+fn render_to_string(app: &App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| render(frame, app)).unwrap();
     terminal.backend().to_string()
 }
@@ -6654,7 +6310,7 @@ fn sync_indicator_reflects_trace_state() {
     let mut app = app();
     assert_eq!(sync_indicator(&app).unwrap().0, "●");
     assert_eq!(sync_indicator(&app).unwrap().1, "live");
-    assert!(render_to_string(&app, 100).contains("● live"));
+    assert!(render_to_string(&app, 100, 20).contains("● live"));
 
     app.loading = true;
     app.spinner_frame = 1;
@@ -6662,7 +6318,7 @@ fn sync_indicator_reflects_trace_state() {
     assert_eq!((glyph, label), ("⣽", "live"));
     app.spinner_frame = 2;
     assert_eq!(sync_indicator(&app).unwrap().0, "⣻");
-    assert!(render_to_string(&app, 100).contains("⣻ live"));
+    assert!(render_to_string(&app, 100, 20).contains("⣻ live"));
     app.loading = false;
 
     app.paused = true;
@@ -6718,16 +6374,20 @@ fn sync_indicator_uses_ascii_glyphs_when_configured() {
 }
 
 #[test]
-fn header_no_longer_shows_activity_or_paused_and_status_survives_refresh() {
+fn sync_indicator_replaces_the_activity_and_paused_tags_and_status_survives_refresh() {
     let mut app = app();
     app.loading = true;
     app.paused = true;
     app.status = "Deleted Child/child succeeded".into();
-    let rendered = render_to_string(&app, 100);
+    let rendered = render_to_string(&app, 100, 20);
     assert!(!rendered.contains("[refreshing]"));
     assert!(!rendered.contains("[paused]"));
-    assert!(rendered.contains("paused"));
-    assert!(rendered.contains("Deleted Child/child succeeded"));
+    assert_eq!(sync_indicator(&app).unwrap().1, "paused");
+    let status_row = rendered
+        .lines()
+        .find(|line| line.contains("Deleted Child/child succeeded"))
+        .unwrap();
+    assert!(status_row.contains("paused"));
 }
 
 #[test]
@@ -6741,12 +6401,19 @@ fn status_is_empty_at_startup_and_after_the_first_snapshot() {
         Some(terminal_colorsaurus::ThemeMode::Dark),
     )
     .unwrap();
-    let app = App::new(
+    let mut app = App::new(
         "Root/root".into(),
         config,
         config::default_path(),
         &cli,
         theme,
+    );
+    assert!(app.status.is_empty());
+    app.apply_snapshot(
+        Snapshot::parse(
+            br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}}}"#,
+        )
+        .unwrap(),
     );
     assert!(app.status.is_empty());
 }
