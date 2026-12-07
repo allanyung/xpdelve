@@ -1192,6 +1192,57 @@ fn cancelling_a_skin_preview_restores_the_original_theme_without_saving() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }
 
+fn assert_paused_row_styles(app: &mut App) {
+    let area = Rect::new(0, 0, 100, 12);
+    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+    terminal
+        .draw(|frame| render_tree(frame, area, app))
+        .unwrap();
+    let rendered = terminal.backend().to_string();
+    assert!(rendered.contains("Paused"));
+    assert!(!rendered.contains("(paused)"));
+    assert!(!rendered.contains("Error"));
+    let buffer = terminal.backend().buffer();
+    // The first resource is selected; the paused child is the next row.
+    let child_row = 3;
+    let expected = if app.theme.colors_enabled {
+        app.theme.palette.peach()
+    } else {
+        Color::Reset
+    };
+    let label = (1..area.width)
+        .find(|x| buffer.cell((*x, child_row)).unwrap().symbol() == "C")
+        .unwrap();
+    assert_eq!(buffer.cell((label, child_row)).unwrap().fg, expected);
+    // The tree connector keeps the subtle style instead of the row colour.
+    let guide = buffer.cell((1, child_row)).unwrap();
+    assert_eq!(guide.fg, app.theme.subtle().fg.unwrap_or(Color::Reset));
+    let status_column = rendered_tree(app, area).unwrap().lines[0]
+        .find("STATUS")
+        .unwrap();
+    // Find the status cell by display width rather than UTF-8 byte offset.
+    let status_column = rendered_tree(app, area).unwrap().lines[0][..status_column].width();
+    assert_eq!(
+        buffer
+            .cell((1 + status_column as u16, child_row))
+            .unwrap()
+            .fg,
+        expected
+    );
+
+    app.selection.visible_index = 1;
+    terminal
+        .draw(|frame| render_tree(frame, area, app))
+        .unwrap();
+    let selected = terminal.backend().buffer().cell((1, child_row)).unwrap();
+    if app.theme.colors_enabled {
+        assert_eq!(selected.fg, app.theme.palette.base());
+        assert_eq!(selected.bg, app.theme.palette.lavender());
+    } else {
+        assert!(selected.modifier.contains(Modifier::REVERSED));
+    }
+}
+
 #[test]
 fn paused_resources_show_paused_status_and_theme_orange_without_name_suffix() {
     for name in crate::theme::BUILTIN_NAMES {
@@ -1213,55 +1264,7 @@ fn paused_resources_show_paused_status_and_theme_orange_without_name_suffix() {
             assert_eq!(child.status, "Error");
             assert!(object_cell(snapshot, child, false).ends_with("Child/child"));
 
-            let area = Rect::new(0, 0, 100, 12);
-            let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
-            terminal
-                .draw(|frame| render_tree(frame, area, &app))
-                .unwrap();
-            let rendered = terminal.backend().to_string();
-            assert!(rendered.contains("Paused"));
-            assert!(!rendered.contains("(paused)"));
-            assert!(!rendered.contains("Error"));
-            let buffer = terminal.backend().buffer();
-            // The first resource is selected; the paused child is the next row.
-            let child_row = 3;
-            let expected = if app.theme.colors_enabled {
-                app.theme.palette.peach()
-            } else {
-                Color::Reset
-            };
-            let label = (1..area.width)
-                .find(|x| buffer.cell((*x, child_row)).unwrap().symbol() == "C")
-                .unwrap();
-            assert_eq!(buffer.cell((label, child_row)).unwrap().fg, expected);
-            // The tree connector keeps the subtle style instead of the row colour.
-            let guide = buffer.cell((1, child_row)).unwrap();
-            assert_eq!(guide.fg, app.theme.subtle().fg.unwrap_or(Color::Reset));
-            let status_column = rendered_tree(&app, area).unwrap().lines[0]
-                .find("STATUS")
-                .unwrap();
-            // Find the status cell by display width rather than UTF-8 byte offset.
-            let status_column =
-                rendered_tree(&app, area).unwrap().lines[0][..status_column].width();
-            assert_eq!(
-                buffer
-                    .cell((1 + status_column as u16, child_row))
-                    .unwrap()
-                    .fg,
-                expected
-            );
-
-            app.selection.visible_index = 1;
-            terminal
-                .draw(|frame| render_tree(frame, area, &app))
-                .unwrap();
-            let selected = terminal.backend().buffer().cell((1, child_row)).unwrap();
-            if app.theme.colors_enabled {
-                assert_eq!(selected.fg, app.theme.palette.base());
-                assert_eq!(selected.bg, app.theme.palette.lavender());
-            } else {
-                assert!(selected.modifier.contains(Modifier::REVERSED));
-            }
+            assert_paused_row_styles(&mut app);
         }
     }
 }
