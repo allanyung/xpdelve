@@ -85,13 +85,7 @@ impl App {
             self.text_drag = None;
         }
         if self.modal.is_none() && self.mode == InputMode::Help {
-            let area = centered(terminal_area, 72, 20);
-            if area.contains((mouse.column, mouse.row).into())
-                && let Some(delta) = vertical_wheel_delta(mouse, count)
-            {
-                let max_scroll = help_row_count(area).saturating_sub(area.height.saturating_sub(3));
-                self.help_scroll = scroll_vertical(self.help_scroll, delta, max_scroll);
-            }
+            self.handle_help_mouse(mouse, count, terminal_area);
             return None;
         }
         if self.modal.is_none() {
@@ -102,6 +96,25 @@ impl App {
         if matches!(self.modal, Some(Modal::ContextMenu { .. })) {
             return self.handle_context_menu_mouse(mouse, terminal_area);
         }
+        self.handle_text_modal_mouse(mouse, count, terminal_area)
+    }
+
+    fn handle_help_mouse(&mut self, mouse: MouseEvent, count: usize, terminal_area: Rect) {
+        let area = centered(terminal_area, 72, 20);
+        if area.contains((mouse.column, mouse.row).into())
+            && let Some(delta) = vertical_wheel_delta(mouse, count)
+        {
+            let max_scroll = help_row_count(area).saturating_sub(area.height.saturating_sub(3));
+            self.help_scroll = scroll_vertical(self.help_scroll, delta, max_scroll);
+        }
+    }
+
+    fn handle_text_modal_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        count: usize,
+        terminal_area: Rect,
+    ) -> Option<MouseAction> {
         let Some(Modal::Text {
             content,
             kind,
@@ -356,169 +369,205 @@ impl App {
             && mouse.column < tree_area.right()
             && mouse.row >= tree_area.y
             && mouse.row < tree_area.bottom()
+            && self.handle_tree_wheel(mouse, count, terminal_area, tree_area)
         {
-            let right = match mouse.kind {
-                MouseEventKind::ScrollLeft => Some(false),
-                MouseEventKind::ScrollRight => Some(true),
-                MouseEventKind::ScrollUp if mouse.modifiers.contains(KeyModifiers::SHIFT) => {
-                    Some(false)
-                }
-                MouseEventKind::ScrollDown if mouse.modifiers.contains(KeyModifiers::SHIFT) => {
-                    Some(true)
-                }
-                _ => None,
-            };
-            if let Some(right) = right {
-                self.scroll_tree_horizontal(terminal_area, right, count);
-                return None;
-            }
-            if let Some(delta) = vertical_wheel_delta(mouse, count) {
-                self.clear_tree_interaction();
-                self.move_selection(delta);
-                self.ensure_selection_visible(usize::from(tree_area.height.saturating_sub(3)));
-                return None;
-            }
+            return None;
         }
         let body = Block::default().borders(Borders::ALL).inner(tree_area);
         let rendered = rendered_tree(self, tree_area)?;
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                let content_rows = u16::try_from(rendered.row_count)
-                    .unwrap_or(u16::MAX)
-                    .saturating_add(1);
-                if mouse.row < body.y
-                    || mouse.row >= body.y.saturating_add(content_rows.min(body.height))
-                {
-                    self.tree_selection = None;
-                    return None;
-                }
-                // The checkbox column exists only while something is marked.
-                if !self.active_marks().is_empty()
-                    && mouse.column >= body.x
-                    && mouse.column < body.x.saturating_add(3)
-                    && let Some(position) = clicked_tree_position(
-                        body,
-                        mouse.column,
-                        mouse.row,
-                        rendered.start,
-                        rendered.row_count,
-                    )
-                {
-                    self.toggle_mark_at(position);
-                    self.clear_tree_interaction();
-                    return None;
-                }
-                self.tree_selection = rendered
-                    .content
-                    .selection_point_at(body, (mouse.column, mouse.row), TREE_VIEWPORT, false)
-                    .map(|point| TreeSelection {
-                        text: TextSelection {
-                            anchor: point,
-                            focus: point,
-                            dragged: false,
-                        },
-                        content: rendered.content,
-                        area: tree_area,
-                        selecting: true,
-                    });
+                self.press_tree(mouse, tree_area, body, rendered);
             }
-            MouseEventKind::Drag(MouseButton::Left) => {
-                self.last_tree_click = None;
-                if let Some(active) = &mut self.tree_selection
-                    && let Some(point) = active.content.selection_point_at(
-                        body,
-                        (mouse.column, mouse.row),
-                        TREE_VIEWPORT,
-                        true,
-                    )
-                {
-                    active.text.focus = point;
-                    active.text.dragged = true;
-                }
-            }
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_tree(mouse, body),
             MouseEventKind::Up(MouseButton::Left) => {
-                let mut active = self.tree_selection.take()?;
-                active.selecting = false;
-                if !active.text.dragged {
-                    if let Some(position) = clicked_tree_position(
-                        body,
-                        mouse.column,
-                        mouse.row,
-                        rendered.start,
-                        rendered.row_count,
-                    ) {
-                        self.set_selection(position);
-                        let identity = self.selection.identity.clone()?;
-                        let now = Instant::now();
-                        let double_click = self.last_tree_click.as_ref().is_some_and(|click| {
-                            click.identity == identity
-                                && now.duration_since(click.at) <= DOUBLE_CLICK_INTERVAL
-                        });
-                        if double_click {
-                            self.last_tree_click = None;
-                            return self
-                                .selected_target()
-                                .map(UiAction::Yaml)
-                                .map(MouseAction::Action);
-                        }
-                        self.last_tree_click = Some(TreeClick { identity, at: now });
-                    }
-                    return None;
-                }
-                if let Some(point) = active.content.selection_point_at(
-                    body,
-                    (mouse.column, mouse.row),
-                    TREE_VIEWPORT,
-                    true,
-                ) {
-                    active.text.focus = point;
-                }
-                let range = active.text.range();
-                let value = (!range.is_empty())
-                    .then(|| MouseAction::Copy(active.content[range].to_owned()));
-                self.tree_selection = Some(active);
-                return value;
+                return self.release_tree(mouse, body, &rendered);
             }
             MouseEventKind::Down(MouseButton::Right) => {
-                if let Some(position) = clicked_tree_position(
-                    body,
-                    mouse.column,
-                    mouse.row,
-                    rendered.start,
-                    rendered.row_count,
-                ) {
-                    self.set_selection(position);
-                    self.clear_tree_interaction();
-                    if let Some(target) = self.selected_target() {
-                        let paused = self.selected_node().is_some_and(|node| node.paused);
-                        let items = if self.upgrade_view {
-                            let available = self
-                                .selected_index()
-                                .and_then(|index| self.upgrade_info_at(index))
-                                .is_some_and(|info| info.plan.is_some());
-                            upgrade_context_menu_items(
-                                available,
-                                self.upgrade_marked.contains_key(&target.identity),
-                                self.config.read_only,
-                            )
-                        } else {
-                            context_menu_items(paused)
-                        };
-                        self.modal = Some(Modal::ContextMenu {
-                            target,
-                            paused,
-                            items,
-                            column: mouse.column,
-                            row: mouse.row,
-                            pressed: None,
-                        });
-                    }
-                }
+                self.open_tree_context_menu(mouse, body, &rendered);
             }
             _ => {}
         }
         None
+    }
+
+    fn handle_tree_wheel(
+        &mut self,
+        mouse: MouseEvent,
+        count: usize,
+        terminal_area: Rect,
+        tree_area: Rect,
+    ) -> bool {
+        let right = match mouse.kind {
+            MouseEventKind::ScrollLeft => Some(false),
+            MouseEventKind::ScrollRight => Some(true),
+            MouseEventKind::ScrollUp if mouse.modifiers.contains(KeyModifiers::SHIFT) => {
+                Some(false)
+            }
+            MouseEventKind::ScrollDown if mouse.modifiers.contains(KeyModifiers::SHIFT) => {
+                Some(true)
+            }
+            _ => None,
+        };
+        if let Some(right) = right {
+            self.scroll_tree_horizontal(terminal_area, right, count);
+            return true;
+        }
+        if let Some(delta) = vertical_wheel_delta(mouse, count) {
+            self.clear_tree_interaction();
+            self.move_selection(delta);
+            self.ensure_selection_visible(usize::from(tree_area.height.saturating_sub(3)));
+            return true;
+        }
+        false
+    }
+
+    fn press_tree(
+        &mut self,
+        mouse: MouseEvent,
+        tree_area: Rect,
+        body: Rect,
+        rendered: RenderedTree,
+    ) {
+        let content_rows = u16::try_from(rendered.row_count)
+            .unwrap_or(u16::MAX)
+            .saturating_add(1);
+        if mouse.row < body.y || mouse.row >= body.y.saturating_add(content_rows.min(body.height)) {
+            self.tree_selection = None;
+            return;
+        }
+        // The checkbox column exists only while something is marked.
+        if !self.active_marks().is_empty()
+            && mouse.column >= body.x
+            && mouse.column < body.x.saturating_add(3)
+            && let Some(position) = clicked_tree_position(
+                body,
+                mouse.column,
+                mouse.row,
+                rendered.start,
+                rendered.row_count,
+            )
+        {
+            self.toggle_mark_at(position);
+            self.clear_tree_interaction();
+            return;
+        }
+        self.tree_selection = rendered
+            .content
+            .selection_point_at(body, (mouse.column, mouse.row), TREE_VIEWPORT, false)
+            .map(|point| TreeSelection {
+                text: TextSelection {
+                    anchor: point,
+                    focus: point,
+                    dragged: false,
+                },
+                content: rendered.content,
+                area: tree_area,
+                selecting: true,
+            });
+    }
+
+    fn drag_tree(&mut self, mouse: MouseEvent, body: Rect) {
+        self.last_tree_click = None;
+        if let Some(active) = &mut self.tree_selection
+            && let Some(point) = active.content.selection_point_at(
+                body,
+                (mouse.column, mouse.row),
+                TREE_VIEWPORT,
+                true,
+            )
+        {
+            active.text.focus = point;
+            active.text.dragged = true;
+        }
+    }
+
+    fn release_tree(
+        &mut self,
+        mouse: MouseEvent,
+        body: Rect,
+        rendered: &RenderedTree,
+    ) -> Option<MouseAction> {
+        let mut active = self.tree_selection.take()?;
+        active.selecting = false;
+        if !active.text.dragged {
+            if let Some(position) = clicked_tree_position(
+                body,
+                mouse.column,
+                mouse.row,
+                rendered.start,
+                rendered.row_count,
+            ) {
+                self.set_selection(position);
+                let identity = self.selection.identity.clone()?;
+                let now = Instant::now();
+                let double_click = self.last_tree_click.as_ref().is_some_and(|click| {
+                    click.identity == identity
+                        && now.duration_since(click.at) <= DOUBLE_CLICK_INTERVAL
+                });
+                if double_click {
+                    self.last_tree_click = None;
+                    return self
+                        .selected_target()
+                        .map(UiAction::Yaml)
+                        .map(MouseAction::Action);
+                }
+                self.last_tree_click = Some(TreeClick { identity, at: now });
+            }
+            return None;
+        }
+        if let Some(point) =
+            active
+                .content
+                .selection_point_at(body, (mouse.column, mouse.row), TREE_VIEWPORT, true)
+        {
+            active.text.focus = point;
+        }
+        let range = active.text.range();
+        let value =
+            (!range.is_empty()).then(|| MouseAction::Copy(active.content[range].to_owned()));
+        self.tree_selection = Some(active);
+        value
+    }
+
+    fn open_tree_context_menu(&mut self, mouse: MouseEvent, body: Rect, rendered: &RenderedTree) {
+        let Some(position) = clicked_tree_position(
+            body,
+            mouse.column,
+            mouse.row,
+            rendered.start,
+            rendered.row_count,
+        ) else {
+            return;
+        };
+        self.set_selection(position);
+        self.clear_tree_interaction();
+        let Some(target) = self.selected_target() else {
+            return;
+        };
+        let paused = self.selected_node().is_some_and(|node| node.paused);
+        let items = if self.upgrade_view {
+            let available = self
+                .selected_index()
+                .and_then(|index| self.upgrade_info_at(index))
+                .is_some_and(|info| info.plan.is_some());
+            upgrade_context_menu_items(
+                available,
+                self.upgrade_marked.contains_key(&target.identity),
+                self.config.read_only,
+            )
+        } else {
+            context_menu_items(paused)
+        };
+        self.modal = Some(Modal::ContextMenu {
+            target,
+            paused,
+            items,
+            column: mouse.column,
+            row: mouse.row,
+            pressed: None,
+        });
     }
 
     pub(super) fn captures_mouse(&self) -> bool {
