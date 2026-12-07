@@ -147,9 +147,8 @@ impl ListPicker {
                 return ListPickerAction::Select(self.cursor);
             }
             _ => match nav::nav_key(key) {
-                Some(nav::Nav::Line(1)) => self.cursor = (self.cursor + 1) % self.len,
-                Some(nav::Nav::Line(_)) => {
-                    self.cursor = self.cursor.checked_sub(1).unwrap_or(self.len - 1);
+                Some(nav::Nav::Line(step)) => {
+                    self.cursor = nav::wrap_step(self.cursor, step == 1, self.len);
                 }
                 Some(nav::Nav::Page(1)) => {
                     self.cursor = self.cursor.saturating_add(page_size).min(self.len - 1);

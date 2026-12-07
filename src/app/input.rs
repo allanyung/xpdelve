@@ -803,13 +803,10 @@ impl App {
                             _ => {}
                         }
                         *cursor = picker.cursor();
-                        if !kinds.is_empty() {
-                            if *cursor < *scroll {
-                                *scroll = *cursor;
-                            } else if *cursor >= scroll.saturating_add(viewport) {
-                                *scroll = cursor.saturating_add(1).saturating_sub(viewport);
-                            }
-                        }
+                        let max_scroll = kinds.len().saturating_sub(viewport);
+                        *scroll = Scroller::with_offset(*scroll, max_scroll)
+                            .ensure_visible(*cursor, viewport)
+                            .offset();
                     }
                 }
             }
@@ -861,17 +858,13 @@ impl App {
                     follow_up = self.execute_palette_action(entry.action.clone());
                 }
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Up => {
                 if !entries.is_empty() {
-                    self.palette_selected = (self.palette_selected + 1) % entries.len();
-                }
-            }
-            KeyCode::Up => {
-                if !entries.is_empty() {
-                    self.palette_selected = self
-                        .palette_selected
-                        .checked_sub(1)
-                        .unwrap_or(entries.len() - 1);
+                    self.palette_selected = nav::wrap_step(
+                        self.palette_selected,
+                        key.code == KeyCode::Down,
+                        entries.len(),
+                    );
                 }
             }
             KeyCode::Backspace => {
