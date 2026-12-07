@@ -3,7 +3,7 @@
 // Copyright 2025 Bruno Luiz da Silva. Licensed under Apache-2.0.
 // Translated and modified for xpdelve in 2026. See NOTICE.
 use std::collections::{HashMap, HashSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -137,11 +137,27 @@ impl ProjectedNode {
 }
 
 fn search_text(identity: &Identity, status: &str, status_details: Option<&str>) -> (String, usize) {
-    let mut text = identity.to_string().to_lowercase();
-    text.push(' ');
+    let mut text = String::with_capacity(
+        identity.name.len() + identity.kind.len() + identity.group.len() + status.len() + 32,
+    );
+    let _ = write!(text, "{identity} ");
+    lowercase_tail(&mut text, 0);
     let status_offset = text.len();
-    text.push_str(&format!("{status} {}", status_details.unwrap_or_default()).to_lowercase());
+    text.push_str(status);
+    text.push(' ');
+    text.push_str(status_details.unwrap_or_default());
+    lowercase_tail(&mut text, status_offset);
     (text, status_offset)
+}
+
+fn lowercase_tail(text: &mut String, from: usize) {
+    if text[from..].is_ascii() {
+        text[from..].make_ascii_lowercase();
+    } else {
+        let lowered = text[from..].to_lowercase();
+        text.truncate(from);
+        text.push_str(&lowered);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -162,11 +178,8 @@ pub enum ModelError {
 
 impl fmt::Display for Identity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.group.is_empty() {
-            write!(formatter, "{}/{}", self.kind, self.name)
-        } else {
-            write!(formatter, "{}.{}/{}", self.kind, self.group, self.name)
-        }
+        write_kind(formatter, &self.kind, &self.group)?;
+        write!(formatter, "/{}", self.name)
     }
 }
 
@@ -181,11 +194,15 @@ impl Identity {
 
 impl fmt::Display for ResourceKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.group.is_empty() {
-            formatter.write_str(&self.kind)
-        } else {
-            write!(formatter, "{}.{}", self.kind, self.group)
-        }
+        write_kind(formatter, &self.kind, &self.group)
+    }
+}
+
+fn write_kind(formatter: &mut fmt::Formatter<'_>, kind: &str, group: &str) -> fmt::Result {
+    if group.is_empty() {
+        formatter.write_str(kind)
+    } else {
+        write!(formatter, "{kind}.{group}")
     }
 }
 
@@ -271,6 +288,7 @@ impl Snapshot {
                 }
                 continue;
             }
+            // Ancestors retained for a text match may not match the kind filter.
             if kind_matches(node) && (query.is_none() || retained[index]) {
                 visible.push(index);
             }
@@ -601,23 +619,22 @@ fn status_text(
             .into()
         });
     }
-    if !projection.package
-        && projection.ready == ConditionState::True
-        && projection.synced == ConditionState::Missing
-    {
-        return projection
-            .ready_condition
-            .reason()
-            .unwrap_or_else(|| "Ready".into());
-    }
-    if !projection.package
-        && projection.ready == ConditionState::Missing
-        && projection.synced == ConditionState::True
-    {
-        return projection
-            .synced_condition
-            .reason()
-            .unwrap_or_else(|| "Synced".into());
+    if !projection.package {
+        match (projection.ready, projection.synced) {
+            (ConditionState::True, ConditionState::Missing) => {
+                return projection
+                    .ready_condition
+                    .reason()
+                    .unwrap_or_else(|| "Ready".into());
+            }
+            (ConditionState::Missing, ConditionState::True) => {
+                return projection
+                    .synced_condition
+                    .reason()
+                    .unwrap_or_else(|| "Synced".into());
+            }
+            _ => {}
+        }
     }
     "-".into()
 }
@@ -765,17 +782,18 @@ fn split_image_reference(reference: &str) -> (Option<String>, Option<String>) {
     )
 }
 
+fn error_field<'a>(error: &'a Value, key: &str) -> Option<&'a Value> {
+    error
+        .get(key)
+        .or_else(|| error.pointer(&format!("/ErrStatus/{key}")))
+        .or_else(|| error.pointer(&format!("/errStatus/{key}")))
+}
+
 fn error_text(error: &Value) -> String {
-    let message = error
-        .get("message")
-        .or_else(|| error.pointer("/ErrStatus/message"))
-        .or_else(|| error.pointer("/errStatus/message"))
+    let message = error_field(error, "message")
         .and_then(Value::as_str)
         .filter(|message| !message.is_empty());
-    let fallback = error
-        .get("reason")
-        .or_else(|| error.pointer("/ErrStatus/reason"))
-        .or_else(|| error.pointer("/errStatus/reason"))
+    let fallback = error_field(error, "reason")
         .and_then(Value::as_str)
         .filter(|reason| !reason.is_empty())
         .unwrap_or("Unknown trace error");
@@ -783,16 +801,8 @@ fn error_text(error: &Value) -> String {
 }
 
 fn error_code_and_reason(error: &Value) -> (Option<u64>, Option<&str>) {
-    let code = error
-        .get("code")
-        .or_else(|| error.pointer("/ErrStatus/code"))
-        .or_else(|| error.pointer("/errStatus/code"))
-        .and_then(Value::as_u64);
-    let reason = error
-        .get("reason")
-        .or_else(|| error.pointer("/ErrStatus/reason"))
-        .or_else(|| error.pointer("/errStatus/reason"))
-        .and_then(Value::as_str);
+    let code = error_field(error, "code").and_then(Value::as_u64);
+    let reason = error_field(error, "reason").and_then(Value::as_str);
     (code, reason)
 }
 
@@ -889,635 +899,4 @@ fn bool_text(value: Option<bool>) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn matches_query(node: &ProjectedNode, query: &str) -> bool {
-        NodeQuery::parse(&query.to_lowercase()).matches(node)
-    }
-
-    const TRACE: &str = r#"{
-      "object": {"apiVersion":"example.io/v1","kind":"Root","metadata":{"name":"root"}},
-      "children": [{"object": {"apiVersion":"v1","kind":"Secret","metadata":{"name":"child","namespace":"default"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"Waiting"},{"type":"Synced","status":"True"}]}}}]
-    }"#;
-
-    fn condition_object(kind: &str, name: &str, status: &str, reason: Option<&str>) -> Value {
-        serde_json::json!({
-            "apiVersion": "example.io/v1",
-            "kind": kind,
-            "metadata": {"name": name},
-            "status": {"conditions": [{"type": "Ready", "status": status, "reason": reason}]}
-        })
-    }
-
-    fn healthy_object(kind: &str, name: &str) -> Value {
-        condition_object(kind, name, "True", None)
-    }
-
-    #[test]
-    #[ignore = "timing benchmark; run with --release -- --ignored --nocapture"]
-    fn visible_indices_timing_on_large_snapshot() {
-        let root = crate::test_support::synthetic_trace(5, 7, false);
-        let snapshot =
-            Snapshot::project(serde_json::from_value::<TraceNode>(root).unwrap()).unwrap();
-        println!("nodes: {}", snapshot.nodes.len());
-        let collapsed = HashSet::new();
-        let excluded = HashSet::new();
-        for (label, filter) in [
-            ("no filter", None),
-            ("~1% text", Some("hit-")),
-            ("~50% text", Some("unready")),
-        ] {
-            let mut visible = 0;
-            crate::test_support::bench_avg(label, 20, || {
-                visible = snapshot
-                    .visible_indices(&collapsed, &excluded, filter, None, HealthFilter::All)
-                    .len();
-            });
-            println!("  visible {visible}");
-        }
-    }
-
-    #[test]
-    fn projects_depth_first_with_core_identity() {
-        let snapshot = Snapshot::parse(TRACE.as_bytes()).unwrap();
-        assert_eq!(snapshot.nodes.len(), 2);
-        assert_eq!(snapshot.nodes[1].depth, 1);
-        assert_eq!(snapshot.nodes[1].identity.to_string(), "Secret/child");
-        assert_eq!(snapshot.nodes[1].health, Health::Unhealthy);
-        assert_eq!(snapshot.nodes[1].status, "Unready");
-        assert_eq!(
-            snapshot.nodes[1].status_details.as_deref(),
-            Some("Ready=False\nWaiting")
-        );
-    }
-
-    #[test]
-    fn filter_retains_ancestors() {
-        let snapshot = Snapshot::parse(TRACE.as_bytes()).unwrap();
-        let visible = snapshot.visible_indices(
-            &HashSet::new(),
-            &HashSet::new(),
-            Some("kind:secret"),
-            None,
-            HealthFilter::All,
-        );
-        assert_eq!(visible, vec![0, 1]);
-    }
-
-    #[test]
-    fn kind_filter_only_retains_exact_kind_matches() {
-        let snapshot = Snapshot::parse(TRACE.as_bytes()).unwrap();
-        let kind = ResourceKind {
-            group: String::new(),
-            kind: "Secret".into(),
-        };
-        let visible = snapshot.visible_indices(
-            &HashSet::new(),
-            &HashSet::new(),
-            None,
-            Some(&kind),
-            HealthFilter::All,
-        );
-        assert_eq!(visible, vec![1]);
-    }
-
-    #[test]
-    fn kind_filter_does_not_restore_non_matching_text_filter_ancestors() {
-        let snapshot = Snapshot::parse(TRACE.as_bytes()).unwrap();
-        let kind = ResourceKind {
-            group: String::new(),
-            kind: "Secret".into(),
-        };
-        let visible = snapshot.visible_indices(
-            &HashSet::new(),
-            &HashSet::new(),
-            Some("kind:secret"),
-            Some(&kind),
-            HealthFilter::All,
-        );
-        assert_eq!(visible, vec![1]);
-    }
-
-    #[test]
-    fn health_filter_retains_ancestors_and_treats_nonhealthy_states_as_unhealthy() {
-        let trace = serde_json::json!({
-            "object": healthy_object("Root", "root"),
-            "children": [
-                {
-                    "object": healthy_object("Branch", "branch"),
-                    "children": [{
-                        "object": condition_object("Broken", "broken", "False", None)
-                    }]
-                },
-                {"object": condition_object("Warning", "warning", "False", Some("Warning"))},
-                {"object": {"apiVersion":"example.io/v1","kind":"Unknown","metadata":{"name":"unknown"}}},
-                {"object": healthy_object("Healthy", "healthy")}
-            ]
-        });
-        let snapshot = Snapshot::parse(trace.to_string().as_bytes()).unwrap();
-        let collapsed = HashSet::from([snapshot.nodes[0].identity.clone()]);
-
-        let unhealthy = snapshot.visible_indices(
-            &collapsed,
-            &HashSet::new(),
-            None,
-            None,
-            HealthFilter::Unhealthy,
-        );
-        let healthy = snapshot.visible_indices(
-            &HashSet::new(),
-            &HashSet::new(),
-            None,
-            None,
-            HealthFilter::Healthy,
-        );
-
-        assert_eq!(unhealthy, vec![0, 1, 2, 3, 4]);
-        assert_eq!(healthy, vec![0, 1, 5]);
-    }
-
-    #[test]
-    fn health_filter_combines_with_kind_before_retaining_ancestors() {
-        let snapshot = Snapshot::parse(TRACE.as_bytes()).unwrap();
-        let kind = ResourceKind {
-            group: String::new(),
-            kind: "Secret".into(),
-        };
-
-        let visible = snapshot.visible_indices(
-            &HashSet::new(),
-            &HashSet::new(),
-            None,
-            Some(&kind),
-            HealthFilter::Unhealthy,
-        );
-
-        assert_eq!(visible, vec![0, 1]);
-    }
-
-    #[test]
-    fn excluded_kind_hides_its_entire_subtree() {
-        let snapshot = Snapshot::parse(
-            br#"{
-                "object":{"apiVersion":"example.io/v1","kind":"Root","metadata":{"name":"root"}},
-                "children":[
-                    {"object":{"apiVersion":"protection.crossplane.io/v1beta1","kind":"Usage","metadata":{"name":"usage"}},"children":[
-                        {"object":{"apiVersion":"v1","kind":"Secret","metadata":{"name":"hidden-child"}}}
-                    ]},
-                    {"object":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"visible-sibling"}}}
-                ]
-            }"#,
-        )
-        .unwrap();
-        let excluded = HashSet::from([ResourceKind {
-            group: "protection.crossplane.io".into(),
-            kind: "Usage".into(),
-        }]);
-
-        let visible =
-            snapshot.visible_indices(&HashSet::new(), &excluded, None, None, HealthFilter::All);
-
-        assert_eq!(visible, vec![0, 3]);
-    }
-
-    #[test]
-    fn excluded_kind_is_scoped_by_api_group() {
-        let snapshot = Snapshot::parse(
-            br#"{
-                "object":{"apiVersion":"example.io/v1","kind":"Root","metadata":{"name":"root"}},
-                "children":[
-                    {"object":{"apiVersion":"protection.crossplane.io/v1beta1","kind":"Usage","metadata":{"name":"hidden"}}},
-                    {"object":{"apiVersion":"other.example.io/v1","kind":"Usage","metadata":{"name":"visible"}}}
-                ]
-            }"#,
-        )
-        .unwrap();
-        let excluded = HashSet::from([ResourceKind {
-            group: "protection.crossplane.io".into(),
-            kind: "Usage".into(),
-        }]);
-
-        let visible =
-            snapshot.visible_indices(&HashSet::new(), &excluded, None, None, HealthFilter::All);
-
-        assert_eq!(visible, vec![0, 2]);
-    }
-
-    #[test]
-    fn synced_failure_takes_priority_over_ready_failure() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"example.io/v1","kind":"Root","metadata":{"name":"root"},"status":{"conditions":[{"type":"Synced","status":"False","reason":"SyncFailed","message":"cannot connect"},{"type":"Ready","status":"False","reason":"NotReady"}]}}}"#,
-        )
-        .unwrap();
-        assert_eq!(snapshot.nodes[0].status, "Error");
-        assert_eq!(
-            snapshot.nodes[0].status_details.as_deref(),
-            Some("Synced=False\nSyncFailed: cannot connect\n\nReady=False\nNotReady")
-        );
-    }
-
-    #[test]
-    fn problem_labels_and_details_cover_missing_messages_and_package_conditions() {
-        for (kind, conditions, expected_status, expected_details) in [
-            (
-                "Resource",
-                serde_json::json!([{"type":"Ready","status":"False"}]),
-                "Unready",
-                "Ready=False\nNo reason or message reported.",
-            ),
-            (
-                "Resource",
-                serde_json::json!([{"type":"Synced","status":"Unknown"}]),
-                "Unknown",
-                "Synced=Unknown\nNo reason or message reported.",
-            ),
-            (
-                "Provider",
-                serde_json::json!([{"type":"Installed","status":"False","reason":"InstallFailed"},{"type":"Healthy","status":"False","reason":"UnhealthyPackage"}]),
-                "Error",
-                "Installed=False\nInstallFailed\n\nHealthy=False\nUnhealthyPackage",
-            ),
-            (
-                "ProviderRevision",
-                serde_json::json!([{"type":"RevisionHealthy","status":"False","message":"runtime failed"}]),
-                "Unready",
-                "RevisionHealthy=False\nruntime failed",
-            ),
-            (
-                "ConfigurationRevision",
-                serde_json::json!([{"type":"Healthy","status":"False","reason":"UnhealthyPackageRevision"}]),
-                "Unready",
-                "Healthy=False\nUnhealthyPackageRevision",
-            ),
-        ] {
-            let group = if kind == "Resource" {
-                "example.io/v1"
-            } else {
-                "pkg.crossplane.io/v1"
-            };
-            let trace = serde_json::json!({"object":{"apiVersion":group,"kind":kind,"metadata":{"name":"example"},"status":{"conditions":conditions}}});
-            let snapshot = Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap();
-            assert_eq!(snapshot.nodes[0].status, expected_status);
-            assert_eq!(
-                snapshot.nodes[0].status_details.as_deref(),
-                Some(expected_details)
-            );
-        }
-    }
-
-    #[test]
-    fn missing_conditions_are_not_errors_and_healthy_details_stay_in_status() {
-        let snapshot = Snapshot::parse(TRACE.as_bytes()).unwrap();
-        assert_eq!(snapshot.nodes[0].status, "-");
-        assert!(snapshot.nodes[0].status_details.is_none());
-        let trace = serde_json::json!({"object": healthy_object("Resource", "example")});
-        let snapshot = Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap();
-        assert_eq!(snapshot.nodes[0].status, "Ready");
-        assert!(snapshot.nodes[0].status_details.is_none());
-    }
-
-    #[test]
-    fn deleting_keeps_trace_and_condition_details_searchable_and_safe() {
-        let trace = serde_json::json!({
-            "object":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"example","deletionTimestamp":"2026-09-20T08:49:00Z"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"Waiting","message":"first line\nsecond line\u{1b}[31m\u{202e}"}]}},
-            "error":{"message":"access denied"}
-        });
-        let snapshot = Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap();
-        let node = &snapshot.nodes[0];
-        assert_eq!(node.status, "Deleting");
-        let details = node.status_details.as_deref().unwrap();
-        assert!(details.contains("Error: access denied"));
-        assert!(details.contains("Waiting: first line\nsecond line\\x1b[31m\\u{202E}"));
-        for query in ["access denied", "status:waiting", "status:deleting"] {
-            assert!(matches_query(node, query));
-        }
-        assert!(!matches_query(node, "status:absent"));
-    }
-
-    #[test]
-    fn deleting_resource_shows_full_status_even_without_problem_conditions() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"protection.crossplane.io/v1beta1","kind":"Usage","metadata":{"name":"example","deletionTimestamp":"2026-10-19T07:44:28Z"},"status":{"conditions":[{"type":"Terminating","status":"True","reason":"InUse","message":"Blocking deletion while usages still exist","lastTransitionTime":"2026-10-19T07:44:28Z"}],"users":2}}}"#,
-        )
-        .unwrap();
-        let node = &snapshot.nodes[0];
-        assert_eq!(node.status, "Deleting");
-        let details = node.status_details.as_deref().unwrap();
-        assert!(details.starts_with("Deleting since 2026-10-19T07:44:28Z\nStatus:\n"));
-        assert!(details.contains("Blocking deletion while usages still exist"));
-        assert!(details.contains("type: Terminating"));
-        assert!(details.contains("users: 2"));
-    }
-
-    #[test]
-    fn deleting_resource_without_status_still_has_details() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"example","deletionTimestamp":"2026-10-19T07:44:28Z"}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            snapshot.nodes[0].status_details.as_deref(),
-            Some("Deleting since 2026-10-19T07:44:28Z\nNo status reported.")
-        );
-    }
-
-    #[test]
-    fn generic_resource_with_ready_true_and_no_synced_is_healthy() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"external-secrets.io/v1beta1","kind":"ExternalSecret","metadata":{"name":"credentials"},"status":{"conditions":[{"type":"Ready","status":"True","reason":"SecretSynced","message":"Secret was synced"}]}}}"#,
-        )
-        .unwrap();
-        let node = &snapshot.nodes[0];
-        assert_eq!(node.health, Health::Healthy);
-        assert_eq!(node.ready, Some(true));
-        assert_eq!(node.synced, None);
-        assert_eq!(node.status, "SecretSynced: Secret was synced");
-    }
-
-    #[test]
-    fn generic_resource_with_synced_true_and_no_ready_is_healthy() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"example.io/v1","kind":"SyncOnly","metadata":{"name":"example"},"status":{"conditions":[{"type":"Synced","status":"True","reason":"ReconcileSuccess"}]}}}"#,
-        )
-        .unwrap();
-        assert_eq!(snapshot.nodes[0].health, Health::Healthy);
-        assert_eq!(snapshot.nodes[0].status, "ReconcileSuccess");
-    }
-
-    #[test]
-    fn warning_reason_uses_warning_health() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"example.io/v1","kind":"Resource","metadata":{"name":"example"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"Warning","message":"Needs attention"}]}}}"#,
-        )
-        .unwrap();
-        let node = &snapshot.nodes[0];
-        assert_eq!(node.health, Health::Warning);
-        assert_eq!(node.status, "Warning");
-        assert_eq!(
-            node.status_details.as_deref(),
-            Some("Ready=False\nWarning: Needs attention")
-        );
-    }
-
-    #[test]
-    fn unknown_reason_uses_neutral_health() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"example.io/v1","kind":"Resource","metadata":{"name":"example"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"Unknown","message":"State unavailable"}]}}}"#,
-        )
-        .unwrap();
-        let node = &snapshot.nodes[0];
-        assert_eq!(node.health, Health::Unknown);
-        assert_eq!(node.status, "Unknown");
-        assert_eq!(
-            node.status_details.as_deref(),
-            Some("Ready=False\nUnknown: State unavailable")
-        );
-    }
-
-    #[test]
-    fn deleting_resource_is_unhealthy_even_when_conditions_are_true() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"protection.crossplane.io/v1beta1","kind":"Usage","metadata":{"name":"example","deletionTimestamp":"2026-09-20T08:49:00Z"},"status":{"conditions":[{"type":"Ready","status":"True","reason":"Available"}]}}}"#,
-        )
-        .unwrap();
-        let node = &snapshot.nodes[0];
-        assert_eq!(node.health, Health::Unhealthy);
-        assert_eq!(node.status, "Deleting");
-    }
-
-    #[test]
-    fn trace_error_is_unhealthy_even_when_conditions_are_true() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"example"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},"error":{"ErrStatus":{"message":"not found"}}}"#,
-        )
-        .unwrap();
-        let node = &snapshot.nodes[0];
-        assert_eq!(node.health, Health::Unhealthy);
-        assert_eq!(node.status, "Error");
-        assert_eq!(node.status_details.as_deref(), Some("Error: not found"));
-    }
-
-    #[test]
-    fn not_found_trace_error_is_neutral_during_disappearance() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"example"}},"error":{"ErrStatus":{"code":404,"reason":"NotFound","message":"configmaps \"example\" not found"}}}"#,
-        )
-        .unwrap();
-        let node = &snapshot.nodes[0];
-        assert_eq!(node.health, Health::Unknown);
-        assert_eq!(node.status, "Deleted");
-        assert_eq!(
-            node.status_details.as_deref(),
-            Some("Error: configmaps \"example\" not found")
-        );
-    }
-
-    #[test]
-    fn access_denied_trace_errors_are_warnings_with_readable_details() {
-        for (error, status, summary) in [
-            (
-                serde_json::json!({"ErrStatus":{"code":403,"reason":"Forbidden","message":"secrets \"x\" is forbidden"}}),
-                "Forbidden",
-                "Access denied: you are not permitted to read this Secret in namespace ns.",
-            ),
-            (
-                serde_json::json!({"reason":"Forbidden","message":"secrets \"x\" is forbidden"}),
-                "Forbidden",
-                "Access denied: you are not permitted to read this Secret in namespace ns.",
-            ),
-            (
-                serde_json::json!({"errStatus":{"code":401,"message":"secrets \"x\" is forbidden"}}),
-                "Unauthorized",
-                "Authentication failed: credentials were rejected reading this Secret in namespace ns.",
-            ),
-        ] {
-            let trace = serde_json::json!({"object":{"apiVersion":"v1","kind":"Secret","metadata":{"name":"x","namespace":"ns"}},"error":error});
-            let snapshot = Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap();
-            let node = &snapshot.nodes[0];
-            assert_eq!(node.status, status);
-            assert_eq!(node.health, Health::Warning);
-            assert_eq!(
-                node.status_details.as_deref(),
-                Some(format!("{summary}\n\nsecrets \"x\" is forbidden").as_str())
-            );
-            assert!(matches_query(
-                node,
-                &format!("status:{}", status.to_lowercase())
-            ));
-        }
-    }
-
-    #[test]
-    fn trace_status_error_displays_nested_message_instead_of_json() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"missing"}},"error":{"ErrStatus":{"apiVersion":"v1","code":404,"message":"configmaps \"missing\" not found","reason":"NotFound","status":"Failure"}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            snapshot.nodes[0].status_details.as_deref(),
-            Some("Error: configmaps \"missing\" not found")
-        );
-        assert_eq!(snapshot.nodes[0].status, "Deleted");
-    }
-
-    #[test]
-    fn trace_error_without_message_uses_reason_not_json() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"missing"}},"error":{"ErrStatus":{"code":404,"reason":"NotFound"}}}"#,
-        )
-        .unwrap();
-        assert_eq!(snapshot.nodes[0].status, "Deleted");
-        assert_eq!(
-            snapshot.nodes[0].status_details.as_deref(),
-            Some("Error: NotFound")
-        );
-    }
-
-    #[test]
-    fn deleted_status_uses_structured_errors_and_preserves_deleting_precedence() {
-        for error in [
-            serde_json::json!({"code":404,"message":"object missing"}),
-            serde_json::json!({"reason":"NotFound","message":"object missing"}),
-            serde_json::json!({"ErrStatus":{"code":404,"message":"object missing"}}),
-            serde_json::json!({"ErrStatus":{"reason":"NotFound","message":"object missing"}}),
-            serde_json::json!({"errStatus":{"code":404,"message":"object missing"}}),
-            serde_json::json!({"errStatus":{"reason":"NotFound","message":"object missing"}}),
-        ] {
-            let mut trace = serde_json::json!({"object":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"example"}},"error":error});
-            let snapshot = Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap();
-            let node = &snapshot.nodes[0];
-            assert_eq!(node.status, "Deleted");
-            assert_eq!(node.health, Health::Unknown);
-            assert_eq!(
-                node.status_details.as_deref(),
-                Some("Error: object missing")
-            );
-            assert!(matches_query(node, "status:deleted"));
-            assert!(matches_query(node, "status:object missing"));
-
-            trace["object"]["metadata"]["deletionTimestamp"] =
-                serde_json::json!("2026-09-20T08:49:00Z");
-            let snapshot = Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap();
-            assert_eq!(snapshot.nodes[0].status, "Deleting");
-            assert_eq!(snapshot.nodes[0].health, Health::Unhealthy);
-            let details = snapshot.nodes[0].status_details.as_deref().unwrap();
-            assert!(details.starts_with("Error: object missing\n\nDeleting since "));
-        }
-    }
-
-    #[test]
-    fn creating_status_uses_false_readiness_reason_without_hiding_failures() {
-        for (ready, reason, synced, trace_error, expected) in [
-            ("False", "Creating", None, false, "Creating"),
-            ("False", "Creating", Some("True"), false, "Creating"),
-            ("False", "Creating", Some("False"), false, "Error"),
-            ("False", "Creating", None, true, "Error"),
-            ("False", "Waiting", None, false, "Unready"),
-            ("Unknown", "Creating", None, false, "Unknown"),
-            (
-                "True",
-                "Creating",
-                None,
-                false,
-                "Creating: Unready resources: child",
-            ),
-        ] {
-            let mut conditions = vec![
-                serde_json::json!({"type":"Ready","status":ready,"reason":reason,"message":"Unready resources: child"}),
-            ];
-            if let Some(synced) = synced {
-                conditions.push(serde_json::json!({"type":"Synced","status":synced,"reason":"ReconcileError","message":"cannot connect"}));
-            }
-            let mut trace = serde_json::json!({"object":{"apiVersion":"example.io/v1","kind":"Resource","metadata":{"name":"example"},"status":{"conditions":conditions}}});
-            if trace_error {
-                trace["error"] = serde_json::json!({"message":"access denied"});
-            }
-            let snapshot = Snapshot::parse(&serde_json::to_vec(&trace).unwrap()).unwrap();
-            let node = &snapshot.nodes[0];
-            assert_eq!(node.status, expected);
-            if ready == "False" {
-                assert_eq!(node.health, Health::Unhealthy);
-                assert!(
-                    node.status_details
-                        .as_deref()
-                        .unwrap()
-                        .contains(&format!("Ready=False\n{reason}: Unready resources: child"))
-                );
-                assert!(matches_query(node, "status:unready resources: child"));
-            } else if ready == "True" {
-                assert_eq!(node.health, Health::Healthy);
-                assert!(node.status_details.is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn package_revision_uses_healthy_condition_and_image_tag() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"pkg.crossplane.io/v1","kind":"ProviderRevision","metadata":{"name":"provider-abc"},"spec":{"image":"xpkg.example/provider:v1.2.3","desiredState":"Active"},"status":{"conditions":[{"type":"RevisionHealthy","status":"True","reason":"HealthyPackageRevision"},{"type":"RuntimeHealthy","status":"True","reason":"Successful"},{"type":"RuntimeActive","status":"True","reason":"Active"}]}}}"#,
-        )
-        .unwrap();
-        let node = &snapshot.nodes[0];
-        assert_eq!(node.health, Health::Healthy);
-        assert_eq!(node.status, "HealthyPackageRevision");
-        assert_eq!(node.package.as_deref(), Some("xpkg.example/provider"));
-        assert_eq!(node.version.as_deref(), Some("v1.2.3"));
-        assert_eq!(node.state.as_deref(), Some("Active"));
-    }
-
-    #[test]
-    fn package_revision_accepts_legacy_healthy_condition() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"pkg.crossplane.io/v1","kind":"ConfigurationRevision","metadata":{"name":"configuration-abc"},"status":{"conditions":[{"type":"Healthy","status":"True","reason":"HealthyPackageRevision"}]}}}"#,
-        )
-        .unwrap();
-        assert_eq!(snapshot.nodes[0].health, Health::Healthy);
-    }
-
-    #[test]
-    fn healthy_package_revision_ignores_installed_failure() {
-        let snapshot = Snapshot::parse(br#"{"object":{"apiVersion":"pkg.crossplane.io/v1","kind":"ProviderRevision","metadata":{"name":"example"},"status":{"conditions":[{"type":"RevisionHealthy","status":"True","reason":"HealthyPackageRevision"},{"type":"Installed","status":"False","reason":"Irrelevant"}]}}}"#).unwrap();
-        assert_eq!(snapshot.nodes[0].health, Health::Healthy);
-        assert_eq!(snapshot.nodes[0].status, "HealthyPackageRevision");
-        assert!(snapshot.nodes[0].status_details.is_none());
-    }
-
-    #[test]
-    fn explicit_unknown_conditions_are_unhealthy() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"example.io/v1","kind":"Root","metadata":{"name":"root"},"status":{"conditions":[{"type":"Ready","status":"Unknown"},{"type":"Synced","status":"Unknown"}]}}}"#,
-        )
-        .unwrap();
-        assert_eq!(snapshot.nodes[0].health, Health::Unhealthy);
-    }
-
-    #[test]
-    fn api_version_is_not_part_of_stable_identity() {
-        let one = Identity {
-            group: "example.io".into(),
-            version: "v1".into(),
-            kind: "Widget".into(),
-            namespace: Some("default".into()),
-            name: "example".into(),
-        };
-        let two = Identity {
-            version: "v2".into(),
-            ..one.clone()
-        };
-        assert_eq!(one, two);
-        let identities = HashSet::from([one]);
-        assert!(identities.contains(&two));
-    }
-
-    #[test]
-    fn transition_time_omits_timezone() {
-        let snapshot = Snapshot::parse(
-            br#"{"object":{"apiVersion":"example.io/v1","kind":"Root","metadata":{"name":"root"},"status":{"conditions":[{"type":"Ready","status":"True","lastTransitionTime":"2026-09-19T14:04:00Z"},{"type":"Synced","status":"True"}]}}}"#,
-        )
-        .unwrap();
-        let timestamp = snapshot.nodes[0].ready_last.as_deref().unwrap();
-        assert_eq!(timestamp.len(), 15);
-        assert!(!timestamp.ends_with("UTC"));
-    }
-}
+mod tests;

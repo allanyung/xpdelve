@@ -88,7 +88,7 @@ fn store(path: &Path, now: u64, release: Option<&Release>) -> Result<()> {
 
 /// `latest` > `current` as semantic versions. Anything that does not parse is
 /// never newer, so a malformed tag cannot produce a notification.
-pub fn is_newer(current: &str, latest: &str) -> bool {
+fn is_newer(current: &str, latest: &str) -> bool {
     match (
         semver::Version::parse(current),
         semver::Version::parse(latest),

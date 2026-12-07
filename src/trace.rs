@@ -1,6 +1,6 @@
 use std::io;
 use std::path::PathBuf;
-use std::process::{ExitStatus, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -97,29 +97,27 @@ pub async fn execute(
         };
         tokio::pin!(wait);
         tokio::select! {
-            result = &mut wait => WaitOutcome::Completed(result),
-            () = cancelled.cancelled() => WaitOutcome::Cancelled,
-            () = output_limit_reached.cancelled() => WaitOutcome::OutputLimit,
+            result = &mut wait => result.map_err(Stop::WaitFailed),
+            () = cancelled.cancelled() => Err(Stop::Cancelled),
+            () = output_limit_reached.cancelled() => Err(Stop::OutputLimit),
         }
     };
     let status = match outcome {
-        WaitOutcome::Completed(Ok(status)) => status,
-        WaitOutcome::Completed(Err(error)) => {
+        Ok(status) => status,
+        Err(stop) => {
             terminate_and_reap(&mut child, process_group).await;
-            return Err(error.into());
-        }
-        WaitOutcome::Cancelled => {
-            terminate_and_reap(&mut child, process_group).await;
-            return Err(anyhow!("trace refresh cancelled").into());
-        }
-        WaitOutcome::OutputLimit => {
-            terminate_and_reap(&mut child, process_group).await;
-            let stdout_result = join_reader(stdout).await;
-            let stderr_result = join_reader(stderr).await;
-            return match (stdout_result, stderr_result) {
-                (Err(error), _) | (_, Err(error)) => Err(error.into()),
-                (Ok(_), Ok(_)) => Err(anyhow!("trace output limit exceeded").into()),
-            };
+            return Err(match stop {
+                Stop::WaitFailed(error) => error.into(),
+                Stop::Cancelled => anyhow!("trace refresh cancelled").into(),
+                Stop::OutputLimit => {
+                    let stdout_result = join_reader(stdout).await;
+                    let stderr_result = join_reader(stderr).await;
+                    match (stdout_result, stderr_result) {
+                        (Err(error), _) | (_, Err(error)) => error.into(),
+                        (Ok(_), Ok(_)) => anyhow!("trace output limit exceeded").into(),
+                    }
+                }
+            });
         }
     };
     let stdout = join_reader(stdout).await?;
@@ -145,8 +143,8 @@ fn is_requested_resource_not_found(diagnostic: &str) -> bool {
         && (diagnostic.contains("not found") || diagnostic.contains("does not exist"))
 }
 
-enum WaitOutcome {
-    Completed(Result<ExitStatus>),
+enum Stop {
+    WaitFailed(anyhow::Error),
     Cancelled,
     OutputLimit,
 }
@@ -226,6 +224,10 @@ async fn terminate_and_reap(child: &mut tokio::process::Child, process_group: Op
     if let Some(process_group) = process_group {
         let _ = killpg(process_group, Signal::SIGTERM);
         let reaped = time::timeout(TERMINATE_GRACE, child.wait()).await.is_ok();
+        // Once the leader is reaped its pid can be reused, so this SIGKILL has a tiny
+        // window to hit an unrelated group. It is accepted: it is needed to kill
+        // descendants that outlive the leader, waitid(WNOWAIT) is unavailable on macOS
+        // through nix, and the crate forbids unsafe.
         let _ = killpg(process_group, Signal::SIGKILL);
         if reaped {
             return;

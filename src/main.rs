@@ -21,8 +21,7 @@ async fn run() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Version) => {
-            println!("app: xpdelve");
-            println!("version: {}", env!("CARGO_PKG_VERSION"));
+            print_version();
             return Ok(());
         }
         Some(Command::Info) => {
@@ -48,11 +47,15 @@ async fn run() -> Result<()> {
     app::run(&cli, resource, config).await
 }
 
-fn print_info(cli: &Cli) -> Result<()> {
-    let path = cli.config.clone().unwrap_or_else(config::default_path);
-    let config = Config::load(cli).context("configuration check failed")?;
+fn print_version() {
     println!("app: xpdelve");
     println!("version: {}", env!("CARGO_PKG_VERSION"));
+}
+
+fn print_info(cli: &Cli) -> Result<()> {
+    let path = cli.config.clone().unwrap_or_else(config::default_path);
+    let config = Config::load_from(cli, &path).context("configuration check failed")?;
+    print_version();
     println!("config: {}", path.display());
     println!("trace program: {}", config.trace.program);
     println!(
