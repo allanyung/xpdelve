@@ -570,7 +570,7 @@ mod tests {
             (ContentKind::Describe, true, Color::Green),
         ] {
             theme.colors_enabled = colors_enabled;
-            theme.palette.sky = sky;
+            theme.palette.set("sky", sky);
             terminal
                 .draw(|frame| {
                     content.render(

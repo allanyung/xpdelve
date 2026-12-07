@@ -274,7 +274,11 @@ fn start_update_check(sender: &mpsc::Sender<AppEvent>) {
     let sender = sender.clone();
     tokio::spawn(async move {
         let _ = sender
-            .send(AppEvent::UpdateChecked(crate::update::check().await))
+            .send(AppEvent::UpdateChecked(
+                crate::update::check()
+                    .await
+                    .map_err(|error| format!("{error:#}")),
+            ))
             .await;
     });
 }

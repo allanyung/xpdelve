@@ -193,9 +193,9 @@ impl UpgradeState {
 
     pub(super) fn style(self, theme: &Theme) -> Style {
         match self {
-            Self::UpToDate => theme.fg(theme.palette.green),
-            Self::Available => theme.fg(theme.palette.peach),
-            Self::Failed => theme.fg(theme.palette.red),
+            Self::UpToDate => theme.fg(theme.palette.green()),
+            Self::Available => theme.fg(theme.palette.peach()),
+            Self::Failed => theme.fg(theme.palette.red()),
             Self::Automatic | Self::NotApplicable | Self::NoRevision | Self::UnknownRevision => {
                 theme.subtle()
             }

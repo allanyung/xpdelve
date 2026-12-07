@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -199,13 +200,7 @@ impl Kubernetes {
             GroupVersionKind::gvk("events.k8s.io", "v1", "Event"),
             GroupVersionKind::gvk("", "v1", "Event"),
         ];
-        let (resource, capabilities) = {
-            let discovery = self.discovery.read().await;
-            candidates
-                .iter()
-                .find_map(|gvk| discovery.resolve_gvk(gvk))
-                .context("the cluster does not serve an Events API")?
-        };
+        let (resource, capabilities) = self.resolve_any(&candidates, "an Events API").await?;
         let events = match target.identity.namespace.as_deref() {
             Some(namespace) => {
                 Api::<DynamicObject>::namespaced_with(self.client.clone(), namespace, &resource)
@@ -371,11 +366,9 @@ impl Kubernetes {
                 "CompositionRevision",
             ),
         ];
-        let discovery = self.discovery.read().await;
-        let (resource, _) = candidates
-            .iter()
-            .find_map(|gvk| discovery.resolve_gvk(gvk))
-            .context("the cluster does not serve CompositionRevisions")?;
+        let (resource, _) = self
+            .resolve_any(&candidates, "CompositionRevisions")
+            .await?;
         Ok(Api::all_with(self.client.clone(), &resource))
     }
 
@@ -467,25 +460,43 @@ impl Kubernetes {
 
     async fn resolve(&self, identity: &Identity) -> Result<(ApiResource, ApiCapabilities)> {
         let gvk = GroupVersionKind::gvk(&identity.group, &identity.version, &identity.kind);
-        if let Some(resolved) = self.discovery.read().await.resolve_gvk(&gvk) {
+        self.resolve_any(&[gvk], identity).await
+    }
+
+    /// Resolves the first served candidate, refreshing discovery at most once per
+    /// throttle window (single-flight) when none is listed in the cached snapshot.
+    async fn resolve_any(
+        &self,
+        candidates: &[GroupVersionKind],
+        what: impl Display,
+    ) -> Result<(ApiResource, ApiCapabilities)> {
+        let find =
+            |discovery: &Discovery| first_resolved(candidates, |gvk| discovery.resolve_gvk(gvk));
+        if let Some(resolved) = find(&*self.discovery.read().await) {
             return Ok(resolved);
         }
         let mut last_refresh = self.last_refresh.lock().await;
-        if let Some(resolved) = self.discovery.read().await.resolve_gvk(&gvk) {
+        if let Some(resolved) = find(&*self.discovery.read().await) {
             return Ok(resolved);
         }
         if last_refresh.is_some_and(|at| at.elapsed() < MIN_DISCOVERY_REFRESH_INTERVAL) {
             bail!(
-                "Kubernetes API discovery was refreshed recently and does not list {}; retry shortly",
-                identity
+                "Kubernetes API discovery was refreshed recently and does not list {what}; retry shortly"
             );
         }
         *last_refresh = Some(Instant::now());
         let refreshed = discover(&self.client).await?;
-        let resolved = refreshed.resolve_gvk(&gvk);
+        let resolved = find(&refreshed);
         *self.discovery.write().await = refreshed;
-        resolved.ok_or_else(|| anyhow!("Kubernetes API does not serve {}", identity))
+        resolved.ok_or_else(|| anyhow!("Kubernetes API does not serve {what}"))
     }
+}
+
+fn first_resolved<T>(
+    candidates: &[GroupVersionKind],
+    resolve: impl Fn(&GroupVersionKind) -> Option<T>,
+) -> Option<T> {
+    candidates.iter().find_map(resolve)
 }
 
 fn event_message(event: &Value) -> &str {
@@ -626,6 +637,22 @@ mod tests {
             DeletePropagation::Orphan.next(),
             DeletePropagation::Foreground
         );
+    }
+
+    #[test]
+    fn first_resolved_prefers_candidate_order_and_skips_unserved() {
+        let candidates = [
+            GroupVersionKind::gvk("events.k8s.io", "v1", "Event"),
+            GroupVersionKind::gvk("", "v1", "Event"),
+        ];
+        let served = |gvk: &GroupVersionKind| (gvk.group.is_empty()).then(|| gvk.version.clone());
+        assert_eq!(first_resolved(&candidates, served), Some("v1".to_owned()));
+        let both = |gvk: &GroupVersionKind| Some(gvk.group.clone());
+        assert_eq!(
+            first_resolved(&candidates, both),
+            Some("events.k8s.io".to_owned())
+        );
+        assert_eq!(first_resolved(&candidates, |_| None::<()>), None);
     }
 
     #[test]

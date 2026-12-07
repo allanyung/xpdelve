@@ -9,8 +9,10 @@
 //! cache without touching the network.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use anyhow::{Context, Result, anyhow, bail};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
@@ -74,13 +76,14 @@ fn is_fresh(cache: &Cache, now: u64) -> bool {
         .is_some_and(|age| age < CHECK_INTERVAL.as_secs())
 }
 
-fn store(path: &Path, now: u64, release: Option<&Release>) -> Result<(), String> {
+fn store(path: &Path, now: u64, release: Option<&Release>) -> Result<()> {
     let cache = Cache {
         checked_at: now,
         release: release.cloned(),
     };
-    let text = toml::to_string(&cache).map_err(|e| e.to_string())?;
-    crate::atomicfile::write(path, &text).map_err(|e| e.to_string())
+    let text = toml::to_string(&cache).context("serializing update cache")?;
+    crate::atomicfile::write(path, &text)
+        .with_context(|| format!("writing update cache {}", path.display()))
 }
 
 /// `latest` > `current` as semantic versions. Anything that does not parse is
@@ -96,21 +99,20 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
 }
 
 /// Read `tag_name` and `html_url` from a GitHub release response.
-pub fn parse_release(bytes: &[u8]) -> Result<Release, String> {
+pub fn parse_release(bytes: &[u8]) -> Result<Release> {
     #[derive(Deserialize)]
     struct Response {
         tag_name: String,
         html_url: String,
     }
-    let response: Response =
-        serde_json::from_slice(bytes).map_err(|e| format!("reading release response: {e}"))?;
+    let response: Response = serde_json::from_slice(bytes).context("reading release response")?;
     let version = response
         .tag_name
         .strip_prefix('v')
         .unwrap_or(&response.tag_name)
         .to_string();
     semver::Version::parse(&version)
-        .map_err(|e| format!("release tag {:?} is not a version: {e}", response.tag_name))?;
+        .with_context(|| format!("release tag {:?} is not a version", response.tag_name))?;
     let url = if response.html_url.starts_with("https://github.com/") {
         response.html_url
     } else {
@@ -121,21 +123,21 @@ pub fn parse_release(bytes: &[u8]) -> Result<Release, String> {
 
 /// The latest release: from the cache while it is fresh, otherwise from
 /// GitHub, refreshing the cache.
-pub async fn check() -> Result<Release, String> {
+pub async fn check() -> Result<Release> {
     check_at(&cache_path(), now(), || get(LATEST_URL, RESPONSE_LIMIT)).await
 }
 
-async fn check_at<F, Fut>(path: &Path, now: u64, fetch: F) -> Result<Release, String>
+async fn check_at<F, Fut>(path: &Path, now: u64, fetch: F) -> Result<Release>
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+    Fut: std::future::Future<Output = Result<Vec<u8>>>,
 {
     let previous = read_cache(path);
     if let Some(cache) = previous.as_ref().filter(|cache| is_fresh(cache, now)) {
         return cache
             .release
             .clone()
-            .ok_or_else(|| "the last update check failed; retrying within a day".to_string());
+            .ok_or_else(|| anyhow!("the last update check failed; retrying within a day"));
     }
     let result = fetch().await.and_then(|bytes| parse_release(&bytes));
     // Read again after a failure: another session may have saved a release
@@ -156,28 +158,32 @@ type HttpClient = hyper_util::client::legacy::Client<
     Full<Bytes>,
 >;
 
-fn client() -> Result<HttpClient, String> {
+fn client() -> Result<&'static HttpClient> {
+    static CLIENT: OnceLock<HttpClient> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
     let https = hyper_rustls::HttpsConnectorBuilder::new()
         .with_native_roots()
-        .map_err(|e| format!("loading system TLS roots: {e}"))?
+        .context("loading system TLS roots")?
         .https_only()
         .enable_http1()
         .build();
-    Ok(
+    Ok(CLIENT.get_or_init(|| {
         hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-            .build(https),
-    )
+            .build(https)
+    }))
 }
 
 /// One HTTPS GET. Redirects are not followed, the body is capped at `limit`
 /// bytes, and the whole request is bounded by [`REQUEST_TIMEOUT`].
-async fn get(url: &'static str, limit: usize) -> Result<Vec<u8>, String> {
+async fn get(url: &'static str, limit: usize) -> Result<Vec<u8>> {
     tokio::time::timeout(REQUEST_TIMEOUT, get_inner(url, limit))
         .await
-        .map_err(|_| format!("request timed out after {}s", REQUEST_TIMEOUT.as_secs()))?
+        .map_err(|_| anyhow!("request timed out after {}s", REQUEST_TIMEOUT.as_secs()))?
 }
 
-async fn get_inner(url: &str, limit: usize) -> Result<Vec<u8>, String> {
+async fn get_inner(url: &str, limit: usize) -> Result<Vec<u8>> {
     let request = http::Request::get(url)
         .header(
             http::header::USER_AGENT,
@@ -185,30 +191,30 @@ async fn get_inner(url: &str, limit: usize) -> Result<Vec<u8>, String> {
         )
         .header(http::header::ACCEPT, "application/vnd.github+json")
         .body(Full::new(Bytes::new()))
-        .map_err(|e| format!("building request: {e}"))?;
+        .context("building request")?;
     let response = client()?
         .request(request)
         .await
-        .map_err(|e| format!("requesting latest release: {e}"))?;
+        .context("requesting latest release")?;
     let status = response.status();
     let rate_limited = status == http::StatusCode::FORBIDDEN
         && response.headers().contains_key("x-ratelimit-remaining");
     let mut body = response.into_body();
     let mut bytes = Vec::new();
     while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|e| format!("reading response: {e}"))?;
+        let frame = frame.context("reading response")?;
         if let Ok(data) = frame.into_data() {
             if bytes.len().saturating_add(data.len()) > limit {
-                return Err(format!("response exceeds {} MiB", limit / 1024 / 1024));
+                bail!("response exceeds {} MiB", limit / 1024 / 1024);
             }
             bytes.extend_from_slice(&data);
         }
     }
     if rate_limited {
-        return Err("GitHub API rate limit reached; retry later".into());
+        bail!("GitHub API rate limit reached; retry later");
     }
     if !status.is_success() {
-        return Err(format!("HTTP {status} from GitHub"));
+        bail!("HTTP {status} from GitHub");
     }
     Ok(bytes)
 }
@@ -307,10 +313,10 @@ mod tests {
         let calls = Cell::new(0);
         let failing = || async {
             calls.set(calls.get() + 1);
-            Err::<Vec<u8>, _>("offline".to_string())
+            Err::<Vec<u8>, _>(anyhow!("offline"))
         };
         let error = check_at(&path, 86_400, failing).await.unwrap_err();
-        assert_eq!(error, "offline");
+        assert_eq!(error.to_string(), "offline");
         assert_eq!(cached(&path), Some(release("0.9.0")));
         let skipped = check_at(&path, 86_400 + 60, failing).await.unwrap();
         assert_eq!(skipped, release("0.9.0"));
@@ -324,7 +330,7 @@ mod tests {
         let calls = Cell::new(0);
         let failing = || async {
             calls.set(calls.get() + 1);
-            Err::<Vec<u8>, _>("offline".to_string())
+            Err::<Vec<u8>, _>(anyhow!("offline"))
         };
         assert!(check_at(&path, 10, failing).await.is_err());
         assert!(check_at(&path, 20, failing).await.is_err());
