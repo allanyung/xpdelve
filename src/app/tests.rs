@@ -639,8 +639,7 @@ fn skin_palette_command_opens_the_skin_picker() {
     assert!(rendered.contains("nord"));
 }
 
-#[test]
-fn reload_palette_command_applies_configuration_and_preserves_session_state() {
+fn app_with_reloadable_config() -> (tempfile::TempDir, App) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
     std::fs::write(
@@ -667,13 +666,18 @@ path = "/metadata/name"
     let mut app = app();
     app.config_path = path;
     app.set_selection(1);
-    let selected = app.selection.identity.clone();
-    let snapshot = app.snapshot.clone().unwrap();
-    app.collapsed.insert(selected.clone().unwrap());
+    app.collapsed
+        .insert(app.selection.identity.clone().unwrap());
     app.excluded_kinds.insert(resource_kind("", "Unused"));
     app.find = "child".into();
     app.paused = true;
     app.retry_delay = Duration::from_secs(16);
+    (directory, app)
+}
+
+#[test]
+fn reload_palette_command_applies_configuration() {
+    let (_directory, mut app) = app_with_reloadable_config();
     let area = Rect::new(0, 0, 100, 24);
     type_keys(&mut app, ":reload", area);
 
@@ -695,6 +699,18 @@ path = "/metadata/name"
     assert_eq!(app.config.interval(), Duration::from_secs(12));
     assert_eq!(app.config.timeout(), Some(Duration::from_secs(30)));
     assert_eq!(app.retry_delay, Duration::from_secs(2));
+}
+
+#[test]
+fn reload_palette_command_preserves_session_state() {
+    let (_directory, mut app) = app_with_reloadable_config();
+    let selected = app.selection.identity.clone();
+    let snapshot = app.snapshot.clone().unwrap();
+    let area = Rect::new(0, 0, 100, 24);
+    type_keys(&mut app, ":reload", area);
+    press(&mut app, KeyCode::Enter, area);
+    assert_eq!(app.status, "Configuration reloaded");
+
     assert_eq!(app.selection.identity, selected);
     assert_eq!(app.selection.visible_index, 1);
     assert!(Arc::ptr_eq(app.snapshot.as_ref().unwrap(), &snapshot));
