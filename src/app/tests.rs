@@ -1,3 +1,4 @@
+use super::footer::*;
 use super::render::*;
 use super::selection::*;
 use super::*;
@@ -3403,8 +3404,8 @@ fn finalizer_confirmation_matches_destructive_modal_style() {
 }
 
 #[test]
-fn main_footer_groups_logical_name_toggle_with_tree_controls() {
-    let mut app = app();
+fn main_footer_groups_navigation_then_discovery_then_actions() {
+    let app = app();
     let mut terminal = Terminal::new(TestBackend::new(240, 16)).unwrap();
     terminal.draw(|frame| render(frame, &app)).unwrap();
     let key = terminal.backend().buffer().cell((1, 14)).unwrap();
@@ -3414,95 +3415,70 @@ fn main_footer_groups_logical_name_toggle_with_tree_controls() {
         terminal.backend().buffer().cell((12, 14)).unwrap().fg,
         app.theme.palette.overlay1()
     );
-    for visible in [true, false] {
-        app.show_logical_name = visible;
-        let mut terminal = Terminal::new(TestBackend::new(240, 16)).unwrap();
-        terminal.draw(|frame| render(frame, &app)).unwrap();
-        let footer = (0..240)
-            .map(|column| {
-                terminal
-                    .backend()
-                    .buffer()
-                    .cell((column, 14))
-                    .unwrap()
-                    .symbol()
-            })
-            .collect::<String>();
-        let navigation = footer.find("Left/Right:collapse/expand").unwrap();
-        let logical_name = footer.find("L:logical-name").unwrap();
-        let external_name = footer.find("X:external-name").unwrap();
-        let command = footer.find("::command").unwrap();
-        let actions = footer.find("ctrl-d:delete").unwrap();
-        assert!(navigation < logical_name && logical_name < external_name);
-        assert!(external_name < command && command < actions);
+    let footer = footer_text(&app, 240, 16);
+    let navigation = footer.find("Left/Right:collapse/expand").unwrap();
+    let mark = footer.find("Space:mark").unwrap();
+    let command = footer.find("::command").unwrap();
+    let actions = footer.find("ctrl-d:delete").unwrap();
+    assert!(navigation < mark && mark < command && command < actions);
+    for removed in ["L:logical-name", "X:external-name", "M:policies"] {
+        assert!(!footer.contains(removed), "{footer:?}");
     }
 }
 
 #[test]
-fn tree_scroll_hint_is_right_aligned_and_only_shown_for_overflow() {
+fn tree_scroll_slot_is_dim_without_overflow_and_dropped_on_narrow_terminals() {
     let mut app = app();
+    app.show_logical_name = true;
+    app.show_external_name = true;
+    app.show_management_policies = true;
     let mut saw_overflow = false;
     let mut saw_no_overflow = false;
     for width in [32, 60, 100, 240] {
-        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
-        terminal.draw(|frame| render(frame, &app)).unwrap();
-        let footer = (0..width)
-            .map(|column| {
-                terminal
-                    .backend()
-                    .buffer()
-                    .cell((column, 18))
-                    .unwrap()
-                    .symbol()
-            })
-            .collect::<String>();
-        let tree = resource_tree_area(Rect::new(0, 0, width, 20)).unwrap();
-        let horizontal = tree_table_plan(&app, tree, &app.visible_shared())
-            .unwrap()
-            .horizontal_layout(0);
-        if horizontal.max_offset() > 0 {
-            saw_overflow = true;
-            assert!(footer.ends_with(" h/l:scroll "), "{footer:?}");
-            assert!(!footer.contains("Enter:details"));
-        } else {
-            saw_no_overflow = true;
-            assert!(!footer.contains("h/l:scroll"));
-            if width == 240 {
-                assert!(footer.contains("E:events"));
-            }
+        let footer = footer_text(&app, width, 20);
+        if slot_region_width(width).is_none() {
+            assert!(!footer.contains(SCROLL_SLOT), "{width}: {footer:?}");
+            continue;
+        }
+        assert!(footer.trim_end().ends_with(SCROLL_SLOT), "{footer:?}");
+        let overflow = tree_overflows(&app, width, 20);
+        saw_overflow |= overflow;
+        saw_no_overflow |= !overflow;
+        assert_eq!(slot_active(&app, width, 20, 2), overflow, "{width}");
+        if width == 240 {
+            assert!(footer.contains("E:events"));
         }
     }
     assert!(saw_overflow && saw_no_overflow);
     app.filter = "child".into();
-    let mut terminal = Terminal::new(TestBackend::new(32, 20)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
     terminal.draw(|frame| render(frame, &app)).unwrap();
     let output = terminal.backend().to_string();
     assert!(output.contains("/child"));
-    assert!(output.contains("h/l:scroll"));
+    assert!(output.contains(SCROLL_SLOT));
 
     for mode in [InputMode::Filter, InputMode::Find, InputMode::Command] {
         app.mode = mode;
         terminal.draw(|frame| render(frame, &app)).unwrap();
-        assert!(!terminal.backend().to_string().contains("h/l:scroll"));
+        assert!(!terminal.backend().to_string().contains(SCROLL_SLOT));
     }
     app.mode = InputMode::Normal;
     app.snapshot = None;
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-    assert!(!terminal.backend().to_string().contains("h/l:scroll"));
+    for slot in 0..SLOTS.len() {
+        assert!(!slot_active(&app, 100, 20, slot), "{slot}");
+    }
 }
 
+const NAVIGATION_SNAPSHOT: &[u8] = br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},"children":[{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"deleted"}},"error":{"code":404,"message":"object missing"}},{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"unready"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}}]}"#;
+
 #[test]
-fn enter_hint_tracks_selected_details_not_health() {
+fn enter_slot_tracks_selected_details_not_health() {
     let mut app = app();
-    app.apply_snapshot(Snapshot::parse(br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},"children":[{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"deleted"}},"error":{"code":404,"message":"object missing"}},{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"unready"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}}]}"#).unwrap());
-    let mut terminal = Terminal::new(TestBackend::new(160, 20)).unwrap();
+    app.apply_snapshot(Snapshot::parse(NAVIGATION_SNAPSHOT).unwrap());
     for (position, expected) in [(0, false), (1, true), (2, true), (0, false)] {
         app.set_selection(position);
-        terminal.draw(|frame| render(frame, &app)).unwrap();
-        assert_eq!(
-            terminal.backend().to_string().contains("Enter:details"),
-            expected
-        );
+        assert!(footer_text(&app, 160, 20).contains(DETAILS_SLOT));
+        assert_eq!(slot_active(&app, 160, 20, 0), expected, "{position}");
     }
 }
 
@@ -3579,23 +3555,675 @@ fn yaml_key_legend_uses_sofka_subtle_color() {
     );
 }
 
+const WIDE: usize = 400;
+
 #[test]
 fn content_footer_groups_navigation_before_other_actions() {
     assert_eq!(
-        content_modal_footer(ContentKind::Yaml, false),
+        content_modal_footer(ContentKind::Yaml, false, WIDE),
         " drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Yaml, true),
+        content_modal_footer(ContentKind::Yaml, true, WIDE),
         " drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Events, true),
+        content_modal_footer(ContentKind::Events, true, WIDE),
         " drag:copy  c:copy all  j/k or ↑/↓:vertical  /:search  n:next match  N:previous match  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Error, true),
+        content_modal_footer(ContentKind::Error, true, WIDE),
         " drag:copy  c:copy all  j/k or ↑/↓:vertical  /:search  n:next match  N:previous match  Esc:close"
+    );
+    assert_eq!(
+        content_modal_footer(ContentKind::Describe, false, WIDE),
+        " drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  /:search  n:next match  N:previous match  Esc:close"
+    );
+    assert_eq!(
+        content_modal_footer(ContentKind::Inspector, false, WIDE),
+        " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
+    );
+    assert_eq!(
+        content_modal_footer(ContentKind::Inspector, true, WIDE),
+        " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
+    );
+    assert_eq!(
+        content_modal_footer(ContentKind::SmallError, false, WIDE),
+        " j/k or ↑/↓:scroll  Esc/q:close"
+    );
+}
+
+const MAIN_FOOTER: &str = " Left/Right:collapse/expand  Space:mark  ::command  :upgrade  ?:help  /:filter  ctrl-d:delete  p:pause  f:reconcile  d:describe  y:YAML  e:edit  s:status  E:events";
+
+fn hint_texts(line: &str) -> Vec<String> {
+    line.split("  ")
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn row_string(app: &App, width: u16, height: u16, row: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| render(frame, app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..width)
+        .map(|column| buffer.cell((column, row)).unwrap().symbol())
+        .collect()
+}
+
+fn footer_text(app: &App, width: u16, height: u16) -> String {
+    row_string(app, width, height, height - 2)
+}
+
+const SLOTS: [&str; 3] = [DETAILS_SLOT, INSPECT_SLOT, SCROLL_SLOT];
+
+fn tree_overflows(app: &App, width: u16, height: u16) -> bool {
+    let tree = resource_tree_area(Rect::new(0, 0, width, height)).unwrap();
+    tree_table_plan(app, tree, &app.visible_shared())
+        .unwrap()
+        .horizontal_layout(0)
+        .max_offset()
+        > 0
+}
+
+const SEPARATOR_OFFSET: u16 = 2;
+const FIRST_SLOT_OFFSET: u16 = 5;
+
+/// Columns the left hints occupy at `width`: whole hints fitted to the width
+/// left beside the slot region, whatever the selection.
+fn left_end(app: &App, width: u16) -> u16 {
+    let budget = width - slot_region_width(width).unwrap_or(0);
+    fit_hints(
+        &main_footer_groups(app.config.read_only),
+        usize::from(budget),
+    )
+    .width() as u16
+}
+
+fn first_slot_column(app: &App, width: u16) -> u16 {
+    left_end(app, width) + FIRST_SLOT_OFFSET
+}
+
+fn column_of(row: &str, needle: &str) -> Option<u16> {
+    row.find(needle)
+        .map(|byte| row[..byte].chars().count() as u16)
+}
+
+/// Assert the slot sits at its fixed columns with its full text, and return
+/// whether it is drawn with key styling (`true`) or entirely dim (`false`).
+fn slot_active(app: &App, width: u16, height: u16, slot: usize) -> bool {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| render(frame, app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let mut start = first_slot_column(app, width);
+    for text in &SLOTS[..slot] {
+        start += text.len() as u16 + 2;
+    }
+    let cells: Vec<_> = (0..SLOTS[slot].len() as u16)
+        .map(|offset| buffer.cell((start + offset, height - 2)).unwrap())
+        .collect();
+    let symbols: String = cells.iter().map(|cell| cell.symbol()).collect();
+    assert_eq!(symbols, SLOTS[slot], "{width}");
+    let key = &cells[0];
+    let active = key.fg == app.theme.palette.sky();
+    if active {
+        assert!(key.modifier.contains(Modifier::BOLD), "{symbols}");
+        let label = cells.last().unwrap();
+        assert_eq!(label.fg, app.theme.palette.overlay1(), "{symbols}");
+        assert!(!label.modifier.contains(Modifier::BOLD), "{symbols}");
+    } else {
+        for cell in &cells {
+            assert_eq!(cell.fg, app.theme.palette.overlay1(), "{symbols}");
+            assert!(!cell.modifier.contains(Modifier::BOLD), "{symbols}");
+        }
+    }
+    active
+}
+
+fn footer_app(
+    root_spec: &str,
+    root_ready: bool,
+    child_ready: Option<bool>,
+    read_only: bool,
+) -> App {
+    let condition = |ready: bool| {
+        format!(
+            r#""status":{{"conditions":[{{"type":"Ready","status":"{}"}}]}}"#,
+            if ready { "True" } else { "False" }
+        )
+    };
+    let child = child_ready
+        .map(|ready| {
+            format!(
+                r#","children":[{{"object":{{"apiVersion":"v1","kind":"Child","metadata":{{"name":"child"}},{}}}}}]"#,
+                condition(ready)
+            )
+        })
+        .unwrap_or_default();
+    let json = format!(
+        r#"{{"object":{{"apiVersion":"v1","kind":"Root","metadata":{{"name":"root"}},"spec":{root_spec},{}}}{child}}}"#,
+        condition(root_ready)
+    );
+    let mut app = app();
+    app.config.read_only = read_only;
+    app.apply_snapshot(Snapshot::parse(json.as_bytes()).unwrap());
+    app
+}
+
+struct FooterSelection {
+    name: &'static str,
+    root_spec: &'static str,
+    root_ready: bool,
+    child_ready: Option<bool>,
+    selected: usize,
+    details: bool,
+    inspect: bool,
+}
+
+impl FooterSelection {
+    fn app(&self, read_only: bool) -> App {
+        let mut app = footer_app(self.root_spec, self.root_ready, self.child_ready, read_only);
+        app.set_selection(self.selected);
+        app
+    }
+}
+
+const FOOTER_SELECTIONS: [FooterSelection; 4] = [
+    FooterSelection {
+        name: "plain",
+        root_spec: "{}",
+        root_ready: true,
+        child_ready: Some(true),
+        selected: 0,
+        details: false,
+        inspect: false,
+    },
+    FooterSelection {
+        name: "details",
+        root_spec: "{}",
+        root_ready: true,
+        child_ready: Some(false),
+        selected: 1,
+        details: true,
+        inspect: false,
+    },
+    FooterSelection {
+        name: "composite",
+        root_spec: r#"{"compositionRef":{"name":"comp"}}"#,
+        root_ready: true,
+        child_ready: Some(true),
+        selected: 0,
+        details: false,
+        inspect: true,
+    },
+    FooterSelection {
+        name: "composite with details",
+        root_spec: r#"{"resourceRef":{"name":"xr"}}"#,
+        root_ready: false,
+        child_ready: Some(true),
+        selected: 0,
+        details: true,
+        inspect: true,
+    },
+];
+
+const FOOTER_WIDTHS: [u16; 9] = [32, 60, 87, 88, 91, 92, 100, 120, 240];
+
+fn footer_left_width(width: u16) -> u16 {
+    width - slot_region_width(width).unwrap_or(0)
+}
+
+#[test]
+fn footer_fitting_keeps_whole_hints_in_order_across_widths() {
+    let groups = main_footer_groups(false);
+    assert_eq!(fit_hints(&groups, WIDE), MAIN_FOOTER);
+    let all = hint_texts(MAIN_FOOTER);
+    let priority = |text: &str| {
+        groups
+            .iter()
+            .flatten()
+            .find(|hint| hint.text == text)
+            .unwrap()
+            .priority
+    };
+    let mut previous = all.clone();
+    for width in [240, 120, 100, 80, 60, 32] {
+        let line = fit_hints(&groups, width);
+        let kept = hint_texts(&line);
+        assert!(line.starts_with(' ') && !line.ends_with(' '), "{line:?}");
+        assert!(line.width() <= width, "{width}: {line:?}");
+        assert!(
+            kept.iter().any(|text| text == "?:help"),
+            "{width}: {line:?}"
+        );
+        let positions: Vec<_> = kept
+            .iter()
+            .map(|text| all.iter().position(|full| full == text).unwrap())
+            .collect();
+        assert!(positions.is_sorted(), "{width}: {line:?}");
+        assert!(kept.iter().all(|text| previous.contains(text)), "{width}");
+        let weakest_kept = kept
+            .iter()
+            .map(|text| priority(text))
+            .filter(|priority| *priority < ESSENTIAL)
+            .min();
+        let strongest_dropped = all
+            .iter()
+            .filter(|text| !kept.contains(text))
+            .map(|text| priority(text))
+            .max();
+        if let (Some(kept), Some(dropped)) = (weakest_kept, strongest_dropped) {
+            assert!(dropped <= kept, "{width}: {line:?}");
+        }
+        previous = kept;
+    }
+    assert_eq!(fit_hints(&groups, 7), " ?:help");
+}
+
+#[test]
+fn footer_fitting_drops_hints_in_priority_order() {
+    let groups = main_footer_groups(false);
+    let mut kept = hint_texts(MAIN_FOOTER);
+    let mut dropped = Vec::new();
+    for width in (1..=MAIN_FOOTER.width()).rev() {
+        let line = fit_hints(&groups, width);
+        for text in kept.clone() {
+            if !hint_texts(&line).contains(&text) {
+                dropped.push(text);
+            }
+        }
+        kept = hint_texts(&line);
+    }
+    assert_eq!(
+        dropped,
+        [
+            ":upgrade",
+            "f:reconcile",
+            "ctrl-d:delete",
+            "e:edit",
+            "p:pause",
+            "Space:mark",
+            "Left/Right:collapse/expand",
+            "E:events",
+            "s:status",
+            "y:YAML",
+            "d:describe",
+            "/:filter",
+            "::command",
+        ]
+    );
+    assert_eq!(kept, ["?:help"]);
+}
+
+#[test]
+fn footer_never_cuts_a_hint_even_when_nothing_else_fits() {
+    let groups = main_footer_groups(false);
+    assert_eq!(fit_hints(&groups, 3), " ?:help");
+    assert_eq!(fit_hints(&[Vec::new(), Vec::new()], 10), "");
+}
+
+#[test]
+fn main_footer_left_side_never_depends_on_the_selection() {
+    for read_only in [false, true] {
+        let groups = main_footer_groups(read_only);
+        for width in FOOTER_WIDTHS {
+            let left_width = footer_left_width(width);
+            let expected = fit_hints(&groups, usize::from(left_width));
+            for selection in &FOOTER_SELECTIONS {
+                let name = selection.name;
+                let app = selection.app(read_only);
+                let footer = footer_text(&app, width, 20);
+                let left = footer.split(SLOT_SEPARATOR).next().unwrap();
+                assert_eq!(
+                    left.trim_end(),
+                    expected,
+                    "{name} width {width} read_only {read_only}"
+                );
+                assert!(left.contains("?:help"), "{name} {width}: {footer:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn footer_slots_keep_their_columns_and_dim_when_inapplicable() {
+    for read_only in [false, true] {
+        for width in FOOTER_WIDTHS {
+            if slot_region_width(width).is_none() {
+                continue;
+            }
+            for selection in &FOOTER_SELECTIONS {
+                let app = selection.app(read_only);
+                let case = format!("{} width {width} read_only {read_only}", selection.name);
+                assert_eq!(slot_active(&app, width, 20, 0), selection.details, "{case}");
+                assert_eq!(slot_active(&app, width, 20, 1), selection.inspect, "{case}");
+                assert_eq!(
+                    slot_active(&app, width, 20, 2),
+                    tree_overflows(&app, width, 20),
+                    "{case}"
+                );
+                let footer = footer_text(&app, width, 20);
+                let after_left: String = footer
+                    .chars()
+                    .skip(usize::from(left_end(&app, width)))
+                    .collect();
+                assert_eq!(
+                    after_left.trim_end(),
+                    format!("  {SLOT_SEPARATOR}  {DETAILS_SLOT}  {INSPECT_SLOT}  {SCROLL_SLOT}"),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn footer_slot_columns_follow_the_left_hints_and_ignore_the_selection() {
+    for read_only in [false, true] {
+        for width in [92, 100, 120, 160, 240] {
+            let expected = first_slot_column(&FOOTER_SELECTIONS[0].app(read_only), width);
+            for selection in &FOOTER_SELECTIONS {
+                let app = selection.app(read_only);
+                let case = format!("{} width {width} read_only {read_only}", selection.name);
+                let footer = footer_text(&app, width, 20);
+                for (slot, offset) in SLOTS.iter().zip([0, 15, 28]) {
+                    assert_eq!(column_of(&footer, slot), Some(expected + offset), "{case}");
+                }
+                assert_eq!(
+                    column_of(&footer, SLOT_SEPARATOR),
+                    Some(expected - FIRST_SLOT_OFFSET + SEPARATOR_OFFSET),
+                    "{case}"
+                );
+                assert_eq!(expected, first_slot_column(&app, width), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn footer_slot_columns_hold_while_navigating() {
+    let mut app = app();
+    app.apply_snapshot(Snapshot::parse(NAVIGATION_SNAPSHOT).unwrap());
+    for width in [92, 100, 160, 240] {
+        let columns: Vec<_> = [0, 1, 2, 1, 0]
+            .into_iter()
+            .map(|position| {
+                app.set_selection(position);
+                let footer = footer_text(&app, width, 20);
+                SLOTS.map(|slot| column_of(&footer, slot))
+            })
+            .collect();
+        assert!(columns.iter().all(|row| *row == columns[0]), "{width}");
+        assert_eq!(
+            columns[0][0],
+            Some(first_slot_column(&app, width)),
+            "{width}"
+        );
+    }
+}
+
+#[test]
+fn footer_separator_is_dim_and_sits_between_the_left_hints_and_slots() {
+    for width in [92, 160, 240] {
+        let app = app();
+        let column = left_end(&app, width) + SEPARATOR_OFFSET;
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        terminal.draw(|frame| render(frame, &app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let cell = buffer.cell((column, 18)).unwrap();
+        assert_eq!(cell.symbol(), SLOT_SEPARATOR, "{width}");
+        assert_eq!(cell.fg, app.theme.palette.overlay1(), "{width}");
+        assert!(!cell.modifier.contains(Modifier::BOLD), "{width}");
+        for padding in [column - 1, column + 1] {
+            assert_eq!(buffer.cell((padding, 18)).unwrap().symbol(), " ", "{width}");
+        }
+    }
+}
+
+#[test]
+fn footer_slots_fit_without_overlap_at_the_boundary_widths() {
+    let threshold = SLOT_REGION_MIN_TERMINAL_WIDTH;
+    for read_only in [false, true] {
+        for width in threshold..=threshold + 200 {
+            let app = FOOTER_SELECTIONS[0].app(read_only);
+            let footer = footer_text(&app, width, 20);
+            let left = left_end(&app, width);
+            let separator = column_of(&footer, SLOT_SEPARATOR).unwrap();
+            let scroll = column_of(&footer, SCROLL_SLOT).unwrap();
+            assert!(left <= width - SLOT_REGION_WIDTH, "{width}");
+            assert_eq!(separator, left + SEPARATOR_OFFSET, "{width}");
+            assert!(
+                scroll + (SCROLL_SLOT.len() as u16) < width,
+                "{width}: {footer:?}"
+            );
+            assert_eq!(footer.chars().count(), usize::from(width), "{width}");
+            assert!(footer.contains(LEFT_FLOOR_HINTS[0]), "{width}");
+        }
+        let narrow = footer_text(&FOOTER_SELECTIONS[0].app(read_only), threshold - 1, 20);
+        assert!(!narrow.contains(SLOT_SEPARATOR), "{narrow:?}");
+        for slot in SLOTS {
+            assert!(!narrow.contains(slot), "{narrow:?}");
+        }
+    }
+    let at_threshold = footer_text(&app(), threshold, 20);
+    assert!(
+        at_threshold.ends_with(&format!("{SCROLL_SLOT} ")),
+        "{at_threshold:?}"
+    );
+}
+
+#[test]
+fn read_only_footer_moves_the_slots_with_its_shorter_left_side() {
+    for width in [100, 160, 240] {
+        let writable = FOOTER_SELECTIONS[0].app(false);
+        let read_only = FOOTER_SELECTIONS[0].app(true);
+        let writable_start = first_slot_column(&writable, width);
+        let read_only_start = first_slot_column(&read_only, width);
+        assert!(read_only_start <= writable_start, "{width}");
+        if width == 240 {
+            assert!(read_only_start < writable_start);
+        }
+        for (app, start) in [(&writable, writable_start), (&read_only, read_only_start)] {
+            let footer = footer_text(app, width, 20);
+            assert_eq!(column_of(&footer, DETAILS_SLOT), Some(start), "{width}");
+        }
+    }
+}
+
+#[test]
+fn active_filter_summary_keeps_the_left_and_the_slots_follow_it() {
+    let mut app = app();
+    app.health_filter = HealthFilter::Unhealthy;
+    for width in [100, 160] {
+        let footer = footer_text(&app, width, 20);
+        let summary = " Health: Unhealthy";
+        assert!(footer.starts_with(summary), "{footer:?}");
+        assert_eq!(
+            column_of(&footer, SLOT_SEPARATOR),
+            Some(summary.len() as u16 + SEPARATOR_OFFSET),
+            "{width}"
+        );
+        assert_eq!(
+            column_of(&footer, DETAILS_SLOT),
+            Some(summary.len() as u16 + FIRST_SLOT_OFFSET),
+            "{width}"
+        );
+    }
+    app.find = "x".repeat(200);
+    let width = 120;
+    let footer = footer_text(&app, width, 20);
+    assert_eq!(
+        column_of(&footer, DETAILS_SLOT),
+        Some(width - SLOT_REGION_WIDTH + FIRST_SLOT_OFFSET)
+    );
+    assert!(footer.trim_end().ends_with(SCROLL_SLOT), "{footer:?}");
+}
+
+#[test]
+fn footer_slots_are_dropped_below_the_width_threshold() {
+    for width in FOOTER_WIDTHS
+        .into_iter()
+        .filter(|width| *width < SLOT_REGION_MIN_TERMINAL_WIDTH)
+    {
+        let groups = main_footer_groups(false);
+        for selection in &FOOTER_SELECTIONS {
+            let name = selection.name;
+            let footer = footer_text(&selection.app(false), width, 20);
+            for slot in SLOTS {
+                assert!(!footer.contains(slot), "{name} {width}: {footer:?}");
+            }
+            assert_eq!(
+                footer.trim_end(),
+                fit_hints(&groups, usize::from(width)),
+                "{name} {width}"
+            );
+        }
+    }
+}
+
+#[test]
+fn slot_region_width_follows_the_terminal_width_and_the_left_floor() {
+    let slot_widths: usize = SLOTS.iter().map(|slot| slot.width()).sum();
+    assert_eq!(usize::from(SLOT_REGION_WIDTH), slot_widths + 2 * 2 + 5 + 1);
+    let threshold = SLOT_REGION_MIN_TERMINAL_WIDTH;
+    assert_eq!(slot_region_width(threshold - 1), None);
+    assert_eq!(slot_region_width(threshold), Some(SLOT_REGION_WIDTH));
+    assert_eq!(slot_region_width(u16::MAX), Some(SLOT_REGION_WIDTH));
+    assert_eq!(slot_region_width(0), None);
+
+    let groups = main_footer_groups(false);
+    let left = usize::from(threshold - SLOT_REGION_WIDTH);
+    let kept = hint_texts(&fit_hints(&groups, left));
+    for floor in LEFT_FLOOR_HINTS {
+        assert!(kept.iter().any(|text| text == floor), "{floor}: {kept:?}");
+    }
+    let tighter = hint_texts(&fit_hints(&groups, left - 1));
+    assert!(
+        LEFT_FLOOR_HINTS
+            .iter()
+            .any(|floor| !tighter.iter().any(|text| text == floor)),
+        "{tighter:?}"
+    );
+}
+
+#[test]
+fn inspect_slot_is_active_only_for_composites_and_claims() {
+    let plain = app();
+    assert!(footer_text(&plain, 240, 16).contains("?:help"));
+    assert!(!slot_active(&plain, 240, 16, 1));
+    for root_spec in [
+        r#"{"compositionRef":{"name":"comp"}}"#,
+        r#"{"resourceRef":{"name":"xr"}}"#,
+    ] {
+        let app = footer_app(root_spec, true, None, false);
+        let footer = footer_text(&app, 240, 16);
+        assert!(footer.contains(INSPECT_SLOT), "{footer:?}");
+        assert!(!footer.contains("i:composition") && !footer.contains("I:xrd"));
+        assert!(slot_active(&app, 240, 16, 1));
+    }
+    let inspector = content_modal_footer(ContentKind::Inspector, false, WIDE);
+    assert!(inspector.contains("i:composition  I:xrd"));
+}
+
+#[test]
+fn read_only_footer_hides_write_hints() {
+    let writable = footer_text(&app(), 240, 16);
+    for hint in ["ctrl-d:delete", "e:edit", "p:pause", "f:reconcile"] {
+        assert!(writable.contains(hint), "{hint}: {writable:?}");
+    }
+    let mut app = app();
+    app.config.read_only = true;
+    let read_only = footer_text(&app, 240, 16);
+    for hint in ["ctrl-d:delete", "e:edit", "p:pause", "f:reconcile"] {
+        assert!(!read_only.contains(hint), "{hint}: {read_only:?}");
+    }
+    for hint in ["d:describe", "y:YAML", "s:status", "E:events", "?:help"] {
+        assert!(read_only.contains(hint), "{hint}: {read_only:?}");
+    }
+    for slot in SLOTS {
+        assert!(read_only.contains(slot), "{slot}: {read_only:?}");
+    }
+}
+
+#[test]
+fn content_footers_fit_the_view_width() {
+    let kinds = [
+        (ContentKind::Yaml, false),
+        (ContentKind::Yaml, true),
+        (ContentKind::Describe, false),
+        (ContentKind::Events, true),
+        (ContentKind::Error, false),
+        (ContentKind::Inspector, false),
+        (ContentKind::Inspector, true),
+        (ContentKind::SmallError, false),
+    ];
+    for (kind, wrapped) in kinds {
+        let full = content_modal_footer(kind, wrapped, WIDE);
+        let all = hint_texts(&full);
+        for width in [20, 32, 60, 80, 100, 120] {
+            let line = content_modal_footer(kind, wrapped, width);
+            let kept = hint_texts(&line);
+            assert!(kept.last().is_some_and(|text| text.starts_with("Esc")));
+            assert!(kept.iter().all(|text| all.contains(text)));
+            let positions: Vec<_> = kept
+                .iter()
+                .map(|text| all.iter().position(|full| full == text).unwrap())
+                .collect();
+            assert!(positions.is_sorted(), "{kind:?} {width}: {line:?}");
+            if width >= 32 {
+                assert!(line.width() <= width, "{kind:?} {width}: {line:?}");
+            }
+        }
+    }
+    let narrow = content_modal_footer(ContentKind::Yaml, false, 60);
+    assert!(!narrow.contains("n:next match") && !narrow.contains("N:previous match"));
+    for hint in ["Esc:close", "/:search", "j/k or ↑/↓:vertical"] {
+        assert!(narrow.contains(hint), "{narrow:?}");
+    }
+    let inspector = content_modal_footer(ContentKind::Inspector, false, 50);
+    assert!(inspector.contains("Tab:switch") && inspector.contains("Esc:close"));
+    assert!(!inspector.contains("drag:copy"), "{inspector:?}");
+
+    let mut app = app();
+    app.modal = Some(Modal::text("Root/root", "a: b\n", ContentKind::Yaml));
+    let footer = row_string(&app, 60, 24, 23);
+    assert_eq!(
+        footer.trim_end(),
+        content_modal_footer(ContentKind::Yaml, false, 60)
+    );
+}
+
+#[test]
+fn upgrade_footer_fits_the_width_and_keeps_essentials() {
+    let groups = upgrade_footer_groups();
+    assert_eq!(
+        fit_hints(&groups, WIDE),
+        " Space:mark  a:mark-available  Enter:review  Left/Right:collapse/expand  ::command  /:filter  r:refresh  ?:help  Esc:back"
+    );
+    let mut previous = usize::MAX;
+    for width in (20..=WIDE).rev() {
+        let line = fit_hints(&groups, width);
+        let kept = hint_texts(&line);
+        assert!(
+            kept.iter().any(|text| text == "?:help") && kept.iter().any(|text| text == "Esc:back")
+        );
+        assert!(kept.len() <= previous);
+        previous = kept.len();
+        if width >= 32 {
+            assert!(line.width() <= width, "{width}: {line:?}");
+        }
+    }
+    let narrow = fit_hints(&groups, 50);
+    assert!(narrow.contains("Space:mark") && narrow.contains("Enter:review"));
+    assert!(!narrow.contains("r:refresh") && !narrow.contains("Left/Right"));
+
+    let mut app = app();
+    app.upgrade_view = true;
+    let footer = footer_text(&app, 60, 20);
+    assert!(
+        footer.contains("Esc:back") && footer.contains("?:help"),
+        "{footer:?}"
     );
 }
 
@@ -7938,7 +8566,7 @@ mod inspector_tests {
     fn every_non_popup_view_draws_its_hint_row_below_the_border() {
         type Build = fn() -> App;
         let views: [(&str, Build, &str); 6] = [
-            ("tree", app, "Left/Right:collapse/expand"),
+            ("tree", app, "?:help"),
             (
                 "upgrade view",
                 || {

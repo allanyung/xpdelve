@@ -146,6 +146,20 @@ normal application shutdown path. The typed `:reload` action reloads the active
 configuration file without restarting. The typed `:health` action filters
 resources by health status.
 
+Footer hints are structured data in `src/app/footer.rs`: ordered groups of
+hints, each with a priority. `fit_hints` drops the lowest-priority hints (the
+later one on a tie) until the line fits the footer width, which excludes the
+slot region, and never emits a partial hint. Only the session decides
+which left hints exist (write actions only when not read-only), so the left
+side never moves with the selection. Selection-dependent hints (`Enter:details`,
+`i/I:inspect`, `h/l:scroll`) occupy fixed slots drawn right after the fitted
+left hints, behind a dim `│` separator. The width reserved for the separator and
+slots depends only on the terminal width (`slot_region_width`) and the left hints
+depend only on that width and `--readonly`, so the slots keep their columns while
+the selection changes. With an active filter summary on the left, the slots start
+after the summary, or at the start of the reserved region when the summary is
+longer. Inapplicable slots are dimmed, and narrow terminals drop the region. The `?` help lists every key regardless.
+
 ## Kubernetes operations
 
 Kube-rs discovery resolves dynamic resources. Native APIs provide live YAML,

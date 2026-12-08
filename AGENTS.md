@@ -18,7 +18,7 @@
 
 ## Runtime and safety
 
-- When adding or changing keybindings, update the `README.md` Keys section, `docs/keys.md`, and in-app help (`HELP_LINES` in `src/app.rs`) in the same change. Update relevant footer hints in `src/app/render.rs` and keybinding/UI tests in `src/app/tests.rs`; keep footer entries grouped by navigation/display controls, discovery, and resource actions.
+- When adding or changing keybindings, update the `README.md` Keys section, `docs/keys.md`, and in-app help (`HELP_LINES` in `src/app.rs`) in the same change. Update relevant footer hints in `src/app/render.rs` and keybinding/UI tests in `src/app/tests.rs`; the main footer's left side holds hints that do not depend on the selected resource, in the order navigation/display, discovery, then actions; selection-dependent hints live in fixed slots after the left-hand hints behind a dim `│` (`Enter:details`, `i/I:inspect`, `h/l:scroll`), dimmed when they do not apply and dropped entirely on narrow terminals.
 
 - Live tracing requires **both stdin and stdout to be terminals**; there is no stdin/file trace mode or `trace` subcommand. For noninteractive smoke checks use `task run -- version` or `task run -- --help`.
 - The app is writable by default. For inspection use `task run -- --readonly --context CONTEXT Kind/name`; runtime needs Crossplane CLI and kubeconfig access, plus kubectl for Describe/Edit.

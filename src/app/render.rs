@@ -3,6 +3,10 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::cache::PlanFlags;
+use super::footer::{
+    DETAILS_SLOT, INSPECT_SLOT, SCROLL_SLOT, SLOT_SEPARATOR, content_modal_footer, fit_hints,
+    main_footer_groups, slot_region_width, upgrade_footer_groups,
+};
 use super::inspector::{HeaderRow, InspectorHeader, inspector_header};
 use super::selection::*;
 use super::state::chosen_finalizers;
@@ -1615,6 +1619,11 @@ pub(super) fn tree_prefix(snapshot: &Snapshot, node: &ProjectedNode, ascii: bool
 }
 
 pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
+    let slots_apply = !app.resource_missing
+        && !app.upgrade_view
+        && matches!(app.mode, InputMode::Normal | InputMode::Help);
+    let region = slot_region_width(area.width).filter(|_| slots_apply);
+    let hint_width = usize::from(area.width - region.unwrap_or(0));
     let line: Line<'static> = if app.resource_missing {
         hint_line(" r:retry  q:quit", &app.theme)
     } else {
@@ -1660,47 +1669,63 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
                 }
                 Line::from(format!(" {}", active.join("  |  ")))
             }
-            InputMode::Normal | InputMode::Help if app.upgrade_view => hint_line(
-                " Space:mark  a:mark-available  Enter:review  Left/Right:collapse/expand  ::command  /:filter  r:refresh  ?:help  Esc:back",
-                &app.theme,
-            ),
+            InputMode::Normal | InputMode::Help if app.upgrade_view => {
+                hint_line(&fit_hints(&upgrade_footer_groups(), hint_width), &app.theme)
+            }
             InputMode::Normal | InputMode::Help => {
-                let details = if app
-                    .selected_node()
-                    .is_some_and(|node| node.status_details.is_some())
-                {
-                    " Enter:details "
-                } else {
-                    ""
-                };
-                hint_line(
-                    &format!(
-                        "{details} Left/Right:collapse/expand  Space:mark  L:logical-name  X:external-name  M:policies  ::command  :upgrade  i:composition  I:xrd  ?:help  /:filter  ctrl-d:delete  p:pause  f:reconcile  d:describe  y:YAML  e:edit  s:status  E:events"
-                    ),
-                    &app.theme,
-                )
+                let groups = main_footer_groups(app.config.read_only);
+                hint_line(&fit_hints(&groups, hint_width), &app.theme)
             }
         }
     };
-    let scrollable = !app.resource_missing
-        && matches!(app.mode, InputMode::Normal | InputMode::Help)
-        && resource_tree_area(frame.area())
+    let left_width = line.width().min(hint_width);
+    let left_area = Rect {
+        width: hint_width as u16,
+        ..area
+    };
+    frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), left_area);
+    if region.is_some() {
+        let selected = app.selected_node();
+        let details = selected.is_some_and(|node| node.status_details.is_some());
+        let inspectable =
+            selected.is_some_and(|node| crate::inspect::classify(&node.object).is_some());
+        let scrollable = resource_tree_area(frame.area())
             .and_then(|tree| tree_table_plan(app, tree, &app.visible_shared()))
             .is_some_and(|plan| {
                 let horizontal = plan.horizontal_layout(app.resource_horizontal_scroll);
                 horizontal.max_offset() > 0 && horizontal.viewport_width > 0
             });
-    if scrollable {
-        let chunks = Layout::horizontal([Constraint::Min(0), Constraint::Length(12)]).split(area);
-        frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), chunks[0]);
+        let mut spans = vec![Span::styled(
+            format!("  {SLOT_SEPARATOR}  "),
+            app.theme.subtle(),
+        )];
+        for (index, (text, active)) in [
+            (DETAILS_SLOT, details),
+            (INSPECT_SLOT, inspectable),
+            (SCROLL_SLOT, scrollable),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index > 0 {
+                spans.push(Span::raw("  "));
+            }
+            if active {
+                spans.extend(hint_line(text, &app.theme).spans);
+            } else {
+                spans.push(Span::styled(text, app.theme.subtle()));
+            }
+        }
+        let offset = left_width as u16;
+        let slots_area = Rect {
+            x: area.x + offset,
+            width: area.width - offset,
+            ..area
+        };
         frame.render_widget(
-            Paragraph::new(hint_line(" h/l:scroll ", &app.theme))
-                .alignment(Alignment::Right)
-                .style(app.theme.subtle()),
-            chunks[1],
+            Paragraph::new(Line::from(spans)).style(app.theme.subtle()),
+            slots_area,
         );
-    } else {
-        frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), area);
     }
 }
 
@@ -2192,7 +2217,12 @@ fn render_text_view(
         content.render_selection(frame, layout.body, *text_selection, state.viewport(), theme);
     }
     let footer = state.search_input.as_ref().map_or_else(
-        || hint_line(content_modal_footer(kind, state.wrapped), theme),
+        || {
+            hint_line(
+                &content_modal_footer(kind, state.wrapped, usize::from(layout.footer.width)),
+                theme,
+            )
+        },
         |input| prompt_line(theme, "search /", theme.palette.teal(), input),
     );
     frame.render_widget(Paragraph::new(footer).style(theme.subtle()), layout.footer);
@@ -2883,30 +2913,6 @@ pub(super) fn styled_content_line<'a>(
         | ContentKind::SmallError => Style::default(),
     };
     highlighted_line(line, query, base, theme)
-}
-
-pub(super) fn content_modal_footer(kind: ContentKind, wrapped: bool) -> &'static str {
-    match (kind, wrapped) {
-        (ContentKind::SmallError, _) => " j/k or ↑/↓:scroll  Esc/q:close",
-        (ContentKind::Inspector, true) => {
-            " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
-        }
-        (ContentKind::Inspector, false) => {
-            " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
-        }
-        (ContentKind::Yaml, true) => {
-            " drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
-        }
-        (ContentKind::Yaml, false) => {
-            " drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
-        }
-        (ContentKind::Describe | ContentKind::Events | ContentKind::Error, true) => {
-            " drag:copy  c:copy all  j/k or ↑/↓:vertical  /:search  n:next match  N:previous match  Esc:close"
-        }
-        (ContentKind::Describe | ContentKind::Events | ContentKind::Error, false) => {
-            " drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  /:search  n:next match  N:previous match  Esc:close"
-        }
-    }
 }
 
 pub(super) fn yaml_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'a> {

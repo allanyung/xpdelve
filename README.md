@@ -136,7 +136,7 @@ context, resource, API group, and name through the variables in `args`.
 
 - `j`/`k` or `Up`/`Down`: move through resources
 - `Space`: mark or unmark the highlighted resource for bulk actions (`Esc` clears marks)
-- `Enter`: show resource problem details when available (including the full status of a deleting resource); the footer hint appears only on those rows
+- `Enter`: show resource problem details when available (including the full status of a deleting resource); the footer's `Enter:details` slot is dimmed on other rows
 - `Right`: expand or select the first child
 - `Left`: collapse or select the parent
 - `[`/`]`: collapse or expand the whole tree
@@ -156,6 +156,8 @@ context, resource, API group, and name through the variables in `args`.
 - `h`/`l`, Shift+Left/Right: scroll middle columns while resource names and status stay pinned; thumbwheel or Shift+wheel also works over the tree
 - Mouse wheel: move up/down through the tree, or scroll text views and help vertically (three rows per wheel event)
 - `r`: refresh; `P`: pause automatic refresh; `?`: help; `q`: quit
+
+The footer's left side never changes as the selection moves; it drops the least important hints on narrow terminals, so `?` always lists every key. Three fixed slots (`Enter:details`, `i/I:inspect`, `h/l:scroll`) follow the left-hand hints after a dim `│` and stay in the same columns while you navigate; they are dimmed when they do not apply to the selected row or tree, and are omitted on terminals narrower than 92 columns. The write actions (`ctrl+d`, `p`, `f`, `e`) are hidden with `--readonly`.
 
 ### Extra tree columns
 
