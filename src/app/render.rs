@@ -3291,7 +3291,7 @@ fn summary_height(rows: usize, available: u16) -> u16 {
 
 impl ContentLayout {
     pub(super) fn new(modal_area: Rect, kind: ContentKind, summary_rows: usize) -> Self {
-        if kind != ContentKind::Inspector {
+        if !kind.is_full_screen() {
             let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)])
                 .areas(Block::bordered().inner(modal_area));
             return Self {

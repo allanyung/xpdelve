@@ -3233,6 +3233,33 @@ fn inspection_content_views_use_the_full_terminal() {
 }
 
 #[test]
+fn full_screen_content_views_reserve_a_footer_row_below_the_block() {
+    let area = Rect::new(0, 0, 100, 40);
+    for kind in [
+        ContentKind::Describe,
+        ContentKind::Yaml,
+        ContentKind::Events,
+        ContentKind::Inspector,
+    ] {
+        let layout = content_layout(area, kind, 0);
+        assert_eq!(layout.block, Rect::new(0, 0, 100, 39), "{kind:?}");
+        assert_eq!(layout.footer, Rect::new(0, 39, 100, 1), "{kind:?}");
+        assert_eq!(layout.body, Rect::new(1, 1, 98, 37), "{kind:?}");
+    }
+}
+
+#[test]
+fn popup_content_views_keep_the_footer_inside_the_border() {
+    for kind in [ContentKind::Error, ContentKind::SmallError] {
+        let popup = content_modal_area(Rect::new(0, 0, 100, 40), kind);
+        let layout = ContentLayout::new(popup, kind, 0);
+        assert_eq!(layout.block, popup, "{kind:?}");
+        assert_eq!(layout.footer.bottom() + 1, popup.bottom(), "{kind:?}");
+        assert_eq!(layout.body.bottom(), layout.footer.y, "{kind:?}");
+    }
+}
+
+#[test]
 fn mutation_error_view_is_large_and_centered() {
     let area = Rect::new(0, 0, 100, 40);
 
@@ -3547,7 +3574,7 @@ fn yaml_key_legend_uses_sofka_subtle_color() {
         .draw(|frame| render_modal(frame, frame.area(), &modal, &theme))
         .unwrap();
     assert_eq!(
-        terminal.backend().buffer().cell((1, 18)).unwrap().fg,
+        terminal.backend().buffer().cell((0, 19)).unwrap().fg,
         theme.palette.overlay1()
     );
 }
@@ -7871,6 +7898,95 @@ mod inspector_tests {
         let content = row_text(&buffer, content_row);
         assert!(content.contains("CompositionRevision YAML"), "{content}");
         assert!(content.contains(" · /step ["), "{content}");
+    }
+
+    fn bottom_border_rows(buffer: &Buffer) -> Vec<u16> {
+        (0..buffer.area.height)
+            .filter(|row| symbol(buffer, 0, *row) == "╰")
+            .collect()
+    }
+
+    fn assert_footer_below_border(name: &str, buffer: &Buffer, footer_row: u16, hint: &str) {
+        let last = buffer.area.width - 1;
+        let border = *bottom_border_rows(buffer)
+            .last()
+            .unwrap_or_else(|| panic!("{name}: no bottom border"));
+        assert_eq!(
+            border + 1,
+            footer_row,
+            "{name}: footer must follow the border"
+        );
+        assert_eq!(symbol(buffer, last, border), "╯", "{name}");
+        let footer = row_text(buffer, footer_row);
+        assert!(footer.contains(hint), "{name}: {footer:?}");
+        for column in [0, last] {
+            assert!(
+                !["│", "╰", "╯"].contains(&symbol(buffer, column, footer_row)),
+                "{name}: footer row is inside a border: {footer:?}"
+            );
+        }
+    }
+
+    fn view_app(kind: ContentKind) -> App {
+        let mut app = app();
+        let body = (0..40).map(|n| format!("line {n}\n")).collect::<String>();
+        app.modal = Some(Modal::text("Root/root", body, kind));
+        app
+    }
+
+    #[test]
+    fn every_non_popup_view_draws_its_hint_row_below_the_border() {
+        type Build = fn() -> App;
+        let views: [(&str, Build, &str); 6] = [
+            ("tree", app, "Left/Right:collapse/expand"),
+            (
+                "upgrade view",
+                || {
+                    let mut app = app();
+                    app.upgrade_view = true;
+                    app
+                },
+                "Space:mark",
+            ),
+            ("describe", || view_app(ContentKind::Describe), "Esc:close"),
+            ("yaml", || view_app(ContentKind::Yaml), "w:unwrap"),
+            ("events", || view_app(ContentKind::Events), "Esc:close"),
+            (
+                "inspector",
+                || loaded_app(InspectorTab::Composition),
+                "Tab:switch",
+            ),
+        ];
+        for (name, build, hint) in views {
+            let app = build();
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            terminal.draw(|frame| render(frame, &app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let footer_row = if name == "tree" || name == "upgrade view" {
+                22
+            } else {
+                23
+            };
+            assert_footer_below_border(name, buffer, footer_row, hint);
+        }
+    }
+
+    #[test]
+    fn the_search_prompt_replaces_the_footer_below_the_border() {
+        for kind in [
+            ContentKind::Describe,
+            ContentKind::Yaml,
+            ContentKind::Events,
+        ] {
+            let mut app = view_app(kind);
+            if let Some(Modal::Text { state, .. }) = &mut app.modal {
+                state.search_input = Some("line".into());
+            }
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            terminal.draw(|frame| render(frame, &app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            assert_footer_below_border(&format!("{kind:?} search"), buffer, 23, "search /line");
+        }
     }
 
     fn top_border_rows(buffer: &Buffer) -> Vec<u16> {
