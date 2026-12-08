@@ -149,9 +149,12 @@ resources by health status.
 Footer hints are structured data in `src/app/footer.rs`: ordered groups of
 hints, each with a priority. `fit_hints` drops the lowest-priority hints (the
 later one on a tie) until the line fits the footer width, which excludes the
-`h/l:scroll` slot, and never emits a partial hint. State decides which hints
-exist: `i`/`I` only for composites and claims, write actions only when not
-read-only. The `?` help lists every key regardless.
+right-hand region, and never emits a partial hint. Only the session decides
+which left hints exist (write actions only when not read-only), so the left
+side never moves with the selection. Selection-dependent hints (`Enter:details`,
+`i/I:inspect`, `h/l:scroll`) occupy fixed slots in one right-hand region whose
+width depends only on the terminal width (`right_region_width`); inapplicable
+slots are dimmed, and narrow terminals drop the region. The `?` help lists every key regardless.
 
 ## Kubernetes operations
 

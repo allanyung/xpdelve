@@ -52,22 +52,15 @@ pub(super) fn fit_hints(groups: &[Vec<Hint>], width: usize) -> String {
     format!(" {}", texts.join("  "))
 }
 
-pub(super) fn main_footer_groups(
-    has_details: bool,
-    inspectable: bool,
-    read_only: bool,
-) -> HintGroups {
+pub(super) fn main_footer_groups(read_only: bool) -> HintGroups {
     let writable = !read_only;
-    let mut navigation = Vec::new();
-    if has_details {
-        navigation.push(hint("Enter:details", 8));
-    }
-    navigation.extend([hint("Left/Right:collapse/expand", 6), hint("Space:mark", 6)]);
-    let mut discovery = vec![hint("::command", 9), hint(":upgrade", 3)];
-    if inspectable {
-        discovery.extend([hint("i:composition", 7), hint("I:xrd", 7)]);
-    }
-    discovery.extend([hint("?:help", ESSENTIAL), hint("/:filter", 9)]);
+    let navigation = vec![hint("Left/Right:collapse/expand", 6), hint("Space:mark", 6)];
+    let discovery = vec![
+        hint("::command", 9),
+        hint(":upgrade", 3),
+        hint("?:help", ESSENTIAL),
+        hint("/:filter", 9),
+    ];
     let mut actions = Vec::new();
     if writable {
         actions.extend([
@@ -82,6 +75,44 @@ pub(super) fn main_footer_groups(
     }
     actions.extend([hint("s:status", 8), hint("E:events", 8)]);
     vec![navigation, discovery, actions]
+}
+
+pub(super) const DETAILS_SLOT: &str = "Enter:details";
+pub(super) const INSPECT_SLOT: &str = "i/I:inspect";
+pub(super) const SCROLL_SLOT: &str = "h/l:scroll";
+
+const SLOT_GAP: usize = 2;
+
+/// Columns of the right-hand region: a leading space, the three slots
+/// separated by [`SLOT_GAP`], and a trailing space.
+pub(super) const RIGHT_REGION_WIDTH: u16 =
+    (1 + DETAILS_SLOT.len() + SLOT_GAP + INSPECT_SLOT.len() + SLOT_GAP + SCROLL_SLOT.len() + 1)
+        as u16;
+
+/// Hints that stay on the left whatever the width allows beside the region:
+/// the essential hint and every priority-9 hint.
+pub(super) const LEFT_FLOOR_HINTS: [&str; 5] =
+    ["::command", "?:help", "/:filter", "d:describe", "y:YAML"];
+
+const fn fitted_width(hints: &[&str]) -> usize {
+    let mut width = 0;
+    let mut index = 0;
+    while index < hints.len() {
+        width += hints[index].len() + 2;
+        index += 1;
+    }
+    width - 1
+}
+
+/// Narrowest terminal that shows the right-hand region and still leaves the
+/// left side its [`LEFT_FLOOR_HINTS`].
+pub(super) const RIGHT_REGION_MIN_TERMINAL_WIDTH: u16 =
+    RIGHT_REGION_WIDTH + fitted_width(&LEFT_FLOOR_HINTS) as u16;
+
+/// Width of the right-hand region for a terminal of `terminal_width` columns,
+/// or `None` when it is too narrow and the left side takes the full line.
+pub(super) fn right_region_width(terminal_width: u16) -> Option<u16> {
+    (terminal_width >= RIGHT_REGION_MIN_TERMINAL_WIDTH).then_some(RIGHT_REGION_WIDTH)
 }
 
 pub(super) fn upgrade_footer_groups() -> HintGroups {

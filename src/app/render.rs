@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::cache::PlanFlags;
-use super::footer::{content_modal_footer, fit_hints, main_footer_groups, upgrade_footer_groups};
+use super::footer::{
+    DETAILS_SLOT, INSPECT_SLOT, SCROLL_SLOT, content_modal_footer, fit_hints, main_footer_groups,
+    right_region_width, upgrade_footer_groups,
+};
 use super::inspector::{HeaderRow, InspectorHeader, inspector_header};
 use super::selection::*;
 use super::state::chosen_finalizers;
@@ -1616,19 +1619,16 @@ pub(super) fn tree_prefix(snapshot: &Snapshot, node: &ProjectedNode, ascii: bool
 }
 
 pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
-    let scrollable = !app.resource_missing
-        && matches!(app.mode, InputMode::Normal | InputMode::Help)
-        && resource_tree_area(frame.area())
-            .and_then(|tree| tree_table_plan(app, tree, &app.visible_shared()))
-            .is_some_and(|plan| {
-                let horizontal = plan.horizontal_layout(app.resource_horizontal_scroll);
-                horizontal.max_offset() > 0 && horizontal.viewport_width > 0
-            });
-    let (hints_area, scroll_area) = if scrollable {
-        let chunks = Layout::horizontal([Constraint::Min(0), Constraint::Length(12)]).split(area);
-        (chunks[0], Some(chunks[1]))
-    } else {
-        (area, None)
+    let slots_apply = !app.resource_missing
+        && !app.upgrade_view
+        && matches!(app.mode, InputMode::Normal | InputMode::Help);
+    let (hints_area, slots_area) = match right_region_width(area.width).filter(|_| slots_apply) {
+        Some(width) => {
+            let chunks =
+                Layout::horizontal([Constraint::Min(0), Constraint::Length(width)]).split(area);
+            (chunks[0], Some(chunks[1]))
+        }
+        None => (area, None),
     };
     let hint_width = usize::from(hints_area.width);
     let line: Line<'static> = if app.resource_missing {
@@ -1680,23 +1680,45 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
                 hint_line(&fit_hints(&upgrade_footer_groups(), hint_width), &app.theme)
             }
             InputMode::Normal | InputMode::Help => {
-                let selected = app.selected_node();
-                let groups = main_footer_groups(
-                    selected.is_some_and(|node| node.status_details.is_some()),
-                    selected.is_some_and(|node| crate::inspect::classify(&node.object).is_some()),
-                    app.config.read_only,
-                );
+                let groups = main_footer_groups(app.config.read_only);
                 hint_line(&fit_hints(&groups, hint_width), &app.theme)
             }
         }
     };
     frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), hints_area);
-    if let Some(scroll_area) = scroll_area {
+    if let Some(slots_area) = slots_area {
+        let selected = app.selected_node();
+        let details = selected.is_some_and(|node| node.status_details.is_some());
+        let inspectable =
+            selected.is_some_and(|node| crate::inspect::classify(&node.object).is_some());
+        let scrollable = resource_tree_area(frame.area())
+            .and_then(|tree| tree_table_plan(app, tree, &app.visible_shared()))
+            .is_some_and(|plan| {
+                let horizontal = plan.horizontal_layout(app.resource_horizontal_scroll);
+                horizontal.max_offset() > 0 && horizontal.viewport_width > 0
+            });
+        let mut spans = vec![Span::raw(" ")];
+        for (index, (text, active)) in [
+            (DETAILS_SLOT, details),
+            (INSPECT_SLOT, inspectable),
+            (SCROLL_SLOT, scrollable),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index > 0 {
+                spans.push(Span::raw("  "));
+            }
+            if active {
+                spans.extend(hint_line(text, &app.theme).spans);
+            } else {
+                spans.push(Span::styled(text, app.theme.subtle()));
+            }
+        }
+        spans.push(Span::raw(" "));
         frame.render_widget(
-            Paragraph::new(hint_line(" h/l:scroll ", &app.theme))
-                .alignment(Alignment::Right)
-                .style(app.theme.subtle()),
-            scroll_area,
+            Paragraph::new(Line::from(spans)).style(app.theme.subtle()),
+            slots_area,
         );
     }
 }
