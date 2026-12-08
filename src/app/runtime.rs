@@ -142,6 +142,9 @@ pub async fn run(cli: &Cli, resource: String, config: Config, config_path: PathB
                     AppEvent::RevisionsLoaded { generation, result } => {
                         app.apply_revisions(generation, result);
                     }
+                    AppEvent::InspectorLoaded { generation, result } => {
+                        app.apply_inspection(generation, result);
+                    }
                     AppEvent::KubernetesReady(result) => match result {
                         Ok(kubernetes) => {
                             app.kubernetes = Some(kubernetes);
@@ -232,6 +235,7 @@ async fn handle_ui_action(
                 request_refresh(app, cli, sender, active, false);
             }
         }
+        UiAction::Inspect(target) => start_inspection(app, target, sender),
         action => start_action(app, action, sender, cli),
     }
 }
@@ -297,6 +301,25 @@ fn start_revision_discovery(app: &mut App, sender: &mpsc::Sender<AppEvent>) {
             .map_err(|error| crate::kubernetes::format_error(&error));
         let _ = sender
             .send(AppEvent::RevisionsLoaded { generation, result })
+            .await;
+    });
+}
+
+fn start_inspection(app: &mut App, target: Target, sender: &mpsc::Sender<AppEvent>) {
+    let generation = app.inspector_generation;
+    let Some(kubernetes) = app.kubernetes.clone() else {
+        let status = app.kubernetes_status.clone();
+        app.apply_inspection(generation, Err(status));
+        return;
+    };
+    let sender = sender.clone();
+    tokio::spawn(async move {
+        let result = kubernetes
+            .inspect(&target)
+            .await
+            .map_err(|error| crate::kubernetes::format_error(&error));
+        let _ = sender
+            .send(AppEvent::InspectorLoaded { generation, result })
             .await;
     });
 }
@@ -420,6 +443,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
             UiAction::None
             | UiAction::Refresh
             | UiAction::DiscoverRevisions
+            | UiAction::Inspect(..)
             | UiAction::Edit(_)
             | UiAction::CopyWithStatus(_)
             | UiAction::CopyWithToast(_) => return,

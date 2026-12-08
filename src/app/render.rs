@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::cache::PlanFlags;
+use super::inspector::{HeaderRow, InspectorHeader, inspector_header};
 use super::selection::*;
 use super::state::chosen_finalizers;
 use super::upgrade::{UpgradeInfo, UpgradeInfos};
@@ -23,8 +24,10 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
         );
         return;
     };
-    if let Some(modal @ Modal::Text { kind, .. }) = &app.modal
-        && kind.is_full_screen()
+    if let Some(modal) = &app.modal
+        && modal
+            .content_kind()
+            .is_some_and(ContentKind::is_full_screen)
     {
         // These views cover the terminal. Formatting the hidden resource tree
         // on every scroll frame is wasted work, especially for large traces.
@@ -50,6 +53,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
     if let Some(modal) = &app.modal {
         let modal_area = match modal {
             Modal::Text { kind, .. } => content_modal_area(area, *kind),
+            Modal::Inspector { .. } => content_modal_area(area, ContentKind::Inspector),
             Modal::Delete { targets, .. } => centered(
                 area,
                 100,
@@ -1671,7 +1675,7 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
                 };
                 hint_line(
                     &format!(
-                        "{details} Left/Right:collapse/expand  Space:mark  L:logical-name  X:external-name  M:policies  ::command  :upgrade  ?:help  /:filter  ctrl-d:delete  p:pause  f:reconcile  d:describe  y:YAML  e:edit  s:status  E:events"
+                        "{details} Left/Right:collapse/expand  Space:mark  L:logical-name  X:external-name  M:policies  ::command  :upgrade  i:composition  I:xrd  ?:help  /:filter  ctrl-d:delete  p:pause  f:reconcile  d:describe  y:YAML  e:edit  s:status  E:events"
                     ),
                     &app.theme,
                 )
@@ -1785,6 +1789,8 @@ pub(super) fn palette_list_item<'a>(entry: &'a PaletteEntry, theme: &Theme) -> L
         | PaletteAction::OpenHealthPicker
         | PaletteAction::OpenSkinPicker
         | PaletteAction::OpenUpgradeView
+        | PaletteAction::OpenComposition
+        | PaletteAction::OpenXrd
         | PaletteAction::ReloadConfig
         | PaletteAction::Quit => ListItem::new(Line::from(vec![
             Span::raw("  "),
@@ -2003,13 +2009,205 @@ pub(super) fn render_help(frame: &mut ratatui::Frame<'_>, area: Rect, scroll: u1
     );
 }
 
+enum TextViewTitle<'a> {
+    Plain {
+        title: &'a str,
+        kind: ContentKind,
+    },
+    Tabs {
+        identity: Option<&'a str>,
+        active: InspectorTab,
+        header: Option<&'a InspectorHeader>,
+    },
+}
+
+impl TextViewTitle<'_> {
+    fn compose<'s>(self, suffix: Vec<Span<'s>>, width: usize, theme: &Theme) -> Line<'s> {
+        match self {
+            Self::Plain { title, .. } => {
+                let mut spans = vec![Span::raw(format!(" {}", text::sanitize(title)))];
+                spans.extend(suffix);
+                Line::from(spans)
+            }
+            Self::Tabs {
+                identity: None,
+                active,
+                ..
+            } => {
+                let mut spans = tab_strip(active, theme);
+                let hint = Span::styled("  Tab:switch", theme.subtle());
+                let strip_width: usize = spans.iter().map(Span::width).sum();
+                let suffix_width: usize = suffix.iter().map(Span::width).sum();
+                if strip_width + hint.width() + suffix_width <= width {
+                    spans.push(hint);
+                }
+                spans.extend(suffix);
+                Line::from(spans)
+            }
+            Self::Tabs {
+                identity: Some(identity),
+                active,
+                ..
+            } => {
+                let separator = " — ";
+                let identity = text::sanitize(identity);
+                let tail_with = |hint: bool| {
+                    let mut spans = tab_strip(active, theme);
+                    if hint {
+                        spans.push(Span::styled("  Tab:switch", theme.subtle()));
+                    }
+                    spans.extend(suffix.iter().cloned());
+                    spans
+                };
+                let tail_width =
+                    |tail: &[Span<'_>]| -> usize { tail.iter().map(Span::width).sum() };
+                let fixed = 1 + separator.width();
+                let mut tail = tail_with(true);
+                if fixed + identity.width() + tail_width(&tail) > width {
+                    tail = tail_with(false);
+                }
+                let available = width.saturating_sub(fixed + tail_width(&tail)).max(1);
+                let identity = truncate_middle(&identity, available);
+                let mut spans = vec![Span::raw(format!(" {identity}{separator}"))];
+                spans.extend(tail);
+                Line::from(spans)
+            }
+        }
+    }
+}
+
+pub(super) fn tab_strip(active: InspectorTab, theme: &Theme) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (index, tab) in InspectorTab::ALL.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled("│", theme.inactive_tab()));
+        }
+        let style = if tab == active {
+            theme.active_tab()
+        } else {
+            theme.inactive_tab()
+        };
+        spans.push(Span::styled(format!(" {} ", tab.label()), style));
+    }
+    spans
+}
+
+fn render_text_view(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    title: TextViewTitle<'_>,
+    content: &content::TextContent,
+    state: &TextModalState,
+    selection: &Option<TextSelection>,
+    theme: &Theme,
+) {
+    let (kind, summary) = match &title {
+        TextViewTitle::Plain { kind, .. } => (*kind, None),
+        TextViewTitle::Tabs { header, .. } => (ContentKind::Inspector, *header),
+    };
+    let layout = ContentLayout::new(area, kind, summary.map_or(0, |summary| summary.rows.len()));
+    let mut suffix = Vec::new();
+    let query = state.highlight_query();
+    if !query.is_empty() {
+        suffix.push(Span::raw(" · "));
+        suffix.push(Span::styled(
+            format!("/{}", text::sanitize(query)),
+            theme
+                .fg(theme.palette.teal())
+                .remove_modifier(Modifier::BOLD),
+        ));
+        if let Some((current, total)) = modal_match_position(
+            content,
+            query,
+            state.vertical_scroll,
+            layout.body.width,
+            state.wrapped,
+        ) {
+            suffix.push(Span::styled(
+                format!(" [{current}/{total}]"),
+                theme.counter(),
+            ));
+        }
+    }
+    suffix.push(Span::raw(" "));
+    let content_title = match (layout.summary, title) {
+        (
+            Some(panel_area),
+            TextViewTitle::Tabs {
+                active,
+                header: Some(summary),
+                ..
+            },
+        ) => {
+            let strip = TextViewTitle::Tabs {
+                identity: None,
+                active,
+                header: None,
+            };
+            let panel = bordered_block(
+                strip.compose(
+                    vec![Span::raw(" ")],
+                    usize::from(panel_area.width.saturating_sub(2)),
+                    theme,
+                ),
+                theme,
+            );
+            let rows_area = panel.inner(panel_area);
+            frame.render_widget(panel, panel_area);
+            frame.render_widget(
+                Paragraph::new(header_lines(
+                    &summary.rows,
+                    usize::from(rows_area.width),
+                    theme,
+                )),
+                rows_area,
+            );
+            TextViewTitle::Plain {
+                title: &summary.content_title,
+                kind,
+            }
+        }
+        (_, title) => title,
+    };
+    let title = content_title.compose(
+        suffix,
+        usize::from(layout.block.width.saturating_sub(2)),
+        theme,
+    );
+    let block = if kind.is_error() {
+        destructive_block(title, theme)
+    } else {
+        bordered_block(title, theme)
+    };
+    frame.render_widget(block, layout.block);
+    content.render(
+        frame,
+        layout.body,
+        kind,
+        state.highlight_query(),
+        state.viewport(),
+        theme,
+    );
+    if let Some(text_selection) = selection {
+        content.render_selection(frame, layout.body, *text_selection, state.viewport(), theme);
+    }
+    let footer = state.search_input.as_ref().map_or_else(
+        || hint_line(content_modal_footer(kind, state.wrapped), theme),
+        |input| prompt_line(theme, "search /", theme.palette.teal(), input),
+    );
+    frame.render_widget(Paragraph::new(footer).style(theme.subtle()), layout.footer);
+}
+
 pub(super) fn render_modal(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     modal: &Modal,
     theme: &Theme,
 ) {
-    if matches!(modal, Modal::Text { kind, .. } if kind.is_full_screen()) {
+    if modal
+        .content_kind()
+        .is_some_and(ContentKind::is_full_screen)
+    {
         // Full-screen views follow `skin.background` (transparent terminals
         // keep their own background by default), unlike popups, which are
         // always painted so they stand apart from the tree.
@@ -2025,65 +2223,38 @@ pub(super) fn render_modal(
             kind,
             state,
             selection,
+        } => render_text_view(
+            frame,
+            area,
+            TextViewTitle::Plain { title, kind: *kind },
+            content,
+            state,
+            selection,
+            theme,
+        ),
+        Modal::Inspector {
+            target,
+            tab,
+            load,
+            content,
+            state,
+            selection,
         } => {
-            let title = {
-                let mut spans = vec![Span::raw(format!(" {}", text::sanitize(title)))];
-                let query = state.highlight_query();
-                if !query.is_empty() {
-                    spans.push(Span::raw(" · "));
-                    spans.push(Span::styled(
-                        format!("/{}", text::sanitize(query)),
-                        theme
-                            .fg(theme.palette.teal())
-                            .remove_modifier(Modifier::BOLD),
-                    ));
-                    if let Some((current, total)) = modal_match_position(
-                        content,
-                        query,
-                        state.vertical_scroll,
-                        area.width.saturating_sub(2),
-                        state.wrapped,
-                    ) {
-                        spans.push(Span::styled(
-                            format!(" [{current}/{total}]"),
-                            theme.counter(),
-                        ));
-                    }
-                }
-                spans.push(Span::raw(" "));
-                Line::from(spans)
-            };
-            let block = if kind.is_error() {
-                destructive_block(title, theme)
-            } else {
-                bordered_block(title, theme)
-            };
-            let inner = block.inner(area);
-            frame.render_widget(block, area);
-            let regions =
-                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
-            content.render(
+            let identity = target.identity.to_string();
+            let header = inspector_header(load, *tab, &identity);
+            render_text_view(
                 frame,
-                regions[0],
-                *kind,
-                state.highlight_query(),
-                state.viewport(),
+                area,
+                TextViewTitle::Tabs {
+                    identity: Some(&identity),
+                    active: *tab,
+                    header: header.as_ref(),
+                },
+                content,
+                state,
+                selection,
                 theme,
             );
-            if let Some(text_selection) = selection {
-                content.render_selection(
-                    frame,
-                    regions[0],
-                    *text_selection,
-                    state.viewport(),
-                    theme,
-                );
-            }
-            let footer = state.search_input.as_ref().map_or_else(
-                || hint_line(content_modal_footer(*kind, state.wrapped), theme),
-                |input| prompt_line(theme, "search /", theme.palette.teal(), input),
-            );
-            frame.render_widget(Paragraph::new(footer).style(theme.subtle()), regions[1]);
         }
         Modal::Delete {
             targets,
@@ -2538,6 +2709,8 @@ pub(super) enum ContextAction {
     Status,
     Events,
     Describe,
+    Composition,
+    Xrd,
     Edit,
     Pause,
     Reconcile,
@@ -2559,8 +2732,17 @@ fn inspection_items() -> Vec<(ContextAction, &'static str)> {
 }
 
 /// Inspection first, then the actions that change the resource.
-pub(super) fn context_menu_items(paused: bool) -> Vec<(ContextAction, &'static str)> {
+pub(super) fn context_menu_items(
+    paused: bool,
+    inspectable: bool,
+) -> Vec<(ContextAction, &'static str)> {
     let mut items = inspection_items();
+    if inspectable {
+        items.extend([
+            (ContextAction::Composition, "Composition"),
+            (ContextAction::Xrd, "XRD"),
+        ]);
+    }
     items.extend([
         (ContextAction::Edit, "Edit"),
         (
@@ -2694,6 +2876,7 @@ pub(super) fn styled_content_line<'a>(
         }
         ContentKind::Describe if line.ends_with(':') => theme.syntax_heading(),
         ContentKind::Yaml => return yaml_line(line, query, theme),
+        ContentKind::Inspector => return inspector_line(line, query, theme),
         ContentKind::Describe
         | ContentKind::Events
         | ContentKind::Error
@@ -2705,6 +2888,12 @@ pub(super) fn styled_content_line<'a>(
 pub(super) fn content_modal_footer(kind: ContentKind, wrapped: bool) -> &'static str {
     match (kind, wrapped) {
         (ContentKind::SmallError, _) => " j/k or ↑/↓:scroll  Esc/q:close",
+        (ContentKind::Inspector, true) => {
+            " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
+        }
+        (ContentKind::Inspector, false) => {
+            " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
+        }
         (ContentKind::Yaml, true) => {
             " drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
         }
@@ -2721,13 +2910,56 @@ pub(super) fn content_modal_footer(kind: ContentKind, wrapped: bool) -> &'static
 }
 
 pub(super) fn yaml_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'a> {
-    let syntax = yaml_syntax_line(line, theme);
+    with_search_overlay(yaml_syntax_line(line, theme), line, query, theme)
+}
+
+pub(super) fn inspector_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'a> {
+    with_search_overlay(inspector_syntax_line(line, theme), line, query, theme)
+}
+
+fn with_search_overlay<'a>(syntax: Line<'a>, line: &str, query: &str, theme: &Theme) -> Line<'a> {
     match case_insensitive_regex(query) {
         Some(expression) if expression.is_match(line) => {
             overlay_matches(syntax, &expression, theme)
         }
         _ => syntax,
     }
+}
+
+fn inspector_syntax_line<'a>(line: &'a str, theme: &Theme) -> Line<'a> {
+    if let Some((key, value)) = line.split_once(':')
+        && let Some(value_spans) = schema_type_spans(value, theme)
+    {
+        let mut spans = vec![
+            Span::styled(key, theme.syntax_key()),
+            Span::styled(":", Style::default().add_modifier(Modifier::DIM)),
+        ];
+        spans.extend(value_spans);
+        return Line::from(spans);
+    }
+    yaml_syntax_line(line, theme)
+}
+
+pub(super) fn schema_type_spans<'a>(value: &'a str, theme: &Theme) -> Option<Vec<Span<'a>>> {
+    let rest = value.strip_prefix(' ')?;
+    let (ty, required) = match rest.strip_suffix(" *") {
+        Some(ty) => (ty, true),
+        None => (rest, false),
+    };
+    let color = match ty {
+        "string" => theme.palette.green(),
+        "integer" | "number" | "int-or-string" => theme.palette.mauve(),
+        "boolean" => theme.palette.yellow(),
+        "object" | "array" | "object (free-form)" => theme.palette.peach(),
+        "any" => theme.palette.overlay1(),
+        _ => return None,
+    };
+    let mut spans = vec![Span::raw(" "), Span::styled(ty, theme.fg(color))];
+    if required {
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled("*", theme.fg(theme.palette.red()).bold()));
+    }
+    Some(spans)
 }
 
 fn yaml_syntax_line<'a>(line: &'a str, theme: &Theme) -> Line<'a> {
@@ -2981,7 +3213,7 @@ pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
 
 #[cfg(test)]
 pub(super) fn context_menu_area(area: Rect, column: u16, row: u16) -> Rect {
-    context_menu_area_with(area, column, row, &context_menu_items(false))
+    context_menu_area_with(area, column, row, &context_menu_items(false, false))
 }
 
 pub(super) fn context_menu_area_with(
@@ -3019,7 +3251,10 @@ pub(super) fn context_menu_area_with(
 
 pub(super) fn content_modal_area(area: Rect, kind: ContentKind) -> Rect {
     match kind {
-        ContentKind::Describe | ContentKind::Yaml | ContentKind::Events => area,
+        ContentKind::Describe
+        | ContentKind::Yaml
+        | ContentKind::Events
+        | ContentKind::Inspector => area,
         ContentKind::Error => centered(
             area,
             area.width.saturating_mul(90) / 100,
@@ -3029,10 +3264,105 @@ pub(super) fn content_modal_area(area: Rect, kind: ContentKind) -> Rect {
     }
 }
 
-pub(super) fn content_modal_body(area: Rect, kind: ContentKind) -> Rect {
-    let area = content_modal_area(area, kind);
-    let inner = Block::default().borders(Borders::ALL).inner(area);
-    Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner)[0]
+pub(super) struct ContentLayout {
+    pub(super) summary: Option<Rect>,
+    pub(super) block: Rect,
+    pub(super) body: Rect,
+    pub(super) footer: Rect,
+}
+
+const SUMMARY_MAX_ROWS: u16 = 9;
+const SUMMARY_MIN_HEIGHT: u16 = 4;
+const MIN_CONTENT_HEIGHT: u16 = 7;
+const SUMMARY_HEIGHT_DIVISOR: u16 = 3;
+
+fn summary_height(rows: usize, available: u16) -> u16 {
+    let wanted = u16::try_from(rows)
+        .unwrap_or(u16::MAX)
+        .min(SUMMARY_MAX_ROWS)
+        .saturating_add(2);
+    let height = wanted.min(available.div_ceil(SUMMARY_HEIGHT_DIVISOR));
+    if rows == 0 || height < SUMMARY_MIN_HEIGHT || available - height < MIN_CONTENT_HEIGHT {
+        0
+    } else {
+        height
+    }
+}
+
+impl ContentLayout {
+    pub(super) fn new(modal_area: Rect, kind: ContentKind, summary_rows: usize) -> Self {
+        if kind != ContentKind::Inspector {
+            let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)])
+                .areas(Block::bordered().inner(modal_area));
+            return Self {
+                summary: None,
+                block: modal_area,
+                body,
+                footer,
+            };
+        }
+        let [stack, footer] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(modal_area);
+        let [summary, block] = Layout::vertical([
+            Constraint::Length(summary_height(summary_rows, stack.height)),
+            Constraint::Min(1),
+        ])
+        .areas(stack);
+        Self {
+            summary: (!summary.is_empty()).then_some(summary),
+            block,
+            body: Block::bordered().inner(block),
+            footer,
+        }
+    }
+}
+
+pub(super) fn content_layout(
+    terminal_area: Rect,
+    kind: ContentKind,
+    summary_rows: usize,
+) -> ContentLayout {
+    ContentLayout::new(content_modal_area(terminal_area, kind), kind, summary_rows)
+}
+
+pub(super) fn header_lines(rows: &[HeaderRow], width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    rows.iter()
+        .map(|row| {
+            let mut remaining = width.saturating_sub(HEADER_LABEL_WIDTH);
+            let mut spans = vec![Span::styled(
+                format!("{:<HEADER_LABEL_WIDTH$}", row.label),
+                theme.subtle(),
+            )];
+            for (value, tone) in &row.spans {
+                if remaining == 0 {
+                    break;
+                }
+                let value = truncate_end(value, remaining);
+                remaining -= value.width();
+                spans.push(Span::styled(value, tone.style(theme)));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+const HEADER_LABEL_WIDTH: usize = 12;
+
+fn truncate_end(value: &str, width: usize) -> String {
+    if value.width() <= width {
+        return value.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for grapheme in value.graphemes(true) {
+        if used + grapheme.width() + 1 > width {
+            break;
+        }
+        out.push_str(grapheme);
+        used += grapheme.width();
+    }
+    out.push('…');
+    out
 }
 
 #[cfg(test)]

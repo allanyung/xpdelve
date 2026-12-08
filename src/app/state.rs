@@ -158,6 +158,7 @@ impl App {
             upgrade_view: false,
             upgrade_marked: HashMap::new(),
             revisions: RevisionDiscovery::default(),
+            inspector_generation: 0,
             refresh_pending: false,
             retry_delay: Duration::from_secs(1),
             resource_missing: false,
@@ -241,6 +242,13 @@ impl App {
             "upgrade",
             PaletteAction::OpenUpgradeView,
         );
+        maybe_add_command(
+            &mut entries,
+            query,
+            "composition",
+            PaletteAction::OpenComposition,
+        );
+        maybe_add_command(&mut entries, query, "xrd", PaletteAction::OpenXrd);
         maybe_add_command(&mut entries, query, "reload", PaletteAction::ReloadConfig);
         maybe_add_command(&mut entries, query, "quit", PaletteAction::Quit);
         entries.sort_by(|(left_score, left), (right_score, right)| {
@@ -331,6 +339,14 @@ impl App {
                 } else {
                     self.enter_upgrade_view()
                 };
+            }
+            PaletteAction::OpenComposition => {
+                self.leave_prompt();
+                return self.request_inspector(InspectorTab::Composition);
+            }
+            PaletteAction::OpenXrd => {
+                self.leave_prompt();
+                return self.request_inspector(InspectorTab::Xrd);
             }
             PaletteAction::Quit => self.quit = true,
         }

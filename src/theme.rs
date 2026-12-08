@@ -231,6 +231,21 @@ impl Theme {
         self.fg(self.palette.yellow())
     }
 
+    pub fn active_tab(&self) -> Style {
+        if self.colors_enabled {
+            Style::default()
+                .fg(self.palette.base())
+                .bg(self.palette.teal())
+                .bold()
+        } else {
+            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        }
+    }
+
+    pub fn inactive_tab(&self) -> Style {
+        self.subtle().remove_modifier(Modifier::BOLD)
+    }
+
     pub fn selected_option(&self) -> Style {
         if self.colors_enabled {
             Style::default().fg(self.palette.yellow()).bold()

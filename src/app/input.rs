@@ -1,3 +1,4 @@
+use super::inspector::inspector_key_tab;
 use super::render::*;
 use super::selection::*;
 use super::state::{chosen_finalizers, finalizer_removals};
@@ -115,19 +116,12 @@ impl App {
         count: usize,
         terminal_area: Rect,
     ) -> Option<UiAction> {
-        let Some(Modal::Text {
-            content,
-            kind,
-            state,
-            selection: modal_selection,
-            ..
-        }) = &mut self.modal
-        else {
-            return None;
-        };
-        let body = content_modal_body(terminal_area, *kind);
+        let header_rows = self.modal.as_ref().map_or(0, Modal::header_rows);
+        let (content, kind, state, modal_selection) =
+            self.modal.as_mut().and_then(Modal::text_view_mut)?;
+        let body = content_layout(terminal_area, kind, header_rows).body;
         if let Some(delta) = vertical_wheel_delta(mouse, count) {
-            if content_modal_area(terminal_area, *kind).contains((mouse.column, mouse.row).into()) {
+            if content_modal_area(terminal_area, kind).contains((mouse.column, mouse.row).into()) {
                 let (max_scroll, _) = content.scroll_bounds(body.width, body.height, state.wrapped);
                 state.vertical_scroll = scroll_vertical(state.vertical_scroll, delta, max_scroll);
                 if self
@@ -220,13 +214,9 @@ impl App {
         let Some(drag) = &mut self.text_drag else {
             return false;
         };
-        let Some(Modal::Text {
-            content,
-            kind,
-            state,
-            selection: Some(active),
-            ..
-        }) = &mut self.modal
+        let header_rows = self.modal.as_ref().map_or(0, Modal::header_rows);
+        let Some((content, kind, state, Some(active))) =
+            self.modal.as_mut().and_then(Modal::text_view_mut)
         else {
             self.text_drag = None;
             return false;
@@ -235,7 +225,7 @@ impl App {
             self.text_drag = None;
             return false;
         }
-        let body = content_modal_body(terminal_area, *kind);
+        let body = content_layout(terminal_area, kind, header_rows).body;
         if body.is_empty() || now < drag.next_scroll {
             return false;
         }
@@ -331,6 +321,10 @@ impl App {
             }
             ContextAction::Events => Some(UiAction::Events(target)),
             ContextAction::Describe => Some(UiAction::Describe(target)),
+            ContextAction::Composition => {
+                Some(self.begin_inspector(target, InspectorTab::Composition))
+            }
+            ContextAction::Xrd => Some(self.begin_inspector(target, InspectorTab::Xrd)),
             ContextAction::Edit => Some(UiAction::Edit(target)),
             ContextAction::Pause => Some(UiAction::SetPaused(vec![target], !paused)),
             ContextAction::Reconcile => Some(UiAction::Reconcile(vec![target])),
@@ -550,7 +544,10 @@ impl App {
                 self.config.read_only,
             )
         } else {
-            context_menu_items(paused)
+            let inspectable = self
+                .selected_node()
+                .is_some_and(|node| crate::inspect::classify(&node.object).is_some());
+            context_menu_items(paused, inspectable)
         };
         self.modal = Some(Modal::ContextMenu {
             target,
@@ -564,7 +561,7 @@ impl App {
 
     pub(super) fn captures_mouse(&self) -> bool {
         match &self.modal {
-            Some(Modal::Text { .. }) => true,
+            Some(Modal::Text { .. } | Modal::Inspector { .. }) => true,
             Some(Modal::ContextMenu { .. }) => true,
             Some(
                 Modal::Delete { .. }
@@ -611,6 +608,48 @@ impl App {
         }
     }
 
+    fn handle_text_view_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
+        if let Some(Modal::Inspector { tab, state, .. }) = &self.modal
+            && state.search_input.is_none()
+            && let Some(next) = inspector_key_tab(key, *tab)
+        {
+            self.switch_inspector_tab(next);
+            return UiAction::None;
+        }
+        let header_rows = self.modal.as_ref().map_or(0, Modal::header_rows);
+        let Some((content, kind, state, _)) = self.modal.as_mut().and_then(Modal::text_view_mut)
+        else {
+            return UiAction::None;
+        };
+        let body = content_layout(terminal_area, kind, header_rows).body;
+        match state.handle_key(key, content, kind, (body.width, body.height)) {
+            TextModalAction::Close => self.modal = None,
+            find @ (TextModalAction::FindFirst
+            | TextModalAction::FindNext
+            | TextModalAction::FindPrevious) => {
+                let direction = match find {
+                    TextModalAction::FindFirst => (false, true),
+                    TextModalAction::FindNext => (false, false),
+                    _ => (true, false),
+                };
+                move_modal_match(
+                    content,
+                    &state.query,
+                    &mut state.vertical_scroll,
+                    direction,
+                    body.width,
+                    state.wrapped,
+                );
+            }
+            TextModalAction::Copy => {
+                let text: &str = content;
+                return UiAction::CopyWithToast(text.to_owned());
+            }
+            TextModalAction::None => {}
+        }
+        UiAction::None
+    }
+
     fn handle_modal_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
         let page_size = terminal_area.height.saturating_sub(6) as usize;
         let Some(modal) = &mut self.modal else {
@@ -618,38 +657,8 @@ impl App {
         };
 
         match modal {
-            Modal::Text {
-                content,
-                kind,
-                state,
-                ..
-            } => {
-                let body = content_modal_body(terminal_area, *kind);
-                match state.handle_key(key, content, *kind, (body.width, body.height)) {
-                    TextModalAction::Close => self.modal = None,
-                    find @ (TextModalAction::FindFirst
-                    | TextModalAction::FindNext
-                    | TextModalAction::FindPrevious) => {
-                        let direction = match find {
-                            TextModalAction::FindFirst => (false, true),
-                            TextModalAction::FindNext => (false, false),
-                            _ => (true, false),
-                        };
-                        move_modal_match(
-                            content,
-                            &state.query,
-                            &mut state.vertical_scroll,
-                            direction,
-                            body.width,
-                            state.wrapped,
-                        );
-                    }
-                    TextModalAction::Copy => {
-                        let text: &str = content;
-                        return UiAction::CopyWithToast(text.to_owned());
-                    }
-                    TextModalAction::None => {}
-                }
+            Modal::Text { .. } | Modal::Inspector { .. } => {
+                return self.handle_text_view_key(key, terminal_area);
             }
             Modal::Delete {
                 targets,
@@ -1044,6 +1053,12 @@ impl App {
                 {
                     return UiAction::Edit(target);
                 }
+            }
+            (KeyCode::Char('i'), KeyModifiers::NONE) => {
+                return self.request_inspector(InspectorTab::Composition);
+            }
+            (KeyCode::Char('I'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                return self.request_inspector(InspectorTab::Xrd);
             }
             (KeyCode::Char('c'), _) => {
                 if let Some(target) = self.selected_target() {

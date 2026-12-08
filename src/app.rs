@@ -43,6 +43,7 @@ use crate::model::{HealthFilter, Identity, ProjectedNode, ResourceKind, Snapshot
 use crate::text;
 use crate::theme::Theme;
 use crate::trace::{self, TraceRequest};
+use inspector::{InspectorLoad, InspectorTab};
 use upgrade::{RevisionDiscovery, UpgradePlan};
 
 #[derive(Clone, Debug)]
@@ -202,6 +203,8 @@ const HELP_LINES: &[&str] = &[
     "  :clear            clear kind filter",
     "  :exclude          exclude resource kinds",
     "  :health           filter by resource health",
+    "  :composition      inspect the Composition (also i)",
+    "  :xrd              inspect the XRD (also I)",
     "  :upgrade          revision upgrade view (Space/a mark, Enter review)",
     "  :skin             choose theme",
     "  :quit             exit xpdelve",
@@ -218,6 +221,7 @@ const HELP_LINES: &[&str] = &[
     "",
     "Actions",
     "  d / y / s / E     describe / live YAML / status / events",
+    "  i / I             inspect Composition / XRD (Tab or Shift+Tab switches)",
     "  e                 kubectl edit",
     "  c                 copy resource identifier",
     "  f                 request immediate reconcile (or marked resources)",
@@ -247,6 +251,10 @@ enum AppEvent {
         generation: u64,
     },
     UpdateChecked(Result<crate::update::Release, String>),
+    InspectorLoaded {
+        generation: u64,
+        result: Result<crate::inspect::Inspection, String>,
+    },
 }
 
 enum TraceResult {
@@ -272,6 +280,8 @@ enum PaletteAction {
     OpenHealthPicker,
     OpenSkinPicker,
     OpenUpgradeView,
+    OpenComposition,
+    OpenXrd,
     ReloadConfig,
     Quit,
 }
@@ -358,7 +368,9 @@ impl TextModalState {
                     self.horizontal_scroll.saturating_add(4).min(max_horizontal);
                 TextModalAction::None
             }
-            (KeyCode::Char('w'), KeyModifiers::NONE) if kind == ContentKind::Yaml => {
+            (KeyCode::Char('w'), KeyModifiers::NONE)
+                if matches!(kind, ContentKind::Yaml | ContentKind::Inspector) =>
+            {
                 self.wrapped = !self.wrapped;
                 self.vertical_scroll = 0;
                 self.horizontal_scroll = 0;
@@ -404,6 +416,14 @@ enum Modal {
         title: String,
         content: content::TextContent,
         kind: ContentKind,
+        state: TextModalState,
+        selection: Option<TextSelection>,
+    },
+    Inspector {
+        target: Target,
+        tab: InspectorTab,
+        load: InspectorLoad,
+        content: content::TextContent,
         state: TextModalState,
         selection: Option<TextSelection>,
     },
@@ -474,6 +494,59 @@ impl Modal {
     fn error(title: impl Into<String>, content: impl Into<content::TextContent>) -> Self {
         Self::text(title, content, ContentKind::Error)
     }
+
+    fn content_kind(&self) -> Option<ContentKind> {
+        match self {
+            Self::Text { kind, .. } => Some(*kind),
+            Self::Inspector { .. } => Some(ContentKind::Inspector),
+            _ => None,
+        }
+    }
+
+    /// Rows pinned above the body; they decide where the body starts.
+    fn header_rows(&self) -> usize {
+        match self {
+            Self::Inspector {
+                target, load, tab, ..
+            } => inspector::inspector_header(load, *tab, &target.identity.to_string())
+                .map_or(0, |header| header.rows.len()),
+            _ => 0,
+        }
+    }
+
+    /// The scrollable, searchable text shared by `Text` and `Inspector`.
+    fn text_view(&self) -> Option<&content::TextContent> {
+        match self {
+            Self::Text { content, .. } | Self::Inspector { content, .. } => Some(content),
+            _ => None,
+        }
+    }
+
+    fn text_view_mut(
+        &mut self,
+    ) -> Option<(
+        &content::TextContent,
+        ContentKind,
+        &mut TextModalState,
+        &mut Option<TextSelection>,
+    )> {
+        match self {
+            Self::Text {
+                content,
+                kind,
+                state,
+                selection,
+                ..
+            } => Some((content, *kind, state, selection)),
+            Self::Inspector {
+                content,
+                state,
+                selection,
+                ..
+            } => Some((content, ContentKind::Inspector, state, selection)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -540,13 +613,17 @@ enum ContentKind {
     Describe,
     Yaml,
     Events,
+    Inspector,
     Error,
     SmallError,
 }
 
 impl ContentKind {
     fn is_full_screen(self) -> bool {
-        matches!(self, Self::Describe | Self::Yaml | Self::Events)
+        matches!(
+            self,
+            Self::Describe | Self::Yaml | Self::Events | Self::Inspector
+        )
     }
 
     fn is_error(self) -> bool {
@@ -594,6 +671,7 @@ struct App {
     upgrade_view: bool,
     upgrade_marked: HashMap<Identity, Option<String>>,
     revisions: RevisionDiscovery,
+    inspector_generation: u64,
     refresh_pending: bool,
     retry_delay: Duration,
     resource_missing: bool,
@@ -610,6 +688,7 @@ mod cache;
 mod content;
 mod events;
 mod input;
+mod inspector;
 mod nav;
 mod render;
 mod runtime;
@@ -634,6 +713,7 @@ enum UiAction {
     RemoveFinalizers(Vec<FinalizerRemoval>),
     DiscoverRevisions,
     UpgradeRevisions(Vec<UpgradePlan>),
+    Inspect(Target),
 }
 
 #[derive(Clone, Debug)]
