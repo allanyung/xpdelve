@@ -3,6 +3,7 @@ pub mod atomicfile;
 pub mod cli;
 pub mod columns;
 pub mod config;
+pub mod inspect;
 pub mod kubernetes;
 pub mod model;
 #[cfg(test)]

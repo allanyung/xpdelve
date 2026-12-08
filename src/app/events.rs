@@ -98,10 +98,11 @@ impl InputView {
         Self {
             mode: app.mode,
             modal: app.modal.as_ref().map(std::mem::discriminant),
-            document: match &app.modal {
-                Some(Modal::Text { content, .. }) => Some(content.id()),
-                _ => None,
-            },
+            document: app
+                .modal
+                .as_ref()
+                .and_then(Modal::text_view)
+                .map(content::TextContent::id),
         }
     }
 }

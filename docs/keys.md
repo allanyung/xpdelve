@@ -116,6 +116,8 @@ required for these mouse events. Ordinary vertical-wheel behavior is unchanged.
 | `y` | Open live YAML |
 | `s` | Show the selected resource status |
 | `E` | Load related Kubernetes events |
+| `i` | Inspect the Composition of the selected composite or claim (opens the inspector on the Composition tab) |
+| `I` | Inspect the XRD of the selected composite or claim (opens the inspector on the XRD tab) |
 | `c` | Copy the canonical resource identifier with OSC 52 |
 
 ## Command Palette, Kind Filtering, And Exclusion
@@ -164,6 +166,8 @@ the previous search.
 | `:clear` | Remove the active kind filter; an independent `/` text filter remains active |
 | `:exclude` | Choose resource kinds to hide for the current session |
 | `:upgrade` | Open the revision upgrade view (see below) |
+| `:composition` | Open the inspector on the Composition tab for the selected composite or claim |
+| `:xrd` | Open the inspector on the XRD tab for the selected composite or claim |
 | `:health` | Show all resources, only healthy resources, or resources requiring attention |
 | `:skin` | Open the built-in theme picker; applying a theme also saves it to the active configuration file |
 | `:reload` | Reload the active configuration file, preserving command-line overrides and session state |
@@ -294,6 +298,73 @@ Right-clicking a resource opens a menu for YAML, Status, Events, Describe, Edit,
 Pause (Unpause when it is already paused), and Reconcile. Inspection items come
 first; Edit, Pause, and Reconcile follow and act on the clicked resource only. They
 are disabled in read-only mode.
+
+Composites and claims also get `Composition` and `XRD` items after the
+inspection items. They are enabled in read-only mode.
+
+### Inspector
+
+`i`, `I`, `:composition`, and `:xrd` open a read-only full-screen inspector for the
+selected composite or claim; on any other resource they report that it is not a
+composite or claim. The inspector is two stacked, bordered panels with a one-row
+footer of key hints below both.
+
+The top panel is the summary. Its title is the tab strip alone,
+`Composition │ XRD  Tab:switch`, with the active tab highlighted and the other
+dimmed; on narrow terminals the `Tab:switch` hint is dropped first. The summary never
+scrolls. On both tabs its first row is `Resource`, the selected resource. On the
+Composition tab the rows that follow are the Composition `Name`, its mode, the pinned
+revision with how far it lags the latest revision (`revision 4 (2 behind latest 6)`, lag in
+the warning color), and a `Functions` list with each distinct function and its health
+(healthy green, unhealthy red, unknown or unavailable dimmed). After a few functions the
+rest collapse into a `+N more` row. On the XRD tab they are the XRD group, kind,
+and claim kind (when the XRD has one); the `Version vX (flags):` headings in the field tree
+carry the versions. Labels are dimmed and padded to a fixed column; long values, including
+a long resource name, are cut with `…`.
+
+Values are coloured by field, from the active skin's palette (as in the Sofka header):
+`Resource` peach; Composition `Name` green; XRD `Kind` maroon; `Mode` and `Claim kind`
+mauve; XRD `Group` sapphire; function names sky; the revision number in the normal text
+colour, its lag in the warning (yellow) colour and `(current)` green. Without colours,
+`Resource`, `Name` and the lag marker are bold instead.
+
+The summary takes only the rows it needs, at most a third of the screen. Both panels are
+shown in every state from the first frame, so the layout does not change as data arrives:
+while the inspector is loading or after a failure, or when a Composition or XRD cannot be
+read, the summary holds only the `Resource` row and the content panel shows `Loading`,
+`Error` (`Could not load: …`), or `not available (reason)` under its usual title. The
+summary is hidden only when the terminal is too short for it to leave the content room. The
+inspector is then a single panel whose title carries the resource and the tab strip
+(`Root/root — Composition │ XRD  Tab:switch`), so the resource and tabs stay visible; there
+the hint is dropped first, then the resource name is shortened, so the tab names stay
+visible. The resource is shown once: as the `Resource` row when the summary is visible, in
+the title otherwise.
+
+The bottom panel is the content. Its title names what it shows (`CompositionRevision YAML`
+or `Composition YAML` on the Composition tab, `Fields` on the XRD tab) followed by
+the search query and match count (`· /query [2/5]`). On the Composition tab it holds the
+whole source object as YAML without `metadata.managedFields` (keys are sorted
+alphabetically, as returned by the API client), highlighted like the YAML view; on the
+XRD tab the field tree for each version with `name: type` and `*` for required
+fields. Types are colored (string, number, boolean, and object/array each differ) and `*`
+is shown in red. Search (`/`, `n`, `N`), match highlighting, mouse selection, and `c`
+(copy) operate on the content panel only; the summary is not searchable and is not
+copied. The search prompt replaces the footer row while it is active.
+
+| Key | Action |
+| --- | --- |
+| `Tab`, `Shift+Tab` | Switch between the Composition and XRD tabs |
+| `i`, `I` | Jump to the Composition or XRD tab |
+| `j`/`k`, Up/Down, PageUp/PageDown, `g`/`G` | Scroll |
+| `w` | Toggle wrapping; `h`/`l` scroll horizontally when unwrapped |
+| `/`, `n`, `N` | Search, next match, previous match |
+| `c` | Copy the whole content (YAML or field tree, not the summary) |
+| `Esc`, `q` | Close |
+
+Switching tabs resets scroll and search and does not refetch. The inspector opens
+immediately while it loads, survives background refreshes, and works with `--readonly`:
+every request is a GET. A Composition, function, or XRD that cannot be read (for
+example because of RBAC) shows `not available (reason)` in its tab instead of an error.
 
 In the upgrade view the right-click menu is different: YAML, Status, Events, and
 Describe, then (only for a resource with an upgrade available) `Mark upgrade` or

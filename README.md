@@ -145,6 +145,7 @@ context, resource, API group, and name through the variables in `args`.
 - `M` (Shift+M): show or hide the management policies column (`spec.managementPolicies`, `*` for the default); hidden by default, enable with `ui.show_management_policies = true`
 - `:`: choose a resource kind; `/`: filter; `Ctrl+F`: find (both apply and highlight as you type; Esc restores the previous value); `n`/`N`: next or previous match
 - `d`, `y`, `s`, `E`: describe, live YAML, status, and events
+- `i`, `I`: read-only inspector for the selected composite or claim: its Composition or its XRD. Each tab is two stacked panels: a summary panel on top with the selected resource, then the Composition name, mode, pinned revision with its lag behind the latest, and function health, or the XRD group, kind, and claim kind; and a content panel below it with the full YAML of the pinned CompositionRevision or the Composition (without `managedFields`), or the XRD field tree (grouped by version) with colored types and `*` for required fields. The summary panel title is the tab strip with the active tab highlighted; the content panel title names its content and shows the search match count. Both panels are shown in every state (loading, failed, or a section that cannot be read keep the summary's `Resource` row and show the state in the content panel), so the layout never changes as data arrives; the summary panel is hidden only when the terminal is too short, leaving one panel whose title carries the resource and the tab strip, so the resource is shown once. Search and copy apply to the content only. `Tab`/`Shift+Tab` switch tabs, also `:composition` and `:xrd`; works with `--readonly` (all fetches are GETs)
 - `:upgrade`: open the revision upgrade view (see `docs/keys.md`): `Space`/`a` mark, `Enter` review, `Esc` back
 - `p`: pause or unpause the highlighted (or marked) Crossplane resources; mixed selections ask which direction
 - `f`: request an immediate reconcile of the highlighted (or marked) resources by setting `crossplane.io/reconcile-requested-at` to the current time
@@ -233,7 +234,7 @@ restores the tree and normal refresh behavior.
 
 On the main resource table, click a row to select it, double-click to open its
 live YAML, or drag across displayed text to highlight and copy it on release.
-Right-click a row for YAML, Edit, Status, Events, and Describe actions. Describe,
+Right-click a row for YAML, Edit, Status, Events, and Describe actions (plus Composition and XRD on composites and claims). Describe,
 live YAML, Events, Error, and SmallError views offer the same drag-to-copy behavior;
 visual soft wraps are not included as newlines.
 Hold a text-view drag at the top or bottom edge to scroll and extend the

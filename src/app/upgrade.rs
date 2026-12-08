@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::Value;
 
 use super::*;
+use crate::inspect::{spec_field, spec_name};
 use crate::kubernetes::CompositionRevisionInfo;
 
 #[derive(Clone, Debug, Default)]
@@ -221,17 +222,6 @@ impl UpgradeInfo {
             plan: None,
         }
     }
-}
-
-/// `spec.<field>` or, for Crossplane v2 XRs, `spec.crossplane.<field>`.
-fn spec_field<'a>(object: &'a Value, field: &str) -> Option<&'a Value> {
-    let spec = object.get("spec")?;
-    spec.get(field)
-        .or_else(|| spec.get("crossplane")?.get(field))
-}
-
-fn spec_name<'a>(object: &'a Value, field: &str) -> Option<&'a str> {
-    spec_field(object, field)?.get("name")?.as_str()
 }
 
 /// Pure projection of one resource against the discovered revisions. The only upgrade
