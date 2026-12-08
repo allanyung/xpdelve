@@ -16,6 +16,9 @@ use kube::{Client, Config};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock};
 
+use crate::inspect::{
+    self, CompositionView, DefinitionView, FunctionHealth, Inspectable, Inspection, Section,
+};
 use crate::model::Identity;
 use crate::text;
 
@@ -435,6 +438,159 @@ impl Kubernetes {
         Ok(())
     }
 
+    pub async fn inspect(&self, target: &Target) -> Result<Inspection> {
+        let object = self.get_current(target).await?;
+        let inspectable = inspect::classify(&object.data).context("not a composite or claim")?;
+        let composite = match inspectable {
+            Inspectable::Composite => object,
+            Inspectable::Claim => {
+                self.bound_composite(&object, target.identity.namespace.as_deref())
+                    .await?
+            }
+        };
+        let (composition, definition) = futures_util::future::join(
+            async { section(self.composition_view(&composite.data).await) },
+            async {
+                section(
+                    self.definition_view(
+                        &target.identity.group,
+                        &target.identity.kind,
+                        inspectable,
+                    )
+                    .await,
+                )
+            },
+        )
+        .await;
+        Ok(Inspection {
+            composition,
+            definition,
+        })
+    }
+
+    async fn bound_composite(
+        &self,
+        claim: &DynamicObject,
+        namespace: Option<&str>,
+    ) -> Result<DynamicObject> {
+        let field = |name: &str| {
+            claim
+                .data
+                .pointer(&format!("/spec/resourceRef/{name}"))
+                .and_then(Value::as_str)
+                .with_context(|| format!("the claim's resourceRef has no {name}"))
+        };
+        let (api_version, kind, name) = (field("apiVersion")?, field("kind")?, field("name")?);
+        let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+        let gvk = GroupVersionKind::gvk(group, version, kind);
+        let (resource, capabilities) = self.resolve_any(&[gvk], kind).await?;
+        let api = dynamic_api(self.client.clone(), &resource, &capabilities, namespace)?;
+        Ok(api.get(name).await?)
+    }
+
+    async fn cluster_api(
+        &self,
+        group: &str,
+        versions: &[&str],
+        kind: &str,
+    ) -> Result<Api<DynamicObject>> {
+        let candidates: Vec<_> = versions
+            .iter()
+            .map(|version| GroupVersionKind::gvk(group, version, kind))
+            .collect();
+        let (resource, _) = self.resolve_any(&candidates, kind).await?;
+        Ok(Api::all_with(self.client.clone(), &resource))
+    }
+
+    async fn composition_view(&self, composite: &Value) -> Result<CompositionView> {
+        let name = inspect::spec_name(composite, "compositionRef")
+            .context("the resource has no compositionRef")?;
+        let pinned_name = inspect::spec_name(composite, "compositionRevisionRef");
+        let source = match pinned_name {
+            Some(pinned) => self.revision_api().await?.get(pinned).await?,
+            None => {
+                self.cluster_api("apiextensions.crossplane.io", &["v1"], "Composition")
+                    .await?
+                    .get(name)
+                    .await?
+            }
+        };
+        let source = serde_json::to_value(&source).context("failed to read the composition")?;
+        let (latest_number, health) = futures_util::future::join(
+            self.try_latest_revision_number(name),
+            self.function_healths(&inspect::function_names(&source)),
+        )
+        .await;
+        Ok(inspect::composition_view(
+            name,
+            &source,
+            pinned_name,
+            latest_number,
+            |function| {
+                health
+                    .get(function)
+                    .cloned()
+                    .unwrap_or_else(|| Section::Unavailable("not found".into()))
+            },
+        ))
+    }
+
+    async fn try_latest_revision_number(&self, composition: &str) -> Option<i64> {
+        let api = self.revision_api().await.ok()?;
+        let params = ListParams::default()
+            .labels(&format!("{COMPOSITION_LABEL}={composition}"))
+            .limit(500);
+        list_all(&api, params)
+            .await
+            .ok()?
+            .iter()
+            .filter_map(|revision| revision.data.pointer("/spec/revision")?.as_i64())
+            .max()
+    }
+
+    async fn function_healths(
+        &self,
+        names: &[String],
+    ) -> std::collections::HashMap<String, Section<FunctionHealth>> {
+        let fetches = names.iter().map(|name| async move {
+            let health = section(self.function(name).await);
+            (name.clone(), health)
+        });
+        futures_util::future::join_all(fetches)
+            .await
+            .into_iter()
+            .collect()
+    }
+
+    async fn function(&self, name: &str) -> Result<FunctionHealth> {
+        let api = self
+            .cluster_api("pkg.crossplane.io", &["v1", "v1beta1"], "Function")
+            .await?;
+        Ok(inspect::function_health(&api.get(name).await?.data))
+    }
+
+    async fn definition_view(
+        &self,
+        group: &str,
+        kind: &str,
+        inspectable: Inspectable,
+    ) -> Result<DefinitionView> {
+        let api = self
+            .cluster_api(
+                "apiextensions.crossplane.io",
+                &["v2", "v1"],
+                "CompositeResourceDefinition",
+            )
+            .await?;
+        let definitions: Vec<Value> = list_all(&api, ListParams::default().limit(500))
+            .await?
+            .into_iter()
+            .map(|definition| definition.data)
+            .collect();
+        inspect::find_definition(&definitions, group, kind, inspectable)
+            .ok_or_else(|| anyhow!("no CompositeResourceDefinition defines {kind} in {group}"))
+    }
+
     async fn get_current(&self, target: &Target) -> Result<DynamicObject> {
         let (_, object) = self.api_and_current(target).await?;
         Ok(object)
@@ -489,6 +645,37 @@ impl Kubernetes {
         let resolved = find(&refreshed);
         *self.discovery.write().await = refreshed;
         resolved.ok_or_else(|| anyhow!("Kubernetes API does not serve {what}"))
+    }
+}
+
+async fn list_all(api: &Api<DynamicObject>, mut params: ListParams) -> Result<Vec<DynamicObject>> {
+    let mut items = Vec::new();
+    loop {
+        let list = api.list(&params).await?;
+        items.extend(list.items);
+        match list.metadata.continue_.filter(|token| !token.is_empty()) {
+            Some(token) => params = params.continue_token(&token),
+            None => return Ok(items),
+        }
+    }
+}
+
+fn api_status_code(error: &anyhow::Error) -> Option<u16> {
+    error
+        .chain()
+        .find_map(|cause| match cause.downcast_ref::<kube::Error>() {
+            Some(kube::Error::Api(status)) => Some(status.code),
+            _ => None,
+        })
+}
+
+fn section<T>(result: Result<T>) -> Section<T> {
+    match result {
+        Ok(value) => Section::Loaded(value),
+        Err(error) => Section::Unavailable(inspect::unavailable_reason(
+            api_status_code(&error),
+            &format_error(&error),
+        )),
     }
 }
 
@@ -653,6 +840,26 @@ mod tests {
             Some("events.k8s.io".to_owned())
         );
         assert_eq!(first_resolved(&candidates, |_| None::<()>), None);
+    }
+
+    #[test]
+    fn section_maps_api_status_codes_to_short_reasons() {
+        let failure = |code: u16| -> Result<()> {
+            let status = kube::core::Status::failure("denied", "Reason").with_code(code);
+            Err(anyhow::Error::new(kube::Error::Api(Box::new(status))).context("fetching"))
+        };
+        assert_eq!(
+            section(failure(403)),
+            Section::Unavailable("forbidden".into())
+        );
+        assert_eq!(
+            section(failure(404)),
+            Section::Unavailable("not found".into())
+        );
+        assert!(
+            matches!(section(failure(500)), Section::Unavailable(message) if message.contains("denied"))
+        );
+        assert_eq!(section(Ok(1)), Section::Loaded(1));
     }
 
     #[test]
