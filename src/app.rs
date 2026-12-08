@@ -509,7 +509,8 @@ impl Modal {
             Self::Inspector {
                 target, load, tab, ..
             } => inspector::inspector_header(load, *tab, &target.identity.to_string())
-                .map_or(0, |header| header.rows.len()),
+                .rows
+                .len(),
             _ => 0,
         }
     }

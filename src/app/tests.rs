@@ -7088,8 +7088,7 @@ mod inspector_tests {
     const IDENTITY: &str = "Root/root";
 
     fn header_of(inspection: Inspection, tab: InspectorTab) -> Vec<HeaderRow> {
-        inspector_header(&loaded(inspection), tab, IDENTITY)
-            .map_or_else(Vec::new, |header| header.rows)
+        inspector_header(&loaded(inspection), tab, IDENTITY).rows
     }
 
     fn occurrences(rendered: &str, needle: &str) -> usize {
@@ -7220,8 +7219,7 @@ mod inspector_tests {
             &loaded(sample_inspection()),
             InspectorTab::Composition,
             "Root/a\u{1b}[31mb",
-        )
-        .unwrap();
+        );
         assert!(!row_value(&hostile.rows[0]).contains('\u{1b}'));
     }
 
@@ -7233,26 +7231,163 @@ mod inspector_tests {
         assert_eq!(app.modal.as_ref().unwrap().header_rows(), 4);
     }
 
-    #[test]
-    fn unavailable_and_unloaded_states_have_no_header() {
-        let unavailable = Inspection {
+    fn unavailable_inspection() -> Inspection {
+        Inspection {
             composition: Section::Unavailable("forbidden".into()),
             definition: Section::Unavailable("not found".into()),
-        };
-        for tab in InspectorTab::ALL {
-            assert!(header_of(unavailable.clone(), tab).is_empty());
-            assert!(inspector_header(&InspectorLoad::Loading, tab, IDENTITY).is_none());
-            assert!(
-                inspector_header(&InspectorLoad::Failed("boom".into()), tab, IDENTITY).is_none()
-            );
         }
+    }
+
+    #[test]
+    fn unloaded_and_unavailable_states_have_a_resource_only_header() {
+        let states = [
+            (InspectorLoad::Loading, InspectorTab::Composition, "Loading"),
+            (InspectorLoad::Loading, InspectorTab::Xrd, "Loading"),
+            (
+                InspectorLoad::Failed("boom".into()),
+                InspectorTab::Composition,
+                "Error",
+            ),
+            (
+                InspectorLoad::Failed("boom".into()),
+                InspectorTab::Xrd,
+                "Error",
+            ),
+            (
+                loaded(unavailable_inspection()),
+                InspectorTab::Composition,
+                "Composition",
+            ),
+            (
+                loaded(unavailable_inspection()),
+                InspectorTab::Xrd,
+                "Fields",
+            ),
+        ];
+        for (load, tab, title) in states {
+            let header = inspector_header(&load, tab, IDENTITY);
+            assert_eq!(header.content_title, title, "{tab:?}");
+            assert_eq!(header.rows.len(), 1, "{tab:?}");
+            assert_eq!(header.rows[0].label, "Resource");
+            assert_eq!(row_value(&header.rows[0]), IDENTITY);
+        }
+    }
+
+    fn buffer_at(app: &App, width: u16, height: u16) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| render(frame, app)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn assert_two_panels(app: &App, content_title: &str, body: &str) {
+        let buffer = buffer_at(app, 100, 24);
+        let rendered = render_to_string(app, 100, 24);
+        assert_eq!(top_border_rows(&buffer), [0, 3], "{rendered}");
+        let summary_title = row_text(&buffer, 0);
+        assert!(
+            summary_title.contains("Composition │ XRD   Tab:switch"),
+            "{summary_title}"
+        );
+        assert!(!summary_title.contains("Root/root"), "{summary_title}");
+        assert!(row_text(&buffer, 1).contains("Resource    Root/root"));
+        assert_eq!(symbol(&buffer, 0, 2), "╰");
+        let content = row_text(&buffer, 3);
+        assert!(content.contains(content_title), "{content}");
+        assert!(!content.contains("Tab:switch"), "{content}");
+        assert!(row_text(&buffer, 4).contains(body), "{rendered}");
+        assert_eq!(occurrences(&rendered, "Root/root"), 1, "{rendered}");
+        assert_eq!(symbol(&buffer, 0, 22), "╰");
+        assert!(row_text(&buffer, 23).contains("drag:copy"));
+    }
+
+    #[test]
+    fn freshly_opened_inspector_draws_the_two_panel_layout_on_the_first_frame() {
+        for tab in InspectorTab::ALL {
+            let mut app = composite_app();
+            open(&mut app, tab);
+            assert_two_panels(&app, "Loading", "Loading…");
+
+            let loading = buffer_at(&app, 100, 24);
+            let summary_border = top_border_rows(&loading)[0];
+            let mut loaded = app;
+            loaded.apply_inspection(loaded.inspector_generation, Ok(sample_inspection()));
+            let loaded_buffer = buffer_at(&loaded, 100, 24);
+            let loaded_borders = top_border_rows(&loaded_buffer);
+            assert_eq!(loaded_borders.len(), 2, "{tab:?}");
+            assert_eq!(loaded_borders[0], summary_border, "{tab:?}");
+            assert_eq!(top_border_rows(&loading).len(), 2, "{tab:?}");
+        }
+    }
+
+    #[test]
+    fn loading_failed_and_unavailable_states_share_the_same_panel_rows() {
         let mut app = composite_app();
         open(&mut app, InspectorTab::Composition);
-        app.apply_inspection(app.inspector_generation, Ok(unavailable));
+        let loading = top_border_rows(&buffer_at(&app, 100, 24));
+        app.apply_inspection(app.inspector_generation, Err("boom".into()));
+        let failed = top_border_rows(&buffer_at(&app, 100, 24));
+        open(&mut app, InspectorTab::Xrd);
+        app.apply_inspection(app.inspector_generation, Ok(unavailable_inspection()));
+        let unavailable = top_border_rows(&buffer_at(&app, 100, 24));
+        assert_eq!(loading, [0, 3]);
+        assert_eq!(failed, loading);
+        assert_eq!(unavailable, loading);
+    }
+
+    #[test]
+    fn failed_inspector_keeps_the_two_panels_and_shows_the_sanitized_error() {
+        let mut app = composite_app();
+        open(&mut app, InspectorTab::Xrd);
+        app.apply_inspection(app.inspector_generation, Err("boom\u{1b}[31m!".into()));
+        assert_two_panels(&app, "Error", "Could not load: boom");
         let rendered = render_to_string(&app, 100, 24);
-        assert!(rendered.contains("not available (forbidden)"), "{rendered}");
-        let buffer = title_buffer(&app, 100);
-        assert_eq!(top_border_rows(&buffer), [0]);
+        assert!(!rendered.contains('\u{1b}'), "{rendered}");
+    }
+
+    #[test]
+    fn unavailable_section_keeps_the_two_panels_with_the_reason_in_the_body() {
+        for (tab, title, body) in [
+            (
+                InspectorTab::Composition,
+                "Composition",
+                "not available (forbidden)",
+            ),
+            (InspectorTab::Xrd, "Fields", "not available (not found)"),
+        ] {
+            let mut app = composite_app();
+            open(&mut app, tab);
+            app.apply_inspection(app.inspector_generation, Ok(unavailable_inspection()));
+            assert_two_panels(&app, title, body);
+        }
+    }
+
+    #[test]
+    fn every_inspector_state_reports_at_least_the_resource_row() {
+        let mut app = composite_app();
+        open(&mut app, InspectorTab::Composition);
+        assert_eq!(app.modal.as_ref().unwrap().header_rows(), 1);
+        app.apply_inspection(app.inspector_generation, Err("boom".into()));
+        assert_eq!(app.modal.as_ref().unwrap().header_rows(), 1);
+        app.apply_inspection(app.inspector_generation, Ok(unavailable_inspection()));
+        assert_eq!(app.modal.as_ref().unwrap().header_rows(), 1);
+    }
+
+    #[test]
+    fn loading_inspector_hides_the_summary_only_on_short_terminals() {
+        let mut app = composite_app();
+        open(&mut app, InspectorTab::Composition);
+        for height in [9, 10] {
+            let buffer = buffer_at(&app, 100, height);
+            let title = row_text(&buffer, 0);
+            assert_eq!(top_border_rows(&buffer), [0], "{height}");
+            assert!(title.contains("Root/root — "), "{title}");
+            assert_eq!(
+                occurrences(&render_to_string(&app, 100, height), "Root/root"),
+                1
+            );
+        }
+        let buffer = buffer_at(&app, 100, 11);
+        assert_eq!(top_border_rows(&buffer), [0, 3]);
     }
 
     #[test]
@@ -7282,8 +7417,7 @@ mod inspector_tests {
             &loaded(sample_inspection()),
             InspectorTab::Composition,
             &long,
-        )
-        .unwrap();
+        );
         let lines = header_lines(&header.rows, 60, &theme);
         let text: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text.chars().count(), 60);
@@ -7847,30 +7981,6 @@ mod inspector_tests {
         assert_eq!(occurrences(&terminal.backend().to_string(), "Root/root"), 1);
         assert_eq!(symbol(&buffer, 0, 8), "╰");
         assert!(row_text(&buffer, 9).contains("drag:copy"));
-    }
-
-    #[test]
-    fn loading_and_failed_states_use_one_block_with_the_tab_strip() {
-        let mut app = composite_app();
-        open(&mut app, InspectorTab::Xrd);
-        for failed in [false, true] {
-            if failed {
-                app.apply_inspection(app.inspector_generation, Err("boom".into()));
-            }
-            let buffer = title_buffer(&app, 100);
-            assert_eq!(top_border_rows(&buffer), [0], "failed={failed}");
-            let title = row_text(&buffer, 0);
-            assert!(title.contains("Root/root — "), "{title}");
-            assert!(title.contains("Composition │ XRD"), "{title}");
-            assert!(title.contains("Tab:switch"), "{title}");
-            assert_eq!(
-                occurrences(&render_to_string(&app, 100, 24), "Root/root"),
-                1,
-                "failed={failed}"
-            );
-            assert_eq!(symbol(&buffer, 0, 22), "╰");
-            assert!(row_text(&buffer, 23).contains("drag:copy"));
-        }
     }
 
     #[test]

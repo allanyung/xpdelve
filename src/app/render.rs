@@ -2248,7 +2248,7 @@ pub(super) fn render_modal(
                 TextViewTitle::Tabs {
                     identity: Some(&identity),
                     active: *tab,
-                    header: header.as_ref(),
+                    header: Some(&header),
                 },
                 content,
                 state,
@@ -3272,7 +3272,7 @@ pub(super) struct ContentLayout {
 }
 
 const SUMMARY_MAX_ROWS: u16 = 9;
-const SUMMARY_MIN_HEIGHT: u16 = 4;
+const SUMMARY_MIN_HEIGHT: u16 = 3;
 const MIN_CONTENT_HEIGHT: u16 = 7;
 const SUMMARY_HEIGHT_DIVISOR: u16 = 3;
 

@@ -328,14 +328,17 @@ mauve; XRD `Group` sapphire; function names sky; the revision number in the norm
 colour, its lag in the warning (yellow) colour and `(current)` green. Without colours,
 `Resource`, `Name` and the lag marker are bold instead.
 
-The summary takes only the rows it needs, at most a third of the screen, and is hidden on
-short terminals so the content keeps the space. When it is hidden, or while the
-inspector is loading or failed, or when a Composition or XRD cannot be read (the tab then
-shows only `not available (reason)`), the inspector is a single panel whose title carries
-the resource and the tab strip (`Root/root — Composition │ XRD  Tab:switch`), so the
-resource and tabs stay visible; there the hint is dropped first, then the resource name is
-shortened, so the tab names stay visible. The resource is shown once: as the `Resource` row
-when the summary is visible, in the title otherwise.
+The summary takes only the rows it needs, at most a third of the screen. Both panels are
+shown in every state from the first frame, so the layout does not change as data arrives:
+while the inspector is loading or after a failure, or when a Composition or XRD cannot be
+read, the summary holds only the `Resource` row and the content panel shows `Loading`,
+`Error` (`Could not load: …`), or `not available (reason)` under its usual title. The
+summary is hidden only when the terminal is too short for it to leave the content room. The
+inspector is then a single panel whose title carries the resource and the tab strip
+(`Root/root — Composition │ XRD  Tab:switch`), so the resource and tabs stay visible; there
+the hint is dropped first, then the resource name is shortened, so the tab names stay
+visible. The resource is shown once: as the `Resource` row when the summary is visible, in
+the title otherwise.
 
 The bottom panel is the content. Its title names what it shows (`CompositionRevision YAML`
 or `Composition YAML` on the Composition tab, `Fields` on the XRD tab) followed by

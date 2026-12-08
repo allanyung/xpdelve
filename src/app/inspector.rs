@@ -140,17 +140,23 @@ pub(super) fn inspector_header(
     load: &InspectorLoad,
     tab: InspectorTab,
     identity: &str,
-) -> Option<InspectorHeader> {
-    let InspectorLoad::Loaded(inspection) = load else {
-        return None;
-    };
-    let (content_title, details) = match (tab, &inspection.composition, &inspection.definition) {
-        (InspectorTab::Composition, Section::Loaded(view), _) => (
-            format!("{} YAML", view.source_kind),
-            composition_header(view),
-        ),
-        (InspectorTab::Xrd, _, Section::Loaded(view)) => ("Fields".into(), definition_header(view)),
-        _ => return None,
+) -> InspectorHeader {
+    let (content_title, details) = match load {
+        InspectorLoad::Loading => ("Loading".into(), Vec::new()),
+        InspectorLoad::Failed(_) => ("Error".into(), Vec::new()),
+        InspectorLoad::Loaded(inspection) => {
+            match (tab, &inspection.composition, &inspection.definition) {
+                (InspectorTab::Composition, Section::Loaded(view), _) => (
+                    format!("{} YAML", view.source_kind),
+                    composition_header(view),
+                ),
+                (InspectorTab::Xrd, _, Section::Loaded(view)) => {
+                    ("Fields".into(), definition_header(view))
+                }
+                (InspectorTab::Composition, ..) => (tab.label().into(), Vec::new()),
+                (InspectorTab::Xrd, ..) => ("Fields".into(), Vec::new()),
+            }
+        }
     };
     let mut rows = vec![HeaderRow::new(
         "Resource",
@@ -158,10 +164,10 @@ pub(super) fn inspector_header(
         Tone::Resource,
     )];
     rows.extend(details);
-    Some(InspectorHeader {
+    InspectorHeader {
         content_title,
         rows,
-    })
+    }
 }
 
 fn composition_header(view: &CompositionView) -> Vec<HeaderRow> {
