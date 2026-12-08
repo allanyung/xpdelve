@@ -157,7 +157,7 @@ context, resource, API group, and name through the variables in `args`.
 - Mouse wheel: move up/down through the tree, or scroll text views and help vertically (three rows per wheel event)
 - `r`: refresh; `P`: pause automatic refresh; `?`: help; `q`: quit
 
-The footer's left side never changes as the selection moves; it drops the least important hints on narrow terminals, so `?` always lists every key. Three fixed slots on the right (`Enter:details`, `i/I:inspect`, `h/l:scroll`) are dimmed when they do not apply to the selected row or tree, and are omitted on terminals narrower than 88 columns. The write actions (`ctrl+d`, `p`, `f`, `e`) are hidden with `--readonly`.
+The footer's left side never changes as the selection moves; it drops the least important hints on narrow terminals, so `?` always lists every key. Three fixed slots (`Enter:details`, `i/I:inspect`, `h/l:scroll`) follow the left-hand hints after a dim `│` and stay in the same columns while you navigate; they are dimmed when they do not apply to the selected row or tree, and are omitted on terminals narrower than 92 columns. The write actions (`ctrl+d`, `p`, `f`, `e`) are hidden with `--readonly`.
 
 ### Extra tree columns
 

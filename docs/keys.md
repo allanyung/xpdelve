@@ -96,7 +96,7 @@ uses `|` for the divider and `<`, `>`, `.`, and `-` for the scrollbar.
 Resizing, refreshing, filtering, and collapsing preserve the scroll position,
 clamped to the remaining content. Columns are not hidden automatically in narrow
 windows; `ui.short` or `--short` can explicitly omit the transition-time columns.
-The footer's `h/l:scroll` slot, the last of the three right-hand slots, is active
+The footer's `h/l:scroll` slot, the last of the three footer slots, is active
 only when the middle columns overflow and there is space to scroll them, and is
 dimmed otherwise.
 
@@ -108,12 +108,15 @@ required for these mouse events. Ordinary vertical-wheel behavior is unchanged.
 
 The left side of the main footer never depends on the selected row or the tree
 scroll position: only `--readonly` (which hides `ctrl-d`, `p`, `f`, and `e`) and
-the terminal width change it. Three fixed slots at the right edge, in the order
-`Enter:details`, `i/I:inspect`, and `h/l:scroll`, always occupy the same columns.
+the terminal width change it. Three fixed slots, in the order `Enter:details`,
+`i/I:inspect`, and `h/l:scroll`, follow the left-hand hints after a dim `│`
+separator. Because the left side does not depend on the selection, the slots
+always occupy the same columns for a given terminal width.
 A slot is dimmed when it does not apply (no status details, the row is not a
 composite or claim, the tree does not overflow horizontally) and shows its key
-in the key color when it does. The slots take 40 columns and are dropped
-entirely on terminals narrower than 88 columns, so the left side keeps
+in the key color when it does. The separator and slots take 44 columns
+beside the left hints and are dropped entirely on terminals narrower than 92
+columns, so the left side keeps
 `?:help`, `::command`, `/:filter`, `d:describe`, and `y:YAML`; the keys still
 work and stay in `?` and the context menu. Each left hint has a priority. When the terminal is too narrow for
 the full footer, the lowest-priority hints are dropped first (the later one on a

@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use super::cache::PlanFlags;
 use super::footer::{
-    DETAILS_SLOT, INSPECT_SLOT, SCROLL_SLOT, content_modal_footer, fit_hints, main_footer_groups,
-    right_region_width, upgrade_footer_groups,
+    DETAILS_SLOT, INSPECT_SLOT, SCROLL_SLOT, SLOT_SEPARATOR, content_modal_footer, fit_hints,
+    main_footer_groups, slot_region_width, upgrade_footer_groups,
 };
 use super::inspector::{HeaderRow, InspectorHeader, inspector_header};
 use super::selection::*;
@@ -1622,15 +1622,8 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
     let slots_apply = !app.resource_missing
         && !app.upgrade_view
         && matches!(app.mode, InputMode::Normal | InputMode::Help);
-    let (hints_area, slots_area) = match right_region_width(area.width).filter(|_| slots_apply) {
-        Some(width) => {
-            let chunks =
-                Layout::horizontal([Constraint::Min(0), Constraint::Length(width)]).split(area);
-            (chunks[0], Some(chunks[1]))
-        }
-        None => (area, None),
-    };
-    let hint_width = usize::from(hints_area.width);
+    let region = slot_region_width(area.width).filter(|_| slots_apply);
+    let hint_width = usize::from(area.width - region.unwrap_or(0));
     let line: Line<'static> = if app.resource_missing {
         hint_line(" r:retry  q:quit", &app.theme)
     } else {
@@ -1685,8 +1678,13 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
             }
         }
     };
-    frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), hints_area);
-    if let Some(slots_area) = slots_area {
+    let left_width = line.width().min(hint_width);
+    let left_area = Rect {
+        width: hint_width as u16,
+        ..area
+    };
+    frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), left_area);
+    if region.is_some() {
         let selected = app.selected_node();
         let details = selected.is_some_and(|node| node.status_details.is_some());
         let inspectable =
@@ -1697,7 +1695,10 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
                 let horizontal = plan.horizontal_layout(app.resource_horizontal_scroll);
                 horizontal.max_offset() > 0 && horizontal.viewport_width > 0
             });
-        let mut spans = vec![Span::raw(" ")];
+        let mut spans = vec![Span::styled(
+            format!("  {SLOT_SEPARATOR}  "),
+            app.theme.subtle(),
+        )];
         for (index, (text, active)) in [
             (DETAILS_SLOT, details),
             (INSPECT_SLOT, inspectable),
@@ -1715,7 +1716,12 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
                 spans.push(Span::styled(text, app.theme.subtle()));
             }
         }
-        spans.push(Span::raw(" "));
+        let offset = left_width as u16;
+        let slots_area = Rect {
+            x: area.x + offset,
+            width: area.width - offset,
+            ..area
+        };
         frame.render_widget(
             Paragraph::new(Line::from(spans)).style(app.theme.subtle()),
             slots_area,

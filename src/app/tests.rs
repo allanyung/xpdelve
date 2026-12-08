@@ -3436,11 +3436,11 @@ fn tree_scroll_slot_is_dim_without_overflow_and_dropped_on_narrow_terminals() {
     let mut saw_no_overflow = false;
     for width in [32, 60, 100, 240] {
         let footer = footer_text(&app, width, 20);
-        if right_region_width(width).is_none() {
+        if slot_region_width(width).is_none() {
             assert!(!footer.contains(SCROLL_SLOT), "{width}: {footer:?}");
             continue;
         }
-        assert!(footer.ends_with(&format!(" {SCROLL_SLOT} ")), "{footer:?}");
+        assert!(footer.trim_end().ends_with(SCROLL_SLOT), "{footer:?}");
         let overflow = tree_overflows(&app, width, 20);
         saw_overflow |= overflow;
         saw_no_overflow |= !overflow;
@@ -3469,10 +3469,12 @@ fn tree_scroll_slot_is_dim_without_overflow_and_dropped_on_narrow_terminals() {
     }
 }
 
+const NAVIGATION_SNAPSHOT: &[u8] = br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},"children":[{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"deleted"}},"error":{"code":404,"message":"object missing"}},{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"unready"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}}]}"#;
+
 #[test]
 fn enter_slot_tracks_selected_details_not_health() {
     let mut app = app();
-    app.apply_snapshot(Snapshot::parse(br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},"children":[{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"deleted"}},"error":{"code":404,"message":"object missing"}},{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"unready"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}}]}"#).unwrap());
+    app.apply_snapshot(Snapshot::parse(NAVIGATION_SNAPSHOT).unwrap());
     for (position, expected) in [(0, false), (1, true), (2, true), (0, false)] {
         app.set_selection(position);
         assert!(footer_text(&app, 160, 20).contains(DETAILS_SLOT));
@@ -3625,13 +3627,36 @@ fn tree_overflows(app: &App, width: u16, height: u16) -> bool {
         > 0
 }
 
+const SEPARATOR_OFFSET: u16 = 2;
+const FIRST_SLOT_OFFSET: u16 = 5;
+
+/// Columns the left hints occupy at `width`: whole hints fitted to the width
+/// left beside the slot region, whatever the selection.
+fn left_end(app: &App, width: u16) -> u16 {
+    let budget = width - slot_region_width(width).unwrap_or(0);
+    fit_hints(
+        &main_footer_groups(app.config.read_only),
+        usize::from(budget),
+    )
+    .width() as u16
+}
+
+fn first_slot_column(app: &App, width: u16) -> u16 {
+    left_end(app, width) + FIRST_SLOT_OFFSET
+}
+
+fn column_of(row: &str, needle: &str) -> Option<u16> {
+    row.find(needle)
+        .map(|byte| row[..byte].chars().count() as u16)
+}
+
 /// Assert the slot sits at its fixed columns with its full text, and return
 /// whether it is drawn with key styling (`true`) or entirely dim (`false`).
 fn slot_active(app: &App, width: u16, height: u16, slot: usize) -> bool {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| render(frame, app)).unwrap();
     let buffer = terminal.backend().buffer();
-    let mut start = width - RIGHT_REGION_WIDTH + 1;
+    let mut start = first_slot_column(app, width);
     for text in &SLOTS[..slot] {
         start += text.len() as u16 + 2;
     }
@@ -3743,10 +3768,10 @@ const FOOTER_SELECTIONS: [FooterSelection; 4] = [
     },
 ];
 
-const FOOTER_WIDTHS: [u16; 7] = [32, 60, 87, 88, 100, 120, 240];
+const FOOTER_WIDTHS: [u16; 9] = [32, 60, 87, 88, 91, 92, 100, 120, 240];
 
 fn footer_left_width(width: u16) -> u16 {
-    width - right_region_width(width).unwrap_or(0)
+    width - slot_region_width(width).unwrap_or(0)
 }
 
 #[test]
@@ -3849,7 +3874,7 @@ fn main_footer_left_side_never_depends_on_the_selection() {
                 let name = selection.name;
                 let app = selection.app(read_only);
                 let footer = footer_text(&app, width, 20);
-                let left: String = footer.chars().take(usize::from(left_width)).collect();
+                let left = footer.split(SLOT_SEPARATOR).next().unwrap();
                 assert_eq!(
                     left.trim_end(),
                     expected,
@@ -3865,7 +3890,7 @@ fn main_footer_left_side_never_depends_on_the_selection() {
 fn footer_slots_keep_their_columns_and_dim_when_inapplicable() {
     for read_only in [false, true] {
         for width in FOOTER_WIDTHS {
-            if right_region_width(width).is_none() {
+            if slot_region_width(width).is_none() {
                 continue;
             }
             for selection in &FOOTER_SELECTIONS {
@@ -3879,13 +3904,13 @@ fn footer_slots_keep_their_columns_and_dim_when_inapplicable() {
                     "{case}"
                 );
                 let footer = footer_text(&app, width, 20);
-                let region: String = footer
+                let after_left: String = footer
                     .chars()
-                    .skip(usize::from(width - RIGHT_REGION_WIDTH))
+                    .skip(usize::from(left_end(&app, width)))
                     .collect();
                 assert_eq!(
-                    region,
-                    format!(" {DETAILS_SLOT}  {INSPECT_SLOT}  {SCROLL_SLOT} "),
+                    after_left.trim_end(),
+                    format!("  {SLOT_SEPARATOR}  {DETAILS_SLOT}  {INSPECT_SLOT}  {SCROLL_SLOT}"),
                     "{case}"
                 );
             }
@@ -3894,10 +3919,152 @@ fn footer_slots_keep_their_columns_and_dim_when_inapplicable() {
 }
 
 #[test]
+fn footer_slot_columns_follow_the_left_hints_and_ignore_the_selection() {
+    for read_only in [false, true] {
+        for width in [92, 100, 120, 160, 240] {
+            let expected = first_slot_column(&FOOTER_SELECTIONS[0].app(read_only), width);
+            for selection in &FOOTER_SELECTIONS {
+                let app = selection.app(read_only);
+                let case = format!("{} width {width} read_only {read_only}", selection.name);
+                let footer = footer_text(&app, width, 20);
+                for (slot, offset) in SLOTS.iter().zip([0, 15, 28]) {
+                    assert_eq!(column_of(&footer, slot), Some(expected + offset), "{case}");
+                }
+                assert_eq!(
+                    column_of(&footer, SLOT_SEPARATOR),
+                    Some(expected - FIRST_SLOT_OFFSET + SEPARATOR_OFFSET),
+                    "{case}"
+                );
+                assert_eq!(expected, first_slot_column(&app, width), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn footer_slot_columns_hold_while_navigating() {
+    let mut app = app();
+    app.apply_snapshot(Snapshot::parse(NAVIGATION_SNAPSHOT).unwrap());
+    for width in [92, 100, 160, 240] {
+        let columns: Vec<_> = [0, 1, 2, 1, 0]
+            .into_iter()
+            .map(|position| {
+                app.set_selection(position);
+                let footer = footer_text(&app, width, 20);
+                SLOTS.map(|slot| column_of(&footer, slot))
+            })
+            .collect();
+        assert!(columns.iter().all(|row| *row == columns[0]), "{width}");
+        assert_eq!(
+            columns[0][0],
+            Some(first_slot_column(&app, width)),
+            "{width}"
+        );
+    }
+}
+
+#[test]
+fn footer_separator_is_dim_and_sits_between_the_left_hints_and_slots() {
+    for width in [92, 160, 240] {
+        let app = app();
+        let column = left_end(&app, width) + SEPARATOR_OFFSET;
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        terminal.draw(|frame| render(frame, &app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let cell = buffer.cell((column, 18)).unwrap();
+        assert_eq!(cell.symbol(), SLOT_SEPARATOR, "{width}");
+        assert_eq!(cell.fg, app.theme.palette.overlay1(), "{width}");
+        assert!(!cell.modifier.contains(Modifier::BOLD), "{width}");
+        for padding in [column - 1, column + 1] {
+            assert_eq!(buffer.cell((padding, 18)).unwrap().symbol(), " ", "{width}");
+        }
+    }
+}
+
+#[test]
+fn footer_slots_fit_without_overlap_at_the_boundary_widths() {
+    let threshold = SLOT_REGION_MIN_TERMINAL_WIDTH;
+    for read_only in [false, true] {
+        for width in threshold..=threshold + 200 {
+            let app = FOOTER_SELECTIONS[0].app(read_only);
+            let footer = footer_text(&app, width, 20);
+            let left = left_end(&app, width);
+            let separator = column_of(&footer, SLOT_SEPARATOR).unwrap();
+            let scroll = column_of(&footer, SCROLL_SLOT).unwrap();
+            assert!(left <= width - SLOT_REGION_WIDTH, "{width}");
+            assert_eq!(separator, left + SEPARATOR_OFFSET, "{width}");
+            assert!(
+                scroll + (SCROLL_SLOT.len() as u16) < width,
+                "{width}: {footer:?}"
+            );
+            assert_eq!(footer.chars().count(), usize::from(width), "{width}");
+            assert!(footer.contains(LEFT_FLOOR_HINTS[0]), "{width}");
+        }
+        let narrow = footer_text(&FOOTER_SELECTIONS[0].app(read_only), threshold - 1, 20);
+        assert!(!narrow.contains(SLOT_SEPARATOR), "{narrow:?}");
+        for slot in SLOTS {
+            assert!(!narrow.contains(slot), "{narrow:?}");
+        }
+    }
+    let at_threshold = footer_text(&app(), threshold, 20);
+    assert!(
+        at_threshold.ends_with(&format!("{SCROLL_SLOT} ")),
+        "{at_threshold:?}"
+    );
+}
+
+#[test]
+fn read_only_footer_moves_the_slots_with_its_shorter_left_side() {
+    for width in [100, 160, 240] {
+        let writable = FOOTER_SELECTIONS[0].app(false);
+        let read_only = FOOTER_SELECTIONS[0].app(true);
+        let writable_start = first_slot_column(&writable, width);
+        let read_only_start = first_slot_column(&read_only, width);
+        assert!(read_only_start <= writable_start, "{width}");
+        if width == 240 {
+            assert!(read_only_start < writable_start);
+        }
+        for (app, start) in [(&writable, writable_start), (&read_only, read_only_start)] {
+            let footer = footer_text(app, width, 20);
+            assert_eq!(column_of(&footer, DETAILS_SLOT), Some(start), "{width}");
+        }
+    }
+}
+
+#[test]
+fn active_filter_summary_keeps_the_left_and_the_slots_follow_it() {
+    let mut app = app();
+    app.health_filter = HealthFilter::Unhealthy;
+    for width in [100, 160] {
+        let footer = footer_text(&app, width, 20);
+        let summary = " Health: Unhealthy";
+        assert!(footer.starts_with(summary), "{footer:?}");
+        assert_eq!(
+            column_of(&footer, SLOT_SEPARATOR),
+            Some(summary.len() as u16 + SEPARATOR_OFFSET),
+            "{width}"
+        );
+        assert_eq!(
+            column_of(&footer, DETAILS_SLOT),
+            Some(summary.len() as u16 + FIRST_SLOT_OFFSET),
+            "{width}"
+        );
+    }
+    app.find = "x".repeat(200);
+    let width = 120;
+    let footer = footer_text(&app, width, 20);
+    assert_eq!(
+        column_of(&footer, DETAILS_SLOT),
+        Some(width - SLOT_REGION_WIDTH + FIRST_SLOT_OFFSET)
+    );
+    assert!(footer.trim_end().ends_with(SCROLL_SLOT), "{footer:?}");
+}
+
+#[test]
 fn footer_slots_are_dropped_below_the_width_threshold() {
     for width in FOOTER_WIDTHS
         .into_iter()
-        .filter(|width| *width < RIGHT_REGION_MIN_TERMINAL_WIDTH)
+        .filter(|width| *width < SLOT_REGION_MIN_TERMINAL_WIDTH)
     {
         let groups = main_footer_groups(false);
         for selection in &FOOTER_SELECTIONS {
@@ -3916,17 +4083,17 @@ fn footer_slots_are_dropped_below_the_width_threshold() {
 }
 
 #[test]
-fn right_region_width_follows_the_terminal_width_and_the_left_floor() {
+fn slot_region_width_follows_the_terminal_width_and_the_left_floor() {
     let slot_widths: usize = SLOTS.iter().map(|slot| slot.width()).sum();
-    assert_eq!(usize::from(RIGHT_REGION_WIDTH), slot_widths + 2 * 2 + 2);
-    let threshold = RIGHT_REGION_MIN_TERMINAL_WIDTH;
-    assert_eq!(right_region_width(threshold - 1), None);
-    assert_eq!(right_region_width(threshold), Some(RIGHT_REGION_WIDTH));
-    assert_eq!(right_region_width(u16::MAX), Some(RIGHT_REGION_WIDTH));
-    assert_eq!(right_region_width(0), None);
+    assert_eq!(usize::from(SLOT_REGION_WIDTH), slot_widths + 2 * 2 + 5 + 1);
+    let threshold = SLOT_REGION_MIN_TERMINAL_WIDTH;
+    assert_eq!(slot_region_width(threshold - 1), None);
+    assert_eq!(slot_region_width(threshold), Some(SLOT_REGION_WIDTH));
+    assert_eq!(slot_region_width(u16::MAX), Some(SLOT_REGION_WIDTH));
+    assert_eq!(slot_region_width(0), None);
 
     let groups = main_footer_groups(false);
-    let left = usize::from(threshold - RIGHT_REGION_WIDTH);
+    let left = usize::from(threshold - SLOT_REGION_WIDTH);
     let kept = hint_texts(&fit_hints(&groups, left));
     for floor in LEFT_FLOOR_HINTS {
         assert!(kept.iter().any(|text| text == floor), "{floor}: {kept:?}");

@@ -81,13 +81,22 @@ pub(super) const DETAILS_SLOT: &str = "Enter:details";
 pub(super) const INSPECT_SLOT: &str = "i/I:inspect";
 pub(super) const SCROLL_SLOT: &str = "h/l:scroll";
 
-const SLOT_GAP: usize = 2;
+pub(super) const SLOT_SEPARATOR: &str = "│";
 
-/// Columns of the right-hand region: a leading space, the three slots
-/// separated by [`SLOT_GAP`], and a trailing space.
-pub(super) const RIGHT_REGION_WIDTH: u16 =
-    (1 + DETAILS_SLOT.len() + SLOT_GAP + INSPECT_SLOT.len() + SLOT_GAP + SCROLL_SLOT.len() + 1)
-        as u16;
+const SLOT_GAP: usize = 2;
+const SEPARATOR_PADDING: usize = 2;
+
+/// Columns reserved beside the left hints: the padded separator, the three
+/// slots separated by [`SLOT_GAP`], and a trailing space.
+pub(super) const SLOT_REGION_WIDTH: u16 = (SEPARATOR_PADDING
+    + 1
+    + SEPARATOR_PADDING
+    + DETAILS_SLOT.len()
+    + SLOT_GAP
+    + INSPECT_SLOT.len()
+    + SLOT_GAP
+    + SCROLL_SLOT.len()
+    + 1) as u16;
 
 /// Hints that stay on the left whatever the width allows beside the region:
 /// the essential hint and every priority-9 hint.
@@ -104,15 +113,15 @@ const fn fitted_width(hints: &[&str]) -> usize {
     width - 1
 }
 
-/// Narrowest terminal that shows the right-hand region and still leaves the
+/// Narrowest terminal that shows the slot region and still leaves the
 /// left side its [`LEFT_FLOOR_HINTS`].
-pub(super) const RIGHT_REGION_MIN_TERMINAL_WIDTH: u16 =
-    RIGHT_REGION_WIDTH + fitted_width(&LEFT_FLOOR_HINTS) as u16;
+pub(super) const SLOT_REGION_MIN_TERMINAL_WIDTH: u16 =
+    SLOT_REGION_WIDTH + fitted_width(&LEFT_FLOOR_HINTS) as u16;
 
-/// Width of the right-hand region for a terminal of `terminal_width` columns,
+/// Width of the slot region for a terminal of `terminal_width` columns,
 /// or `None` when it is too narrow and the left side takes the full line.
-pub(super) fn right_region_width(terminal_width: u16) -> Option<u16> {
-    (terminal_width >= RIGHT_REGION_MIN_TERMINAL_WIDTH).then_some(RIGHT_REGION_WIDTH)
+pub(super) fn slot_region_width(terminal_width: u16) -> Option<u16> {
+    (terminal_width >= SLOT_REGION_MIN_TERMINAL_WIDTH).then_some(SLOT_REGION_WIDTH)
 }
 
 pub(super) fn upgrade_footer_groups() -> HintGroups {
