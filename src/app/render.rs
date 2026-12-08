@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::cache::PlanFlags;
+use super::footer::{content_modal_footer, fit_hints, main_footer_groups, upgrade_footer_groups};
 use super::inspector::{HeaderRow, InspectorHeader, inspector_header};
 use super::selection::*;
 use super::state::chosen_finalizers;
@@ -1615,6 +1616,21 @@ pub(super) fn tree_prefix(snapshot: &Snapshot, node: &ProjectedNode, ascii: bool
 }
 
 pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
+    let scrollable = !app.resource_missing
+        && matches!(app.mode, InputMode::Normal | InputMode::Help)
+        && resource_tree_area(frame.area())
+            .and_then(|tree| tree_table_plan(app, tree, &app.visible_shared()))
+            .is_some_and(|plan| {
+                let horizontal = plan.horizontal_layout(app.resource_horizontal_scroll);
+                horizontal.max_offset() > 0 && horizontal.viewport_width > 0
+            });
+    let (hints_area, scroll_area) = if scrollable {
+        let chunks = Layout::horizontal([Constraint::Min(0), Constraint::Length(12)]).split(area);
+        (chunks[0], Some(chunks[1]))
+    } else {
+        (area, None)
+    };
+    let hint_width = usize::from(hints_area.width);
     let line: Line<'static> = if app.resource_missing {
         hint_line(" r:retry  q:quit", &app.theme)
     } else {
@@ -1660,47 +1676,28 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
                 }
                 Line::from(format!(" {}", active.join("  |  ")))
             }
-            InputMode::Normal | InputMode::Help if app.upgrade_view => hint_line(
-                " Space:mark  a:mark-available  Enter:review  Left/Right:collapse/expand  ::command  /:filter  r:refresh  ?:help  Esc:back",
-                &app.theme,
-            ),
+            InputMode::Normal | InputMode::Help if app.upgrade_view => {
+                hint_line(&fit_hints(&upgrade_footer_groups(), hint_width), &app.theme)
+            }
             InputMode::Normal | InputMode::Help => {
-                let details = if app
-                    .selected_node()
-                    .is_some_and(|node| node.status_details.is_some())
-                {
-                    " Enter:details "
-                } else {
-                    ""
-                };
-                hint_line(
-                    &format!(
-                        "{details} Left/Right:collapse/expand  Space:mark  L:logical-name  X:external-name  M:policies  ::command  :upgrade  i:composition  I:xrd  ?:help  /:filter  ctrl-d:delete  p:pause  f:reconcile  d:describe  y:YAML  e:edit  s:status  E:events"
-                    ),
-                    &app.theme,
-                )
+                let selected = app.selected_node();
+                let groups = main_footer_groups(
+                    selected.is_some_and(|node| node.status_details.is_some()),
+                    selected.is_some_and(|node| crate::inspect::classify(&node.object).is_some()),
+                    app.config.read_only,
+                );
+                hint_line(&fit_hints(&groups, hint_width), &app.theme)
             }
         }
     };
-    let scrollable = !app.resource_missing
-        && matches!(app.mode, InputMode::Normal | InputMode::Help)
-        && resource_tree_area(frame.area())
-            .and_then(|tree| tree_table_plan(app, tree, &app.visible_shared()))
-            .is_some_and(|plan| {
-                let horizontal = plan.horizontal_layout(app.resource_horizontal_scroll);
-                horizontal.max_offset() > 0 && horizontal.viewport_width > 0
-            });
-    if scrollable {
-        let chunks = Layout::horizontal([Constraint::Min(0), Constraint::Length(12)]).split(area);
-        frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), chunks[0]);
+    frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), hints_area);
+    if let Some(scroll_area) = scroll_area {
         frame.render_widget(
             Paragraph::new(hint_line(" h/l:scroll ", &app.theme))
                 .alignment(Alignment::Right)
                 .style(app.theme.subtle()),
-            chunks[1],
+            scroll_area,
         );
-    } else {
-        frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), area);
     }
 }
 
@@ -2192,7 +2189,12 @@ fn render_text_view(
         content.render_selection(frame, layout.body, *text_selection, state.viewport(), theme);
     }
     let footer = state.search_input.as_ref().map_or_else(
-        || hint_line(content_modal_footer(kind, state.wrapped), theme),
+        || {
+            hint_line(
+                &content_modal_footer(kind, state.wrapped, usize::from(layout.footer.width)),
+                theme,
+            )
+        },
         |input| prompt_line(theme, "search /", theme.palette.teal(), input),
     );
     frame.render_widget(Paragraph::new(footer).style(theme.subtle()), layout.footer);
@@ -2883,30 +2885,6 @@ pub(super) fn styled_content_line<'a>(
         | ContentKind::SmallError => Style::default(),
     };
     highlighted_line(line, query, base, theme)
-}
-
-pub(super) fn content_modal_footer(kind: ContentKind, wrapped: bool) -> &'static str {
-    match (kind, wrapped) {
-        (ContentKind::SmallError, _) => " j/k or ↑/↓:scroll  Esc/q:close",
-        (ContentKind::Inspector, true) => {
-            " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
-        }
-        (ContentKind::Inspector, false) => {
-            " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
-        }
-        (ContentKind::Yaml, true) => {
-            " drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
-        }
-        (ContentKind::Yaml, false) => {
-            " drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
-        }
-        (ContentKind::Describe | ContentKind::Events | ContentKind::Error, true) => {
-            " drag:copy  c:copy all  j/k or ↑/↓:vertical  /:search  n:next match  N:previous match  Esc:close"
-        }
-        (ContentKind::Describe | ContentKind::Events | ContentKind::Error, false) => {
-            " drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  /:search  n:next match  N:previous match  Esc:close"
-        }
-    }
 }
 
 pub(super) fn yaml_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'a> {

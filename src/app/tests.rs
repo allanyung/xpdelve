@@ -1,3 +1,4 @@
+use super::footer::*;
 use super::render::*;
 use super::selection::*;
 use super::*;
@@ -3579,23 +3580,309 @@ fn yaml_key_legend_uses_sofka_subtle_color() {
     );
 }
 
+const WIDE: usize = 400;
+
 #[test]
 fn content_footer_groups_navigation_before_other_actions() {
     assert_eq!(
-        content_modal_footer(ContentKind::Yaml, false),
+        content_modal_footer(ContentKind::Yaml, false, WIDE),
         " drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Yaml, true),
+        content_modal_footer(ContentKind::Yaml, true, WIDE),
         " drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Events, true),
+        content_modal_footer(ContentKind::Events, true, WIDE),
         " drag:copy  c:copy all  j/k or ↑/↓:vertical  /:search  n:next match  N:previous match  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Error, true),
+        content_modal_footer(ContentKind::Error, true, WIDE),
         " drag:copy  c:copy all  j/k or ↑/↓:vertical  /:search  n:next match  N:previous match  Esc:close"
+    );
+    assert_eq!(
+        content_modal_footer(ContentKind::Describe, false, WIDE),
+        " drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  /:search  n:next match  N:previous match  Esc:close"
+    );
+    assert_eq!(
+        content_modal_footer(ContentKind::Inspector, false, WIDE),
+        " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
+    );
+    assert_eq!(
+        content_modal_footer(ContentKind::Inspector, true, WIDE),
+        " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
+    );
+    assert_eq!(
+        content_modal_footer(ContentKind::SmallError, false, WIDE),
+        " j/k or ↑/↓:scroll  Esc/q:close"
+    );
+}
+
+const MAIN_FOOTER: &str = " Enter:details  Left/Right:collapse/expand  Space:mark  L:logical-name  X:external-name  M:policies  ::command  :upgrade  i:composition  I:xrd  ?:help  /:filter  ctrl-d:delete  p:pause  f:reconcile  d:describe  y:YAML  e:edit  s:status  E:events";
+
+fn hint_texts(line: &str) -> Vec<String> {
+    line.split("  ")
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn row_string(app: &App, width: u16, height: u16, row: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| render(frame, app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..width)
+        .map(|column| buffer.cell((column, row)).unwrap().symbol())
+        .collect()
+}
+
+fn footer_text(app: &App, width: u16, height: u16) -> String {
+    row_string(app, width, height, height - 2)
+}
+
+#[test]
+fn footer_fitting_keeps_whole_hints_in_order_across_widths() {
+    let groups = main_footer_groups(true, true, false);
+    assert_eq!(fit_hints(&groups, WIDE), MAIN_FOOTER);
+    let all = hint_texts(MAIN_FOOTER);
+    let priority = |text: &str| {
+        groups
+            .iter()
+            .flatten()
+            .find(|hint| hint.text == text)
+            .unwrap()
+            .priority
+    };
+    let mut previous = all.clone();
+    for width in [240, 120, 100, 80, 60, 32] {
+        let line = fit_hints(&groups, width);
+        let kept = hint_texts(&line);
+        assert!(line.starts_with(' ') && !line.ends_with(' '), "{line:?}");
+        assert!(line.width() <= width, "{width}: {line:?}");
+        assert!(
+            kept.iter().any(|text| text == "?:help"),
+            "{width}: {line:?}"
+        );
+        let positions: Vec<_> = kept
+            .iter()
+            .map(|text| all.iter().position(|full| full == text).unwrap())
+            .collect();
+        assert!(positions.is_sorted(), "{width}: {line:?}");
+        assert!(kept.iter().all(|text| previous.contains(text)), "{width}");
+        let weakest_kept = kept
+            .iter()
+            .map(|text| priority(text))
+            .filter(|priority| *priority < ESSENTIAL)
+            .min();
+        let strongest_dropped = all
+            .iter()
+            .filter(|text| !kept.contains(text))
+            .map(|text| priority(text))
+            .max();
+        if let (Some(kept), Some(dropped)) = (weakest_kept, strongest_dropped) {
+            assert!(dropped <= kept, "{width}: {line:?}");
+        }
+        previous = kept;
+    }
+    assert_eq!(fit_hints(&groups, 7), " ?:help");
+}
+
+#[test]
+fn footer_fitting_drops_hints_in_priority_order() {
+    let groups = main_footer_groups(true, true, false);
+    let mut kept = hint_texts(MAIN_FOOTER);
+    let mut dropped = Vec::new();
+    for width in (1..=MAIN_FOOTER.width()).rev() {
+        let line = fit_hints(&groups, width);
+        for text in kept.clone() {
+            if !hint_texts(&line).contains(&text) {
+                dropped.push(text);
+            }
+        }
+        kept = hint_texts(&line);
+    }
+    assert_eq!(
+        dropped,
+        [
+            "M:policies",
+            "X:external-name",
+            "L:logical-name",
+            ":upgrade",
+            "f:reconcile",
+            "ctrl-d:delete",
+            "e:edit",
+            "p:pause",
+            "Space:mark",
+            "Left/Right:collapse/expand",
+            "I:xrd",
+            "i:composition",
+            "E:events",
+            "s:status",
+            "Enter:details",
+            "y:YAML",
+            "d:describe",
+            "/:filter",
+            "::command",
+        ]
+    );
+    assert_eq!(kept, ["?:help"]);
+}
+
+#[test]
+fn footer_never_cuts_a_hint_even_when_nothing_else_fits() {
+    let groups = main_footer_groups(false, false, false);
+    assert_eq!(fit_hints(&groups, 3), " ?:help");
+    assert_eq!(fit_hints(&[Vec::new(), Vec::new()], 10), "");
+}
+
+#[test]
+fn main_footer_renders_the_fitted_hints_for_each_width() {
+    let app = app();
+    let groups = main_footer_groups(false, false, false);
+    let mut saw_overflow = false;
+    for width in [32, 60, 80, 100, 120, 240] {
+        let footer = footer_text(&app, width, 20);
+        let tree = resource_tree_area(Rect::new(0, 0, width, 20)).unwrap();
+        let overflow = tree_table_plan(&app, tree, &app.visible_shared())
+            .unwrap()
+            .horizontal_layout(0)
+            .max_offset()
+            > 0;
+        let (left, expected_width) = if overflow {
+            saw_overflow = true;
+            assert!(footer.ends_with(" h/l:scroll "), "{footer:?}");
+            let split = usize::from(width) - 12;
+            (footer.chars().take(split).collect::<String>(), split)
+        } else {
+            (footer.clone(), usize::from(width))
+        };
+        assert_eq!(
+            left.trim_end(),
+            fit_hints(&groups, expected_width),
+            "{width}: {footer:?}"
+        );
+        assert!(footer.contains("?:help"), "{width}: {footer:?}");
+    }
+    assert!(saw_overflow);
+}
+
+#[test]
+fn inspector_hints_show_only_for_composites_and_claims() {
+    let plain = footer_text(&app(), 240, 16);
+    assert!(plain.contains("?:help"));
+    assert!(!plain.contains("i:composition") && !plain.contains("I:xrd"));
+    for root_spec in [
+        r#"{"compositionRef":{"name":"comp"}}"#,
+        r#"{"resourceRef":{"name":"xr"}}"#,
+    ] {
+        let mut app = app();
+        let json = format!(
+            r#"{{"object":{{"apiVersion":"v1","kind":"Root","metadata":{{"name":"root"}},"spec":{root_spec}}}}}"#
+        );
+        app.apply_snapshot(Snapshot::parse(json.as_bytes()).unwrap());
+        let footer = footer_text(&app, 240, 16);
+        let composition = footer.find("i:composition").expect(&footer);
+        let xrd = footer.find("I:xrd").expect(&footer);
+        assert!(composition < xrd && xrd < footer.find("?:help").unwrap());
+    }
+}
+
+#[test]
+fn read_only_footer_hides_write_hints() {
+    let writable = footer_text(&app(), 240, 16);
+    for hint in ["ctrl-d:delete", "e:edit", "p:pause", "f:reconcile"] {
+        assert!(writable.contains(hint), "{hint}: {writable:?}");
+    }
+    let mut app = app();
+    app.config.read_only = true;
+    let read_only = footer_text(&app, 240, 16);
+    for hint in ["ctrl-d:delete", "e:edit", "p:pause", "f:reconcile"] {
+        assert!(!read_only.contains(hint), "{hint}: {read_only:?}");
+    }
+    for hint in ["d:describe", "y:YAML", "s:status", "E:events", "?:help"] {
+        assert!(read_only.contains(hint), "{hint}: {read_only:?}");
+    }
+}
+
+#[test]
+fn content_footers_fit_the_view_width() {
+    let kinds = [
+        (ContentKind::Yaml, false),
+        (ContentKind::Yaml, true),
+        (ContentKind::Describe, false),
+        (ContentKind::Events, true),
+        (ContentKind::Error, false),
+        (ContentKind::Inspector, false),
+        (ContentKind::Inspector, true),
+        (ContentKind::SmallError, false),
+    ];
+    for (kind, wrapped) in kinds {
+        let full = content_modal_footer(kind, wrapped, WIDE);
+        let all = hint_texts(&full);
+        for width in [20, 32, 60, 80, 100, 120] {
+            let line = content_modal_footer(kind, wrapped, width);
+            let kept = hint_texts(&line);
+            assert!(kept.last().is_some_and(|text| text.starts_with("Esc")));
+            assert!(kept.iter().all(|text| all.contains(text)));
+            let positions: Vec<_> = kept
+                .iter()
+                .map(|text| all.iter().position(|full| full == text).unwrap())
+                .collect();
+            assert!(positions.is_sorted(), "{kind:?} {width}: {line:?}");
+            if width >= 32 {
+                assert!(line.width() <= width, "{kind:?} {width}: {line:?}");
+            }
+        }
+    }
+    let narrow = content_modal_footer(ContentKind::Yaml, false, 60);
+    assert!(!narrow.contains("n:next match") && !narrow.contains("N:previous match"));
+    for hint in ["Esc:close", "/:search", "j/k or ↑/↓:vertical"] {
+        assert!(narrow.contains(hint), "{narrow:?}");
+    }
+    let inspector = content_modal_footer(ContentKind::Inspector, false, 50);
+    assert!(inspector.contains("Tab:switch") && inspector.contains("Esc:close"));
+    assert!(!inspector.contains("drag:copy"), "{inspector:?}");
+
+    let mut app = app();
+    app.modal = Some(Modal::text("Root/root", "a: b\n", ContentKind::Yaml));
+    let footer = row_string(&app, 60, 24, 23);
+    assert_eq!(
+        footer.trim_end(),
+        content_modal_footer(ContentKind::Yaml, false, 60)
+    );
+}
+
+#[test]
+fn upgrade_footer_fits_the_width_and_keeps_essentials() {
+    let groups = upgrade_footer_groups();
+    assert_eq!(
+        fit_hints(&groups, WIDE),
+        " Space:mark  a:mark-available  Enter:review  Left/Right:collapse/expand  ::command  /:filter  r:refresh  ?:help  Esc:back"
+    );
+    let mut previous = usize::MAX;
+    for width in (20..=WIDE).rev() {
+        let line = fit_hints(&groups, width);
+        let kept = hint_texts(&line);
+        assert!(
+            kept.iter().any(|text| text == "?:help") && kept.iter().any(|text| text == "Esc:back")
+        );
+        assert!(kept.len() <= previous);
+        previous = kept.len();
+        if width >= 32 {
+            assert!(line.width() <= width, "{width}: {line:?}");
+        }
+    }
+    let narrow = fit_hints(&groups, 50);
+    assert!(narrow.contains("Space:mark") && narrow.contains("Enter:review"));
+    assert!(!narrow.contains("r:refresh") && !narrow.contains("Left/Right"));
+
+    let mut app = app();
+    app.upgrade_view = true;
+    let footer = footer_text(&app, 60, 20);
+    assert!(
+        footer.contains("Esc:back") && footer.contains("?:help"),
+        "{footer:?}"
     );
 }
 

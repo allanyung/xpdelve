@@ -157,6 +157,8 @@ context, resource, API group, and name through the variables in `args`.
 - Mouse wheel: move up/down through the tree, or scroll text views and help vertically (three rows per wheel event)
 - `r`: refresh; `P`: pause automatic refresh; `?`: help; `q`: quit
 
+The footer shows the hints that apply to the selected row and drops the least important ones on narrow terminals, so `?` always lists every key. `i`/`I` appear only for composites and claims, and the write actions (`ctrl+d`, `p`, `f`, `e`) are hidden with `--readonly`.
+
 ### Extra tree columns
 
 Configure extra columns for any resource kind/API group in the configuration

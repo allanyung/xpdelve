@@ -688,6 +688,7 @@ struct App {
 mod cache;
 mod content;
 mod events;
+mod footer;
 mod input;
 mod inspector;
 mod nav;

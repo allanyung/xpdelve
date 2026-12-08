@@ -97,11 +97,22 @@ Resizing, refreshing, filtering, and collapsing preserve the scroll position,
 clamped to the remaining content. Columns are not hidden automatically in narrow
 windows; `ui.short` or `--short` can explicitly omit the transition-time columns.
 The footer shows `h/l:scroll` at its right edge only when the middle columns
-overflow and there is space to scroll them.
+overflow and there is space to scroll them; the other hints then fit in the
+remaining width.
 
 Over the tree, a mouse thumbwheel (native horizontal-wheel events) or
 Shift+vertical-wheel scrolls the columns in four-cell steps. Terminal support is
 required for these mouse events. Ordinary vertical-wheel behavior is unchanged.
+
+## Footer hints
+
+The footer shows only the hints that apply: `i` and `I` appear only when the
+selected row is a composite or claim, and `ctrl-d`, `p`, `f`, and `e` are hidden
+in read-only mode. Each hint has a priority. When the terminal is too narrow for
+the full footer, the lowest-priority hints are dropped first (the later one on a
+tie) and a hint is never cut in half. `?:help` is always kept in the main view and
+`Esc` in the other views; press `?` to see every key. The same fitting applies to
+the upgrade view and the YAML, Describe, Events, error, and inspector footers.
 
 ## Discovery
 
