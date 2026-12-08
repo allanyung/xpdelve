@@ -3404,8 +3404,8 @@ fn finalizer_confirmation_matches_destructive_modal_style() {
 }
 
 #[test]
-fn main_footer_groups_logical_name_toggle_with_tree_controls() {
-    let mut app = app();
+fn main_footer_groups_navigation_then_discovery_then_actions() {
+    let app = app();
     let mut terminal = Terminal::new(TestBackend::new(240, 16)).unwrap();
     terminal.draw(|frame| render(frame, &app)).unwrap();
     let key = terminal.backend().buffer().cell((1, 14)).unwrap();
@@ -3415,27 +3415,14 @@ fn main_footer_groups_logical_name_toggle_with_tree_controls() {
         terminal.backend().buffer().cell((12, 14)).unwrap().fg,
         app.theme.palette.overlay1()
     );
-    for visible in [true, false] {
-        app.show_logical_name = visible;
-        let mut terminal = Terminal::new(TestBackend::new(240, 16)).unwrap();
-        terminal.draw(|frame| render(frame, &app)).unwrap();
-        let footer = (0..240)
-            .map(|column| {
-                terminal
-                    .backend()
-                    .buffer()
-                    .cell((column, 14))
-                    .unwrap()
-                    .symbol()
-            })
-            .collect::<String>();
-        let navigation = footer.find("Left/Right:collapse/expand").unwrap();
-        let logical_name = footer.find("L:logical-name").unwrap();
-        let external_name = footer.find("X:external-name").unwrap();
-        let command = footer.find("::command").unwrap();
-        let actions = footer.find("ctrl-d:delete").unwrap();
-        assert!(navigation < logical_name && logical_name < external_name);
-        assert!(external_name < command && command < actions);
+    let footer = footer_text(&app, 240, 16);
+    let navigation = footer.find("Left/Right:collapse/expand").unwrap();
+    let mark = footer.find("Space:mark").unwrap();
+    let command = footer.find("::command").unwrap();
+    let actions = footer.find("ctrl-d:delete").unwrap();
+    assert!(navigation < mark && mark < command && command < actions);
+    for removed in ["L:logical-name", "X:external-name", "M:policies"] {
+        assert!(!footer.contains(removed), "{footer:?}");
     }
 }
 
@@ -3618,7 +3605,7 @@ fn content_footer_groups_navigation_before_other_actions() {
     );
 }
 
-const MAIN_FOOTER: &str = " Enter:details  Left/Right:collapse/expand  Space:mark  L:logical-name  X:external-name  M:policies  ::command  :upgrade  i:composition  I:xrd  ?:help  /:filter  ctrl-d:delete  p:pause  f:reconcile  d:describe  y:YAML  e:edit  s:status  E:events";
+const MAIN_FOOTER: &str = " Enter:details  Left/Right:collapse/expand  Space:mark  ::command  :upgrade  i:composition  I:xrd  ?:help  /:filter  ctrl-d:delete  p:pause  f:reconcile  d:describe  y:YAML  e:edit  s:status  E:events";
 
 fn hint_texts(line: &str) -> Vec<String> {
     line.split("  ")
@@ -3705,9 +3692,6 @@ fn footer_fitting_drops_hints_in_priority_order() {
     assert_eq!(
         dropped,
         [
-            "M:policies",
-            "X:external-name",
-            "L:logical-name",
             ":upgrade",
             "f:reconcile",
             "ctrl-d:delete",

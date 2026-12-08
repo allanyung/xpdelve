@@ -62,13 +62,7 @@ pub(super) fn main_footer_groups(
     if has_details {
         navigation.push(hint("Enter:details", 8));
     }
-    navigation.extend([
-        hint("Left/Right:collapse/expand", 6),
-        hint("Space:mark", 6),
-        hint("L:logical-name", 2),
-        hint("X:external-name", 2),
-        hint("M:policies", 2),
-    ]);
+    navigation.extend([hint("Left/Right:collapse/expand", 6), hint("Space:mark", 6)]);
     let mut discovery = vec![hint("::command", 9), hint(":upgrade", 3)];
     if inspectable {
         discovery.extend([hint("i:composition", 7), hint("I:xrd", 7)]);
