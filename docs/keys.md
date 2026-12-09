@@ -1,6 +1,104 @@
 # Keybindings
 
-## Navigation
+## Contents
+
+- [Quick reference](#quick-reference)
+- [Main view](#main-view)
+- [Finding things](#finding-things)
+- [Command palette](#command-palette)
+- [Viewers](#viewers)
+- [Inspector](#inspector)
+- [Revision upgrade view](#revision-upgrade-view)
+- [Changing resources](#changing-resources)
+- [Mouse](#mouse)
+- [Session](#session)
+
+## Quick reference
+
+### Move and expand
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, Up/Down | Select next or previous resource |
+| `PageUp`/`PageDown`, `Ctrl+K`/`Ctrl+J` | Move up or down one page |
+| `g`/`G`, Home/End | Select first or last resource |
+| Right | Expand the subtree or select its first child |
+| Left | Collapse the subtree or select its parent |
+| `[` | Collapse every subtree below the root |
+| `]` | Expand every subtree |
+| Mouse wheel | Scroll the tree |
+
+### Columns
+
+| Key | Action |
+| --- | --- |
+| `h`/`l`, Shift+Left/Right | Scroll columns left or right |
+| Thumbwheel, Shift+wheel | Scroll columns left or right |
+| `L` | Show or hide the logical name column |
+| `X` | Show or hide the external name column |
+| `M` | Show or hide the management policies column |
+
+### Find and filter
+
+| Key | Action |
+| --- | --- |
+| `:` | Open the command palette |
+| `/` | Filter rows, keeping matching ancestor paths |
+| `Ctrl+F` | Find text without hiding rows |
+| `n`/`N` | Next or previous find match |
+| `Esc` | Clear marks first, then find and all filters |
+
+### View
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Show problem details, when available |
+| `d` | Open `kubectl describe` output |
+| `y` | Open live YAML |
+| `s` | Show the resource status |
+| `E` | Load related events |
+| `i`/`I` | Inspect the Composition or XRD |
+| `c` | Copy the canonical resource identifier |
+
+### Mark and change
+
+Write actions are hidden by `--readonly`.
+
+| Key | Action |
+| --- | --- |
+| `Space` | Mark or unmark the highlighted resource |
+| `p` | Pause or unpause |
+| `f` | Request an immediate reconcile |
+| `Ctrl+D` | Delete |
+| `Ctrl+X` | Remove finalizers |
+| `e` | Run `kubectl edit` |
+
+### Palette commands
+
+| Command | Action |
+| --- | --- |
+| `:clear` | Remove the kind filter |
+| `:exclude` | Choose kinds to hide |
+| `:health` | Filter by health |
+| `:composition` | Inspect the Composition |
+| `:xrd` | Inspect the XRD |
+| `:upgrade` | Open the revision upgrade view |
+| `:skin` | Pick a theme |
+| `:reload` | Reload the configuration |
+| `:quit` | Exit |
+
+### Session
+
+| Key | Action |
+| --- | --- |
+| `r` | Refresh now |
+| `P` | Pause or resume automatic refresh |
+| `?` | Show help |
+| `q`/`Ctrl+C` | Quit or cancel |
+
+## Main view
+
+### Moving and expanding
 
 | Key | Action |
 | --- | --- |
@@ -10,17 +108,10 @@
 | `PageUp`, `Ctrl+K` | Move up one page (also pages text viewers, help, and pickers) |
 | `g`, Home | Select first resource |
 | `G`, End | Select last resource |
-| `Enter` | Show the selected resource's problem details, when available |
 | Right | Expand the selected subtree or select its first child |
 | Left | Collapse the subtree or select its parent |
 | `[` | Collapse every subtree below the root, leaving the root expanded |
 | `]` | Expand every subtree |
-| `h`, Shift+Left | Scroll columns left by four terminal cells |
-| `l`, Shift+Right | Scroll columns right by four terminal cells |
-| `Space` | Mark or unmark the highlighted resource for bulk actions; the cursor does not move |
-| `L` (Shift+L) | Show or hide the logical name column |
-| `X` (Shift+X) | Show or hide the external name column |
-| `M` (Shift+M) | Show or hide the management policies column |
 
 Expandable rows reserve a fixed disclosure slot immediately before the resource
 name. `▾` marks an expanded row and `▸` a collapsed row; ASCII mode uses `-` and
@@ -32,6 +123,12 @@ Enter and Space never expand or collapse a row. Use Left/Right or `[`/`]` to
 control expansion. Space toggles a bulk-action mark on the main screen; Enter and
 Space retain their existing roles in dialogs, pickers, and text inputs.
 
+### Marking resources
+
+| Key | Action |
+| --- | --- |
+| `Space` | Mark or unmark the highlighted resource for bulk actions; the cursor does not move |
+
 Checkboxes are hidden until something is marked. Marking the first resource adds
 a four-cell `[ ]`/`[x]` column to every row, pinned beside `OBJECT` while the other
 columns scroll; unmarking the last resource removes it again. While the checkboxes are
@@ -41,27 +138,15 @@ currently hidden by filters or collapsed rows. Marks are tied to the
 resource UID, so a resource that is removed or recreated is unmarked on refresh.
 Esc clears marks first; a second Esc clears the filters as before.
 
-Problematic resources display short status labels: `Deleted` for structured
-NotFound/404 trace errors, `Forbidden` or `Unauthorized` (shown as warnings) for
-403/401 trace errors where the user lacks access to read the object, `Error` for other trace or reconciliation/installation
-failures, `Creating` for false readiness/health conditions with reason
-`Creating`, `Unready` for other false readiness/health conditions, and `Unknown`
-or `Warning` for unknown states or those condition reasons. `Deleting` takes
-precedence while a resource is being deleted. Reconciliation/installation
-failures take precedence over `Creating`. `Deleted` means the referenced object
-is not found; it does not require that xpdelve previously observed the object.
-Successful statuses remain unchanged, and missing conditions alone are not
-errors. Health colors retain their existing meanings.
+### Columns
 
-Press Enter to open a wrapped, scrollable details view containing the full trace
-error and any problematic Ready/Synced (or package-specific) conditions. A
-condition without a reason or message still reports its state. A resource that
-is being deleted also shows its deletion time and complete `status` (for example
-a `Terminating` condition from a blocking finalizer or usage). Details come from
-the current trace snapshot, require no API request, and remain fixed while the
-view is open, even across refreshes. Esc or `q` closes it. The footer's
-`Enter:details` slot is active only when the selected resource has details
-available, not simply when it is unhealthy, and is dimmed otherwise. The `s` key continues to show the resource's raw status YAML.
+| Key | Action |
+| --- | --- |
+| `h`, Shift+Left | Scroll columns left by four terminal cells |
+| `l`, Shift+Right | Scroll columns right by four terminal cells |
+| `L` (Shift+L) | Show or hide the logical name column |
+| `X` (Shift+X) | Show or hide the external name column |
+| `M` (Shift+M) | Show or hide the management policies column |
 
 `OBJECT` stays pinned on the left and `STATUS` stays pinned against the inner
 right edge. Only the columns between them and their headers scroll together,
@@ -104,7 +189,43 @@ Over the tree, a mouse thumbwheel (native horizontal-wheel events) or
 Shift+vertical-wheel scrolls the columns in four-cell steps. Terminal support is
 required for these mouse events. Ordinary vertical-wheel behavior is unchanged.
 
-## Footer hints
+### Status labels
+
+Problematic resources display short status labels:
+
+| Label | Meaning |
+| --- | --- |
+| `Deleted` | Structured NotFound/404 trace errors; the referenced object is not found |
+| `Forbidden`, `Unauthorized` | 403/401 trace errors where the user lacks access to read the object (shown as warnings) |
+| `Error` | Other trace or reconciliation/installation failures |
+| `Creating` | False readiness/health conditions with reason `Creating` |
+| `Unready` | Other false readiness/health conditions |
+| `Unknown`, `Warning` | Unknown states or those condition reasons |
+| `Deleting` | The resource is being deleted |
+
+- `Deleting` takes precedence while a resource is being deleted.
+- Reconciliation/installation failures take precedence over `Creating`.
+- `Deleted` does not require that xpdelve previously observed the object.
+- Successful statuses remain unchanged, and missing conditions alone are not
+  errors. Health colors retain their existing meanings.
+
+### Problem details
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Show the selected resource's problem details, when available |
+
+Press Enter to open a wrapped, scrollable details view containing the full trace
+error and any problematic Ready/Synced (or package-specific) conditions. A
+condition without a reason or message still reports its state. A resource that
+is being deleted also shows its deletion time and complete `status` (for example
+a `Terminating` condition from a blocking finalizer or usage). Details come from
+the current trace snapshot, require no API request, and remain fixed while the
+view is open, even across refreshes. Esc or `q` closes it. The footer's
+`Enter:details` slot is active only when the selected resource has details
+available, not simply when it is unhealthy, and is dimmed otherwise. The `s` key continues to show the resource's raw status YAML.
+
+### Footer hints
 
 The left side of the main footer never depends on the selected row or the tree
 scroll position: only `--readonly` (which hides `ctrl-d`, `p`, `f`, and `e`) and
@@ -124,34 +245,14 @@ tie) and a hint is never cut in half. `?:help` is always kept in the main view a
 `Esc` in the other views; press `?` to see every key. The same fitting applies to
 the upgrade view and the YAML, Describe, Events, error, and inspector footers.
 
-## Discovery
+## Finding things
 
 | Key | Action |
 | --- | --- |
-| `:` | Open the resource-kind command palette |
 | `/` | Filter rows while retaining matching ancestor paths; applies as you type, Enter keeps it, Esc restores the previous filter |
 | `Ctrl+F` | Find text without hiding rows; applies as you type |
 | `n`, `N` | Select the next or previous find match |
 | `Esc` | Clear find, text filter, kind filter, and health filter |
-| `d` | Open captured `kubectl describe` output |
-| `y` | Open live YAML |
-| `s` | Show the selected resource status |
-| `E` | Load related Kubernetes events |
-| `i` | Inspect the Composition of the selected composite or claim (opens the inspector on the Composition tab) |
-| `I` | Inspect the XRD of the selected composite or claim (opens the inspector on the XRD tab) |
-| `c` | Copy the canonical resource identifier with OSC 52 |
-
-## Command Palette, Kind Filtering, And Exclusion
-
-Press `:` (`::command` in the main-view legend) to open the command palette. It
-lists each unique resource kind in the current trace. Type to fuzzy-filter the
-list, use Up/Down to move the selection, and press Enter to show only resources
-whose kind exactly matches the selection. Non-matching resources, including
-ancestor rows, are hidden. If the same kind occurs in more than one API group,
-each entry is qualified as `Kind.group` and filters only that group.
-
-The selected kind is shown as `Kind: <name>` below the tree and remains active
-across trace refreshes.
 
 The `/` text filter supports plain text and field-qualified queries. Plain text
 matches the resource identifier, status label, or problem details. `status:` also
@@ -180,13 +281,32 @@ filter such as `status:error` marks only that column. The `/` find inside the
 YAML, Describe, and Events views also highlights while typing, and Esc restores
 the previous search.
 
-### Palette Commands
+Esc from the main view clears the kind filter, `/` text filter, find query, and
+health filter together; it does not reset excluded kinds.
+
+## Command palette
+
+| Key | Action |
+| --- | --- |
+| `:` | Open the resource-kind command palette |
+
+Press `:` (`::command` in the main-view legend) to open the command palette. It
+lists each unique resource kind in the current trace. Type to fuzzy-filter the
+list, use Up/Down to move the selection, and press Enter to show only resources
+whose kind exactly matches the selection. Non-matching resources, including
+ancestor rows, are hidden. If the same kind occurs in more than one API group,
+each entry is qualified as `Kind.group` and filters only that group.
+
+The selected kind is shown as `Kind: <name>` below the tree and remains active
+across trace refreshes.
+
+### Palette commands
 
 | Command | Action |
 | --- | --- |
 | `:clear` | Remove the active kind filter; an independent `/` text filter remains active |
 | `:exclude` | Choose resource kinds to hide for the current session |
-| `:upgrade` | Open the revision upgrade view (see below) |
+| `:upgrade` | Open the [revision upgrade view](#revision-upgrade-view) |
 | `:composition` | Open the inspector on the Composition tab for the selected composite or claim |
 | `:xrd` | Open the inspector on the XRD tab for the selected composite or claim |
 | `:health` | Show all resources, only healthy resources, or resources requiring attention |
@@ -195,8 +315,8 @@ the previous search.
 | `:quit` | Exit xpdelve through the normal shutdown path |
 
 Esc while the palette is open closes it without changing the current kind.
-Esc from the main view clears the kind filter, `/` text filter, find query, and
-health filter together; it does not reset excluded kinds.
+
+### Exclusion picker
 
 The exclusion picker identifies entries by API group and kind, with `Usage`
 kinds listed first. Checked entries are hidden. Use Up/Down or `j`/`k` to move,
@@ -206,99 +326,29 @@ cancels them. Hiding a kind also hides the complete subtree below each matching
 resource. Exclusions survive trace refreshes but last only for the current
 xpdelve session.
 
+### Health picker
+
 The health picker offers `All`, `Unhealthy`, and `Healthy`. `Unhealthy` includes
 warning and unknown states so resources requiring attention are not omitted.
 Matching resources retain their ancestor paths for tree context. Health filters
 combine with text and kind filters, remain active across trace refreshes, and
 are cleared with the other filters by Esc from the main view.
 
+### Theme picker
+
 In the theme picker, Up/Down or `j`/`k` changes the selection, Enter applies and
 saves it, and Esc or `q` cancels. The active configuration file defaults to
 `$XDG_CONFIG_HOME/xpdelve/config.toml`, or `~/.config/xpdelve/config.toml`.
 
-## Revision Upgrade View
-
-Run the `:upgrade` command to open a view of the same resource tree that shows which resources can
-move to a newer Composition revision. The `SYNCED`/`READY` columns are replaced by
-`CURRENT` and `LATEST` revision numbers and an `UPGRADE` indicator. Revisions are
-discovered in the background with the Kubernetes API. The last result is cached for
-the session: re-entering the view shows it immediately (the title says `refreshing`)
-while a fresh discovery runs, and if that refresh fails the cached results stay
-visible, marked `cached, refresh failed`. `r` refreshes both the trace
-and the revisions, and `Esc` (after clearing any marks) returns to the normal view.
-Running `:upgrade` while already in the view changes nothing and keeps your marks.
-The panel border turns peach
-(the theme's `peach` colour) while this view is open, so it is easy to tell apart from
-the normal view. The main footer shows `:upgrade` beside the command hint.
-
-| `UPGRADE` | Meaning | Colour |
-| --- | --- | --- |
-| `Up to date` | Already on the highest revision | green |
-| `Available ↑` | A higher revision exists (`^` in ASCII mode) | peach |
-| `Automatic` | Update policy is Automatic (or unset); left alone | subtle |
-| `No revision` / `Unknown` | No revision reference, or one that is not known | subtle |
-| `Upgrading…` | An upgrade was just applied; shown until a trace reflects the new revision (`...` in ASCII mode) | sky |
-| `Unavailable` | Revision discovery failed | red |
-| `-` | No Composition reference (not a composite resource) | subtle |
-
-The only upgrade offered is to the highest `spec.revision` of the Composition the
-resource already uses, among revisions of the same composite type. Only resources
-on the `Manual` update policy are eligible; xpdelve never changes update policies.
-Both `spec.compositionRevisionRef` and the Crossplane v2 layout under
-`spec.crossplane` are supported.
-
-`Space` (or clicking the checkbox) marks the highlighted resource when it has an
-upgrade available; `a` marks every visible resource with an upgrade, so collapsed
-or filtered-out rows are not newly marked. Marks here are separate from the marks
-used for delete and pause, and the title shows the available and marked counts.
-`Enter` opens a review of the marked resources, or of the highlighted one when
-nothing is marked, and `Enter` again applies it. Each resource takes two lines: its
-name (shortened in the middle when long) and then `current -> latest` with the
-Composition, so the revision change is always visible. Each resource's
-`compositionRevisionRef` is replaced, nothing else; a paused resource stays paused.
-Delete, pause, reconcile, edit, and finalizer removal are unavailable in this view, and
-read-only mode disables applying.
-
-## Actions And Session
+## Viewers
 
 | Key | Action |
 | --- | --- |
-| `p` | Pause or unpause the marked resources, or the highlighted one when none are marked |
-| `f` | Request an immediate reconcile of the marked resources, or the highlighted one, by setting `crossplane.io/reconcile-requested-at` to the current UTC time |
-| `Ctrl+D` | Open delete confirmation for the marked resources, or the highlighted one |
-| `Ctrl+X` | Choose finalizers to remove from the marked resources, or the highlighted one, then review the exact changes |
-| `e` | Run `kubectl edit` |
-| `r` | Refresh immediately |
-| `P` | Pause or resume automatic refresh for this session |
-| `?` | Show help |
-| `q`, `Ctrl+C` | Quit or cancel the application |
-
-`p` toggles the `crossplane.io/paused` annotation: pausing sets it to `"true"` and
-unpausing removes it. When every target is unpaused it pauses them, when every
-target is paused it unpauses them, and for a mix it asks whether to pause all or
-unpause all. Resources already in the requested state are skipped.
-
-Bulk delete and pause run one resource at a time, each with its own UID and
-resourceVersion checks. A failure does not stop the others; the error view lists
-every failed resource. Successful targets are unmarked; failed ones stay marked
-for a retry.
-
-`Ctrl+X` opens a picker listing each distinct finalizer across the targets, with
-the number of resources that hold it. Nothing is preselected, and there is no
-remove-all shortcut. Choosing a name removes it from every target that has it and
-leaves all other finalizers alone. Enter moves to a mandatory, scrollable review
-listing, for every resource, which finalizers will be removed, which are kept, and
-which resources are skipped because they hold none of the chosen names. In the
-picker, `j`/`k` move, Space toggles and Enter reviews; in the review, `j`/`k` and
-PageUp/PageDown scroll, Enter removes, Backspace returns to the picker with the
-selection intact, and Esc cancels.
-
-Within delete confirmation, `c` cycles foreground, background, and orphan
-propagation. Foreground is always the initial choice.
-
-If a delete, pause, unpause, or finalizer-removal operation fails, xpdelve opens
-a large, persistent error view instead of placing the full message in the status
-line. The view remains open across trace refreshes until Esc or `q` closes it.
+| `d` | Open captured `kubectl describe` output |
+| `y` | Open live YAML |
+| `s` | Show the selected resource status |
+| `E` | Load related Kubernetes events |
+| `c` | Copy the canonical resource identifier with OSC 52 |
 
 Content modals use `j`/`k` or Up/Down, PageUp/PageDown, and `g`/`G` for vertical
 navigation. Describe, event, and error content wraps long lines. YAML wraps by
@@ -310,20 +360,13 @@ whole document to the clipboard. In Describe, live YAML, Events, resource detail
 drag across text to copy it on mouse release; visual soft wraps do not add
 newlines to the copied text. Hold a drag at the top or bottom edge of a text view
 to scroll and extend the selection; wheel scrolling also preserves an active drag.
-The main resource table also supports drag-to-copy,
-while a click without dragging selects the clicked resource row and a
-double-click opens its live YAML.
-Tree copying uses the displayed text, including both pinned columns and the visible
-portion of horizontally scrolled columns.
-Right-clicking a resource opens a menu for YAML, Status, Events, Describe, Edit,
-Pause (Unpause when it is already paused), and Reconcile. Inspection items come
-first; Edit, Pause, and Reconcile follow and act on the clicked resource only. They
-are disabled in read-only mode.
 
-Composites and claims also get `Composition` and `XRD` items after the
-inspection items. They are enabled in read-only mode.
+## Inspector
 
-### Inspector
+| Key | Action |
+| --- | --- |
+| `i` | Inspect the Composition of the selected composite or claim (opens the inspector on the Composition tab) |
+| `I` | Inspect the XRD of the selected composite or claim (opens the inspector on the XRD tab) |
 
 `i`, `I`, `:composition`, and `:xrd` open a read-only full-screen inspector for the
 selected composite or claim; on any other resource they report that it is not a
@@ -387,8 +430,127 @@ immediately while it loads, survives background refreshes, and works with `--rea
 every request is a GET. A Composition, function, or XRD that cannot be read (for
 example because of RBAC) shows `not available (reason)` in its tab instead of an error.
 
+## Revision upgrade view
+
+Run the `:upgrade` command to open a view of the same resource tree that shows which resources can
+move to a newer Composition revision. The `SYNCED`/`READY` columns are replaced by
+`CURRENT` and `LATEST` revision numbers and an `UPGRADE` indicator. Revisions are
+discovered in the background with the Kubernetes API. The last result is cached for
+the session: re-entering the view shows it immediately (the title says `refreshing`)
+while a fresh discovery runs, and if that refresh fails the cached results stay
+visible, marked `cached, refresh failed`. `r` refreshes both the trace
+and the revisions, and `Esc` (after clearing any marks) returns to the normal view.
+Running `:upgrade` while already in the view changes nothing and keeps your marks.
+The panel border turns peach
+(the theme's `peach` colour) while this view is open, so it is easy to tell apart from
+the normal view. The main footer shows `:upgrade` beside the command hint.
+
+| `UPGRADE` | Meaning | Colour |
+| --- | --- | --- |
+| `Up to date` | Already on the highest revision | green |
+| `Available ↑` | A higher revision exists (`^` in ASCII mode) | peach |
+| `Automatic` | Update policy is Automatic (or unset); left alone | subtle |
+| `No revision` / `Unknown` | No revision reference, or one that is not known | subtle |
+| `Upgrading…` | An upgrade was just applied; shown until a trace reflects the new revision (`...` in ASCII mode) | sky |
+| `Unavailable` | Revision discovery failed | red |
+| `-` | No Composition reference (not a composite resource) | subtle |
+
+The only upgrade offered is to the highest `spec.revision` of the Composition the
+resource already uses, among revisions of the same composite type. Only resources
+on the `Manual` update policy are eligible; xpdelve never changes update policies.
+Both `spec.compositionRevisionRef` and the Crossplane v2 layout under
+`spec.crossplane` are supported.
+
+`Space` (or clicking the checkbox) marks the highlighted resource when it has an
+upgrade available; `a` marks every visible resource with an upgrade, so collapsed
+or filtered-out rows are not newly marked. Marks here are separate from the marks
+used for delete and pause, and the title shows the available and marked counts.
+`Enter` opens a review of the marked resources, or of the highlighted one when
+nothing is marked, and `Enter` again applies it. Each resource takes two lines: its
+name (shortened in the middle when long) and then `current -> latest` with the
+Composition, so the revision change is always visible. Each resource's
+`compositionRevisionRef` is replaced, nothing else; a paused resource stays paused.
+Delete, pause, reconcile, edit, and finalizer removal are unavailable in this view, and
+read-only mode disables applying. The upgrade view has its own right-click menu; see [Mouse](#mouse).
+
+## Changing resources
+
+| Key | Action |
+| --- | --- |
+| `p` | Pause or unpause the marked resources, or the highlighted one when none are marked |
+| `f` | Request an immediate reconcile of the marked resources, or the highlighted one, by setting `crossplane.io/reconcile-requested-at` to the current UTC time |
+| `Ctrl+D` | Open delete confirmation for the marked resources, or the highlighted one |
+| `Ctrl+X` | Choose finalizers to remove from the marked resources, or the highlighted one, then review the exact changes |
+| `e` | Run `kubectl edit` |
+
+`p` toggles the `crossplane.io/paused` annotation: pausing sets it to `"true"` and
+unpausing removes it. When every target is unpaused it pauses them, when every
+target is paused it unpauses them, and for a mix it asks whether to pause all or
+unpause all. Resources already in the requested state are skipped.
+
+Bulk delete and pause run one resource at a time, each with its own UID and
+resourceVersion checks. A failure does not stop the others; the error view lists
+every failed resource. Successful targets are unmarked; failed ones stay marked
+for a retry.
+
+`Ctrl+X` opens a picker listing each distinct finalizer across the targets, with
+the number of resources that hold it. Nothing is preselected, and there is no
+remove-all shortcut. Choosing a name removes it from every target that has it and
+leaves all other finalizers alone. Enter moves to a mandatory, scrollable review
+listing, for every resource, which finalizers will be removed, which are kept, and
+which resources are skipped because they hold none of the chosen names. In the
+picker, `j`/`k` move, Space toggles and Enter reviews; in the review, `j`/`k` and
+PageUp/PageDown scroll, Enter removes, Backspace returns to the picker with the
+selection intact, and Esc cancels.
+
+Within delete confirmation, `c` cycles foreground, background, and orphan
+propagation. Foreground is always the initial choice.
+
+If a delete, pause, unpause, or finalizer-removal operation fails, xpdelve opens
+a large, persistent error view instead of placing the full message in the status
+line. The view remains open across trace refreshes until Esc or `q` closes it.
+
+## Mouse
+
+### Main table
+
+The main resource table supports drag-to-copy,
+while a click without dragging selects the clicked resource row and a
+double-click opens its live YAML.
+Tree copying uses the displayed text, including both pinned columns and the visible
+portion of horizontally scrolled columns.
+
+| Gesture | Action |
+| --- | --- |
+| Click | Select the clicked resource row |
+| Click on `[ ]` | Toggle the mark while checkboxes are visible |
+| Double-click | Open the resource's live YAML |
+| Drag | Copy the displayed text on release |
+| Wheel | Scroll the tree |
+| Thumbwheel, Shift+wheel | Scroll columns in four-cell steps |
+| Right-click | Open the resource menu |
+
+### Right-click menu
+
+Right-clicking a resource opens a menu for YAML, Status, Events, Describe, Edit,
+Pause (Unpause when it is already paused), and Reconcile. Inspection items come
+first; Edit, Pause, and Reconcile follow and act on the clicked resource only. They
+are disabled in read-only mode.
+
+Composites and claims also get `Composition` and `XRD` items after the
+inspection items. They are enabled in read-only mode.
+
 In the upgrade view the right-click menu is different: YAML, Status, Events, and
 Describe, then (only for a resource with an upgrade available) `Mark upgrade` or
 `Unmark upgrade` and `Review upgrade`. Review applies to the clicked resource alone,
 regardless of other marks, and is omitted in read-only mode. Edit, Pause, and
 Reconcile are not offered there.
+
+## Session
+
+| Key | Action |
+| --- | --- |
+| `r` | Refresh immediately |
+| `P` | Pause or resume automatic refresh for this session |
+| `?` | Show help |
+| `q`, `Ctrl+C` | Quit or cancel the application |
