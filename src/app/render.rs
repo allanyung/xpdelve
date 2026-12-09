@@ -35,7 +35,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
     {
         // These views cover the terminal. Formatting the hidden resource tree
         // on every scroll frame is wasted work, especially for large traces.
-        render_modal(frame, area, modal, &app.theme);
+        render_modal(frame, area, modal, &app.theme, app.config.ui.ascii);
         if let Some(toast) = &app.toast
             && toast.expires_at > Instant::now()
         {
@@ -52,7 +52,13 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
         render_palette(frame, area, app);
     }
     if app.mode == InputMode::Help {
-        render_help(frame, centered(area, 72, 20), app.help_scroll, &app.theme);
+        render_help(
+            frame,
+            centered(area, 72, 20),
+            app.help_scroll,
+            &app.theme,
+            app.config.ui.ascii,
+        );
     }
     if let Some(modal) = &app.modal {
         let modal_area = match modal {
@@ -101,7 +107,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
             Modal::HealthPicker { .. } => centered(area, 58, 5),
             Modal::ExcludePicker { kinds, .. } => exclude_picker_area(area, kinds.len()),
         };
-        render_modal(frame, modal_area, modal, &app.theme);
+        render_modal(frame, modal_area, modal, &app.theme, app.config.ui.ascii);
     }
     if let Some(toast) = &app.toast
         && toast.expires_at > Instant::now()
@@ -429,27 +435,24 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
             .position(horizontal.offset)
             .viewport_content_length(horizontal.viewport_width);
         frame.render_stateful_widget(
-            Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
-                .begin_symbol(Some(if app.config.ui.ascii { "<" } else { "◀" }))
-                .end_symbol(Some(if app.config.ui.ascii { ">" } else { "▶" }))
-                .begin_style(if horizontal.offset == 0 {
-                    app.theme.subtle().add_modifier(Modifier::DIM)
-                } else {
-                    app.theme.title()
-                })
-                .end_style(if horizontal.offset == horizontal.max_offset() {
-                    app.theme.subtle().add_modifier(Modifier::DIM)
-                } else {
-                    app.theme.title()
-                })
-                .track_symbol(Some(if app.config.ui.ascii { "." } else { "·" }))
-                .track_style(app.theme.subtle())
-                .thumb_symbol(if app.config.ui.ascii { "-" } else { "▪" })
-                .thumb_style(if app.theme.colors_enabled {
-                    app.theme.fg(app.theme.palette.subtext1())
-                } else {
-                    app.theme.subtle()
-                }),
+            subtle_scrollbar(
+                ScrollbarOrientation::HorizontalBottom,
+                &app.theme,
+                Some(if app.config.ui.ascii { "." } else { "·" }),
+                if app.config.ui.ascii { "-" } else { "▪" },
+            )
+            .begin_symbol(Some(if app.config.ui.ascii { "<" } else { "◀" }))
+            .end_symbol(Some(if app.config.ui.ascii { ">" } else { "▶" }))
+            .begin_style(if horizontal.offset == 0 {
+                app.theme.subtle().add_modifier(Modifier::DIM)
+            } else {
+                app.theme.title()
+            })
+            .end_style(if horizontal.offset == horizontal.max_offset() {
+                app.theme.subtle().add_modifier(Modifier::DIM)
+            } else {
+                app.theme.title()
+            }),
             scrollbar_area,
             &mut state,
         );
@@ -459,6 +462,23 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
             .content
             .render_selection(frame, body, selection.text, TREE_VIEWPORT, &app.theme);
     }
+}
+
+fn subtle_scrollbar(
+    orientation: ScrollbarOrientation,
+    theme: &Theme,
+    track_symbol: Option<&'static str>,
+    thumb_symbol: &'static str,
+) -> Scrollbar<'static> {
+    Scrollbar::new(orientation)
+        .track_symbol(track_symbol)
+        .track_style(theme.subtle())
+        .thumb_symbol(thumb_symbol)
+        .thumb_style(if theme.colors_enabled {
+            theme.fg(theme.palette.subtext1())
+        } else {
+            theme.subtle()
+        })
 }
 
 /// `haystack.to_lowercase().contains(needle)` without allocating for ASCII rows.
@@ -1999,12 +2019,83 @@ pub(super) fn help_row_count(area: Rect) -> u16 {
     help_rows(area.width.saturating_sub(2)).len() as u16
 }
 
-pub(super) fn render_help(frame: &mut ratatui::Frame<'_>, area: Rect, scroll: u16, theme: &Theme) {
+/// One blank row above the content and one above the footer, dropped on tiny terminals.
+fn help_padding(inner_height: u16) -> u16 {
+    u16::from(inner_height >= 4)
+}
+
+pub(super) fn help_body_height(area: Rect) -> u16 {
+    let inner_height = area.height.saturating_sub(2);
+    inner_height.saturating_sub(1 + 2 * help_padding(inner_height))
+}
+
+pub(super) fn help_max_scroll(area: Rect) -> u16 {
+    help_row_count(area).saturating_sub(help_body_height(area))
+}
+
+/// The right border column beside `body`, rows of the body only, inside the
+/// bordered `block`.
+fn border_track(block: Rect, body: Rect) -> Rect {
+    Rect::new(
+        block.x + block.width.saturating_sub(1),
+        body.y,
+        1,
+        body.height,
+    )
+}
+
+/// Draws a thumb over `track`, leaving the normal border glyph as the track.
+/// No-op unless the content overflows.
+fn render_vertical_scrollbar(
+    frame: &mut ratatui::Frame<'_>,
+    track: Rect,
+    max_scroll: usize,
+    position: usize,
+    theme: &Theme,
+    ascii: bool,
+) {
+    if max_scroll == 0 || track.is_empty() {
+        return;
+    }
+    let mut state = ScrollbarState::new(max_scroll + 1)
+        .position(position.min(max_scroll))
+        .viewport_content_length(usize::from(track.height));
+    frame.render_stateful_widget(
+        subtle_scrollbar(
+            ScrollbarOrientation::VerticalRight,
+            theme,
+            None,
+            if ascii { "#" } else { "┃" },
+        )
+        .begin_symbol(None)
+        .end_symbol(None),
+        track,
+        &mut state,
+    );
+}
+
+pub(super) fn render_help(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    scroll: u16,
+    theme: &Theme,
+    ascii: bool,
+) {
     clear_overlay(frame, area, theme);
-    let block = bordered_block(" Help ", theme);
+    let max_scroll = help_max_scroll(area);
+    let scroll = scroll.min(max_scroll);
+    let scrollable = max_scroll > 0;
+    let block = bordered_block(" Help ".to_string(), theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let regions = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
+    let padding = help_padding(inner.height);
+    let regions = Layout::vertical([
+        Constraint::Length(padding),
+        Constraint::Min(0),
+        Constraint::Length(padding),
+        Constraint::Length(1),
+    ])
+    .split(inner);
     let lines = help_rows(inner.width)
         .into_iter()
         .map(|(binding, text, header)| match binding {
@@ -2023,14 +2114,23 @@ pub(super) fn render_help(frame: &mut ratatui::Frame<'_>, area: Rect, scroll: u1
             ]),
         })
         .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), regions[0]);
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), regions[1]);
+    render_vertical_scrollbar(
+        frame,
+        border_track(area, regions[1]),
+        usize::from(max_scroll),
+        usize::from(scroll),
+        theme,
+        ascii,
+    );
+    let hint = if scrollable {
+        "j/k:scroll  PgUp/PgDn:page  g/G:top/bottom  Esc/q/?:close"
+    } else {
+        "Esc/q/?:close"
+    };
     frame.render_widget(
-        Paragraph::new(hint_line(
-            "j/k:scroll  PgUp/PgDn:page  g/G:top/bottom  Esc/q/?:close",
-            theme,
-        ))
-        .style(theme.subtle()),
-        regions[1],
+        Paragraph::new(hint_line(&format!(" {hint}"), theme)).style(theme.subtle()),
+        regions[3],
     );
 }
 
@@ -2117,6 +2217,12 @@ pub(super) fn tab_strip(active: InspectorTab, theme: &Theme) -> Vec<Span<'static
     spans
 }
 
+#[derive(Clone, Copy)]
+struct TextViewStyle<'a> {
+    theme: &'a Theme,
+    ascii: bool,
+}
+
 fn render_text_view(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -2124,8 +2230,9 @@ fn render_text_view(
     content: &content::TextContent,
     state: &TextModalState,
     selection: &Option<TextSelection>,
-    theme: &Theme,
+    style: TextViewStyle<'_>,
 ) {
+    let TextViewStyle { theme, ascii } = style;
     let (kind, summary) = match &title {
         TextViewTitle::Plain { kind, .. } => (*kind, None),
         TextViewTitle::Tabs { header, .. } => (ContentKind::Inspector, *header),
@@ -2216,6 +2323,16 @@ fn render_text_view(
     if let Some(text_selection) = selection {
         content.render_selection(frame, layout.body, *text_selection, state.viewport(), theme);
     }
+    let (max_scroll, _) =
+        content.scroll_bounds(layout.body.width, layout.body.height, state.wrapped);
+    render_vertical_scrollbar(
+        frame,
+        border_track(layout.block, layout.body),
+        usize::from(max_scroll),
+        usize::from(state.vertical_scroll),
+        theme,
+        ascii,
+    );
     let footer = state.search_input.as_ref().map_or_else(
         || {
             hint_line(
@@ -2233,6 +2350,7 @@ pub(super) fn render_modal(
     area: Rect,
     modal: &Modal,
     theme: &Theme,
+    ascii: bool,
 ) {
     if modal
         .content_kind()
@@ -2260,7 +2378,7 @@ pub(super) fn render_modal(
             content,
             state,
             selection,
-            theme,
+            TextViewStyle { theme, ascii },
         ),
         Modal::Inspector {
             target,
@@ -2283,7 +2401,7 @@ pub(super) fn render_modal(
                 content,
                 state,
                 selection,
-                theme,
+                TextViewStyle { theme, ascii },
             );
         }
         Modal::Delete {
@@ -2605,6 +2723,14 @@ pub(super) fn render_modal(
                 })
                 .collect();
             frame.render_widget(Paragraph::new(lines), regions[0]);
+            render_vertical_scrollbar(
+                frame,
+                border_track(area, regions[0]),
+                max_scroll,
+                start,
+                theme,
+                ascii,
+            );
             frame.render_widget(
                 Paragraph::new(vec![
                     Line::styled(
@@ -2694,6 +2820,7 @@ pub(super) fn render_modal(
             let regions =
                 Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
             let visible_count = usize::from(regions[0].height);
+            let max_scroll = kinds.len().saturating_sub(visible_count);
             let end = scroll.saturating_add(visible_count).min(kinds.len());
             let items = kinds[*scroll..end]
                 .iter()
@@ -2720,6 +2847,14 @@ pub(super) fn render_modal(
                 List::new(items).highlight_style(theme.selected_row()),
                 regions[0],
                 &mut state,
+            );
+            render_vertical_scrollbar(
+                frame,
+                border_track(area, regions[0]),
+                max_scroll,
+                *scroll,
+                theme,
+                ascii,
             );
             frame.render_widget(
                 Paragraph::new(hint_line(

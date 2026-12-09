@@ -3327,7 +3327,7 @@ fn delete_confirmation_uses_red_border_and_footer_legend() {
     let area = centered(Rect::new(0, 0, 120, 20), 100, 12);
     let theme = app().theme;
     terminal
-        .draw(|frame| render_modal(frame, area, &modal, &theme))
+        .draw(|frame| render_modal(frame, area, &modal, &theme, false))
         .unwrap();
     let rendered = terminal.backend().to_string();
     assert!(rendered.contains("Propagation"));
@@ -3377,7 +3377,7 @@ fn finalizer_confirmation_matches_destructive_modal_style() {
     let area = centered(Rect::new(0, 0, 120, 20), 100, 12);
     let theme = app().theme;
     terminal
-        .draw(|frame| render_modal(frame, area, &modal, &theme))
+        .draw(|frame| render_modal(frame, area, &modal, &theme, false))
         .unwrap();
     let rendered = terminal.backend().to_string();
     assert!(rendered.contains("Remove finalizers"), "{rendered}");
@@ -3526,10 +3526,10 @@ fn help_modal_styles_headings_keys_and_descriptions() {
     terminal.draw(|frame| render(frame, &app)).unwrap();
 
     let buffer = terminal.backend().buffer();
-    assert_eq!(buffer.cell((7, 3)).unwrap().fg, app.theme.palette.teal());
-    assert_eq!(buffer.cell((7, 4)).unwrap().fg, app.theme.palette.yellow());
+    assert_eq!(buffer.cell((7, 4)).unwrap().fg, app.theme.palette.teal());
+    assert_eq!(buffer.cell((7, 5)).unwrap().fg, app.theme.palette.yellow());
     assert_eq!(
-        buffer.cell((25, 4)).unwrap().fg,
+        buffer.cell((25, 5)).unwrap().fg,
         app.theme.palette.overlay1()
     );
 }
@@ -3555,7 +3555,7 @@ fn yaml_key_legend_uses_sofka_subtle_color() {
     let mut terminal = Terminal::new(backend).unwrap();
     let theme = app().theme;
     terminal
-        .draw(|frame| render_modal(frame, frame.area(), &modal, &theme))
+        .draw(|frame| render_modal(frame, frame.area(), &modal, &theme, false))
         .unwrap();
     assert_eq!(
         terminal.backend().buffer().cell((0, 19)).unwrap().fg,
@@ -4247,7 +4247,7 @@ fn yaml_modal_wraps_long_lines() {
     let theme = app().theme;
 
     terminal
-        .draw(|frame| render_modal(frame, frame.area(), &modal, &theme))
+        .draw(|frame| render_modal(frame, frame.area(), &modal, &theme, false))
         .unwrap();
 
     let rendered = terminal.backend().to_string();
@@ -4270,7 +4270,7 @@ fn mutation_error_modal_wraps_long_lines_and_uses_danger_border() {
     terminal
         .draw(|frame| {
             let area = content_modal_area(frame.area(), ContentKind::Error);
-            render_modal(frame, area, &modal, &theme);
+            render_modal(frame, area, &modal, &theme, false);
         })
         .unwrap();
 
@@ -4292,7 +4292,7 @@ fn popups_always_fill_their_whole_area_with_the_overlay_background() {
     assert!(!theme.background);
     let area = content_modal_area(Rect::new(0, 0, 60, 20), kind);
     terminal
-        .draw(|frame| render_modal(frame, area, &modal, &theme))
+        .draw(|frame| render_modal(frame, area, &modal, &theme, false))
         .unwrap();
     let buffer = terminal.backend().buffer();
     for y in area.y..area.y + area.height {
@@ -4321,7 +4321,7 @@ fn full_screen_views_and_main_screen_follow_skin_background() {
             let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
             let area = Rect::new(0, 0, 60, 20);
             terminal
-                .draw(|frame| render_modal(frame, area, &modal, &app.theme))
+                .draw(|frame| render_modal(frame, area, &modal, &app.theme, false))
                 .unwrap();
             let cell = terminal.backend().buffer().cell((30, 10)).unwrap();
             assert_eq!(cell.bg, expected, "{kind:?} background={background}");
@@ -4404,10 +4404,7 @@ fn help_mouse_wheel_scrolls_and_clamps_without_a_snapshot() {
     for _ in 0..30 {
         app.handle_mouse(event, area);
     }
-    assert_eq!(
-        app.help_scroll,
-        help_row_count(help_area) - (help_area.height - 3)
-    );
+    assert_eq!(app.help_scroll, help_max_scroll(help_area));
     for _ in 0..30 {
         app.handle_mouse(
             MouseEvent {
@@ -4419,6 +4416,380 @@ fn help_mouse_wheel_scrolls_and_clamps_without_a_snapshot() {
     }
     assert_eq!(app.help_scroll, 0);
     assert_eq!(app.mode, InputMode::Help);
+}
+
+fn help_frame(screen: Rect, area: Rect, scroll: u16) -> Vec<String> {
+    help_frame_with(screen, area, scroll, false)
+}
+
+fn help_frame_with(screen: Rect, area: Rect, scroll: u16, ascii: bool) -> Vec<String> {
+    let app = app();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(
+        screen.width,
+        screen.height,
+    ))
+    .unwrap();
+    terminal
+        .draw(|frame| render_help(frame, area, scroll, &app.theme, ascii))
+        .unwrap();
+    buffer_rows(terminal.backend().buffer())
+}
+
+fn buffer_rows(buffer: &Buffer) -> Vec<String> {
+    (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect()
+}
+
+fn modal_rows(app: &App, modal: &Modal, screen: Rect, area: Rect, ascii: bool) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+    terminal
+        .draw(|frame| render_modal(frame, area, modal, &app.theme, ascii))
+        .unwrap();
+    buffer_rows(terminal.backend().buffer())
+}
+
+fn column_symbols(rows: &[String], x: u16, y: u16, height: u16) -> Vec<char> {
+    rows[usize::from(y)..usize::from(y + height)]
+        .iter()
+        .map(|row| row.chars().nth(usize::from(x)).unwrap())
+        .collect()
+}
+
+/// Top/mid/bottom thumb positions of a scrollbar drawn over a border column.
+fn assert_thumb_progression(top: &[char], mid: &[char], end: &[char], thumb: char) {
+    let top_thumb = thumb_rows(top, thumb);
+    let mid_thumb = thumb_rows(mid, thumb);
+    let end_thumb = thumb_rows(end, thumb);
+    assert!(!top_thumb.is_empty() && !mid_thumb.is_empty() && !end_thumb.is_empty());
+    assert_eq!(top_thumb[0], 0);
+    assert_eq!(*end_thumb.last().unwrap(), top.len() - 1);
+    assert!(mid_thumb[0] > top_thumb[0]);
+    assert!(mid_thumb[0] < end_thumb[0]);
+    for (column, thumb_at) in [(top, &top_thumb), (mid, &mid_thumb), (end, &end_thumb)] {
+        for (row, symbol) in column.iter().enumerate() {
+            if !thumb_at.contains(&row) {
+                assert_eq!(*symbol, '│', "row {row}");
+            }
+        }
+    }
+}
+
+fn help_inner(row: &str, area: Rect) -> String {
+    row.chars()
+        .skip(usize::from(area.x) + 1)
+        .take(usize::from(area.width) - 2)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+#[test]
+fn help_modal_pads_content_from_border_and_footer() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let area = centered(screen, 72, 20);
+    let rows = help_rows(area.width - 2);
+    let first = rows.first().unwrap().1.trim().to_string();
+    let last = rows.last().unwrap().1.trim().to_string();
+    let top_y = usize::from(area.y);
+    let bottom_y = usize::from(area.y + area.height - 1);
+
+    let frame = help_frame(screen, area, 0);
+    assert!(help_inner(&frame[top_y + 1], area).is_empty());
+    assert!(help_inner(&frame[top_y + 2], area).contains(&first));
+
+    let frame = help_frame(screen, area, help_max_scroll(area));
+    assert!(help_inner(&frame[bottom_y - 1], area).contains("close"));
+    assert!(help_inner(&frame[bottom_y - 2], area).is_empty());
+    assert!(help_inner(&frame[bottom_y - 3], area).contains(&last));
+}
+
+fn help_scrollbar_column(frame: &[String], area: Rect) -> Vec<char> {
+    column_symbols(
+        frame,
+        area.x + area.width - 1,
+        area.y + 2,
+        help_body_height(area),
+    )
+}
+
+fn thumb_rows(column: &[char], thumb: char) -> Vec<usize> {
+    column
+        .iter()
+        .enumerate()
+        .filter_map(|(row, symbol)| (*symbol == thumb).then_some(row))
+        .collect()
+}
+
+#[test]
+fn help_modal_shows_scrollbar_only_when_content_overflows() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let area = centered(screen, 72, 20);
+    let title_y = usize::from(area.y);
+    let max = help_max_scroll(area);
+    assert!(max > 2);
+
+    let top = help_frame(screen, area, 0);
+    let mid = help_frame(screen, area, max / 2);
+    let end = help_frame(screen, area, max);
+    for frame in [&top, &mid, &end] {
+        assert!(frame[title_y].contains(" Help "));
+        assert!(!frame[title_y].contains('/'));
+    }
+    assert!(top[usize::from(area.y + area.height - 2)].contains("j/k:scroll"));
+
+    let track_len = usize::from(help_body_height(area));
+    let top_col = help_scrollbar_column(&top, area);
+    let mid_col = help_scrollbar_column(&mid, area);
+    let end_col = help_scrollbar_column(&end, area);
+    let top_thumb = thumb_rows(&top_col, '┃');
+    let mid_thumb = thumb_rows(&mid_col, '┃');
+    let end_thumb = thumb_rows(&end_col, '┃');
+    assert!(!top_thumb.is_empty());
+    assert_eq!(top_thumb[0], 0);
+    assert_eq!(*end_thumb.last().unwrap(), track_len - 1);
+    assert!(mid_thumb[0] > top_thumb[0]);
+    assert!(mid_thumb[0] < end_thumb[0]);
+    assert_eq!(top_thumb.len(), end_thumb.len());
+    for (col, thumb) in [
+        (&top_col, &top_thumb),
+        (&mid_col, &mid_thumb),
+        (&end_col, &end_thumb),
+    ] {
+        for (row, symbol) in col.iter().enumerate() {
+            if !thumb.contains(&row) {
+                assert_eq!(*symbol, '│');
+            }
+        }
+    }
+
+    let corner_x = usize::from(area.x + area.width - 1);
+    let edge = |frame: &[String], y: u16| frame[usize::from(y)].chars().nth(corner_x).unwrap();
+    assert_eq!(edge(&top, area.y), '╮');
+    assert_eq!(edge(&end, area.y + area.height - 1), '╯');
+    for frame in [&top, &mid, &end] {
+        assert_eq!(edge(frame, area.y + 1), '│');
+        assert_eq!(edge(frame, area.y + area.height - 3), '│');
+        assert_eq!(edge(frame, area.y + area.height - 2), '│');
+    }
+
+    let tall_screen = Rect::new(0, 0, 80, 100);
+    let tall = Rect::new(4, 0, 72, 100);
+    let frame = help_frame(tall_screen, tall, 0);
+    assert!(frame[0].contains("Help"));
+    assert!(!frame[0].contains('/'));
+    assert!(frame.iter().all(|row| !row.contains('┃')));
+    assert!(!frame[98].contains("j/k:scroll"));
+    assert!(frame[98].contains("close"));
+}
+
+#[test]
+fn help_modal_scrollbar_uses_ascii_glyphs() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let area = centered(screen, 72, 20);
+    let top = help_frame_with(screen, area, 0, true);
+    let end = help_frame_with(screen, area, help_max_scroll(area), true);
+    let top_col = help_scrollbar_column(&top, area);
+    let end_col = help_scrollbar_column(&end, area);
+    let top_thumb = thumb_rows(&top_col, '#');
+    let end_thumb = thumb_rows(&end_col, '#');
+    assert_eq!(top_thumb[0], 0);
+    assert_eq!(*end_thumb.last().unwrap(), top_col.len() - 1);
+    for (col, thumb) in [(&top_col, &top_thumb), (&end_col, &end_thumb)] {
+        for (row, symbol) in col.iter().enumerate() {
+            if !thumb.contains(&row) {
+                assert_eq!(*symbol, '│');
+            }
+        }
+    }
+    assert!(top.iter().all(|row| !row.contains(['▪', '·', '┃'])));
+}
+
+fn long_text(kind: ContentKind) -> Modal {
+    let body = (0..80)
+        .map(|index| format!("key{index}: value"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Modal::text("Title", body, kind)
+}
+
+fn set_text_scroll(modal: &mut Modal, scroll: u16) {
+    match modal {
+        Modal::Text { state, .. } | Modal::Inspector { state, .. } => {
+            state.vertical_scroll = scroll;
+        }
+        _ => panic!("expected text modal"),
+    }
+}
+
+fn text_max_scroll(modal: &Modal, body: Rect) -> u16 {
+    match modal {
+        Modal::Text { content, state, .. } | Modal::Inspector { content, state, .. } => {
+            content
+                .scroll_bounds(body.width, body.height, state.wrapped)
+                .0
+        }
+        _ => panic!("expected text modal"),
+    }
+}
+
+#[test]
+fn text_views_draw_a_scrollbar_thumb_on_the_right_border_only_when_overflowing() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let app = app();
+    for kind in [
+        ContentKind::Yaml,
+        ContentKind::Describe,
+        ContentKind::Events,
+        ContentKind::Error,
+        ContentKind::SmallError,
+    ] {
+        let area = content_modal_area(screen, kind);
+        let layout = ContentLayout::new(area, kind, 0);
+        let x = area.x + area.width - 1;
+        let mut modal = long_text(kind);
+        let max = text_max_scroll(&modal, layout.body);
+        assert!(max > 2, "{kind:?}");
+        for (ascii, thumb) in [(false, '┃'), (true, '#')] {
+            let columns = [0, max / 2, max].map(|scroll| {
+                set_text_scroll(&mut modal, scroll);
+                let rows = modal_rows(&app, &modal, screen, area, ascii);
+                for y in [area.y, area.y + area.height - 1, layout.footer.y] {
+                    let symbol = rows[usize::from(y)].chars().nth(usize::from(x)).unwrap();
+                    assert_ne!(symbol, thumb, "{kind:?} corner/footer row {y}");
+                }
+                column_symbols(&rows, x, layout.body.y, layout.body.height)
+            });
+            assert_thumb_progression(&columns[0], &columns[1], &columns[2], thumb);
+        }
+
+        let short = Modal::text("Title", "a: b", kind);
+        let rows = modal_rows(&app, &short, screen, area, false);
+        assert!(rows.iter().all(|row| !row.contains('┃')), "{kind:?}");
+    }
+}
+
+#[test]
+fn text_view_scrollbar_follows_wrapped_row_counts() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let mut app = app();
+    let body = (0..40)
+        .map(|index| format!("key{index}: value"))
+        .chain((0..20).map(|index| format!("long{index}: {}", "x".repeat(200))))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.modal = Some(Modal::text("Title", body, ContentKind::Yaml));
+    let layout = ContentLayout::new(screen, ContentKind::Yaml, 0);
+    let x = screen.width - 1;
+    let thumb_len = |app: &App| {
+        let modal = app.modal.as_ref().unwrap();
+        let rows = modal_rows(app, modal, screen, screen, false);
+        let column = column_symbols(&rows, x, layout.body.y, layout.body.height);
+        let thumb = thumb_rows(&column, '┃');
+        assert_eq!(thumb[0], 0);
+        thumb.len()
+    };
+    let wrapped = thumb_len(&app);
+    press(&mut app, KeyCode::Char('w'), screen);
+    let Some(Modal::Text { state, .. }) = &app.modal else {
+        panic!("expected text modal");
+    };
+    assert!(!state.wrapped);
+    let unwrapped = thumb_len(&app);
+    assert!(unwrapped > wrapped, "{unwrapped} vs {wrapped}");
+}
+
+fn exclude_picker(count: usize, scroll: usize) -> Modal {
+    Modal::ExcludePicker {
+        kinds: (0..count)
+            .map(|index| resource_kind("example.io", &format!("Kind{index:02}")))
+            .collect(),
+        excluded: HashSet::new(),
+        cursor: scroll,
+        scroll,
+    }
+}
+
+#[test]
+fn exclude_picker_draws_a_scrollbar_thumb_only_when_overflowing() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let app = app();
+    let area = exclude_picker_area(screen, 40);
+    let height = area.height - 3;
+    let max = 40 - usize::from(height);
+    let x = area.x + area.width - 1;
+    let columns = [0, max / 2, max].map(|scroll| {
+        let rows = modal_rows(&app, &exclude_picker(40, scroll), screen, area, false);
+        for y in [area.y, area.y + area.height - 2, area.y + area.height - 1] {
+            assert_ne!(rows[usize::from(y)].chars().nth(usize::from(x)), Some('┃'));
+        }
+        column_symbols(&rows, x, area.y + 1, height)
+    });
+    assert_thumb_progression(&columns[0], &columns[1], &columns[2], '┃');
+
+    let area = exclude_picker_area(screen, 3);
+    let rows = modal_rows(&app, &exclude_picker(3, 0), screen, area, false);
+    assert!(rows.iter().all(|row| !row.contains('┃')));
+}
+
+fn finalizer_review(app: &App, finalizers: usize, scroll: u16) -> Modal {
+    Modal::FinalizerReview {
+        targets: vec![FinalizerTarget {
+            target: app.selected_target().unwrap(),
+            finalizers: (0..finalizers)
+                .map(|index| format!("f{index}.io/x"))
+                .collect(),
+        }],
+        names: (0..finalizers)
+            .map(|index| (format!("f{index}.io/x"), 1))
+            .collect(),
+        selected: HashSet::from([0, 1]),
+        cursor: 0,
+        scroll,
+    }
+}
+
+#[test]
+fn finalizer_review_draws_a_scrollbar_thumb_only_when_overflowing() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let app = app_with_finalizers();
+    let area = centered(screen, 100, 24);
+    let body_height = area.height - 2 - 2 - 1;
+    let x = area.x + area.width - 1;
+    let max = 1 + 2 + 28 - usize::from(body_height);
+    let columns = [0, max / 2, max].map(|scroll| {
+        let modal = finalizer_review(&app, 30, u16::try_from(scroll).unwrap());
+        let rows = modal_rows(&app, &modal, screen, area, false);
+        for y in [area.y, area.y + area.height - 1] {
+            assert_ne!(rows[usize::from(y)].chars().nth(usize::from(x)), Some('┃'));
+        }
+        column_symbols(&rows, x, area.y + 1, body_height)
+    });
+    assert_thumb_progression(&columns[0], &columns[1], &columns[2], '┃');
+
+    let rows = modal_rows(&app, &finalizer_review(&app, 3, 0), screen, area, false);
+    assert!(rows.iter().all(|row| !row.contains('┃')));
+}
+
+#[test]
+fn help_modal_drops_padding_on_tiny_terminals() {
+    let screen = Rect::new(0, 0, 80, 5);
+    let area = Rect::new(4, 0, 72, 5);
+    assert_eq!(help_body_height(area), 2);
+    let frame = help_frame(screen, area, 0);
+    assert!(!help_inner(&frame[1], area).is_empty());
+    let frame = help_frame(screen, area, help_max_scroll(area));
+    let last = help_rows(area.width - 2)
+        .last()
+        .unwrap()
+        .1
+        .trim()
+        .to_string();
+    assert!(help_inner(&frame[2], area).contains(&last));
 }
 
 #[test]
@@ -7254,6 +7625,40 @@ fn help_descriptions_wrap_instead_of_being_cut_off() {
     assert!(joined.contains("also Ctrl+K / Ctrl+J)"));
 }
 
+#[test]
+fn help_footer_is_indented_one_space() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let area = centered(screen, 72, 20);
+    let frame = help_frame(screen, area, 0);
+    let footer: String = frame[usize::from(area.y + area.height - 2)]
+        .chars()
+        .skip(usize::from(area.x))
+        .collect();
+    assert!(footer.starts_with("│ j/k:scroll"), "{footer:?}");
+}
+
+#[test]
+fn help_descriptions_leave_a_blank_cell_before_the_right_border() {
+    for (binding, text, _) in help_rows(70) {
+        if binding.is_some() {
+            assert!(20 + text.chars().count() < 70, "{text:?}");
+        }
+    }
+    let screen = Rect::new(0, 0, 80, 80);
+    let area = centered(screen, 72, 78);
+    let frame = help_frame(screen, area, 0);
+    let upgrade = frame
+        .iter()
+        .find(|line| line.contains(":upgrade"))
+        .expect("upgrade row");
+    let right: String = upgrade
+        .chars()
+        .skip(usize::from(area.x + area.width - 2))
+        .take(2)
+        .collect();
+    assert_eq!(right, " │", "{upgrade:?}");
+}
+
 fn header_text(app: &App, width: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
     terminal
@@ -7736,6 +8141,49 @@ mod inspector_tests {
             panic!("expected inspector");
         };
         assert_eq!(state.search_input.as_deref(), Some("i"));
+    }
+
+    #[test]
+    fn inspector_scrollbar_sits_on_the_content_panel_border_only() {
+        let screen = Rect::new(0, 0, 80, 24);
+        let mut app = composite_app();
+        open(&mut app, InspectorTab::Composition);
+        let mut inspection = sample_inspection();
+        if let Section::Loaded(view) = &mut inspection.composition {
+            view.source_yaml = (0..80)
+                .map(|index| format!("key{index}: value\n"))
+                .collect();
+        }
+        app.apply_inspection(app.inspector_generation, Ok(inspection));
+        let Some(Modal::Inspector { load, .. }) = &app.modal else {
+            panic!("expected inspector");
+        };
+        let summary_rows = inspector_header(load, InspectorTab::Composition, IDENTITY)
+            .rows
+            .len();
+        let layout = ContentLayout::new(screen, ContentKind::Inspector, summary_rows);
+        let summary = layout.summary.expect("summary panel");
+        let x = screen.width - 1;
+        let max = text_max_scroll(app.modal.as_ref().unwrap(), layout.body);
+        assert!(max > 2);
+
+        for (ascii, thumb) in [(false, '┃'), (true, '#')] {
+            let columns = [0, max / 2, max].map(|scroll| {
+                set_text_scroll(app.modal.as_mut().unwrap(), scroll);
+                let rows = modal_rows(&app, app.modal.as_ref().unwrap(), screen, screen, ascii);
+                let outside = column_symbols(&rows, x, 0, screen.height);
+                for (y, symbol) in outside.iter().enumerate() {
+                    let y = u16::try_from(y).unwrap();
+                    if y < layout.body.y || y >= layout.body.y + layout.body.height {
+                        assert_ne!(*symbol, thumb, "row {y}");
+                    }
+                }
+                let summary_column = column_symbols(&rows, x, summary.y + 1, summary.height - 2);
+                assert!(summary_column.iter().all(|symbol| *symbol == '│'));
+                column_symbols(&rows, x, layout.body.y, layout.body.height)
+            });
+            assert_thumb_progression(&columns[0], &columns[1], &columns[2], thumb);
+        }
     }
 
     #[test]

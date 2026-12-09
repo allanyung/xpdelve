@@ -105,8 +105,7 @@ impl App {
         if area.contains((mouse.column, mouse.row).into())
             && let Some(delta) = vertical_wheel_delta(mouse, count)
         {
-            let max_scroll = help_row_count(area).saturating_sub(area.height.saturating_sub(3));
-            self.help_scroll = scroll_vertical(self.help_scroll, delta, max_scroll);
+            self.help_scroll = scroll_vertical(self.help_scroll, delta, help_max_scroll(area));
         }
     }
 
@@ -877,8 +876,8 @@ impl App {
 
     fn handle_help_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
         let area = centered(terminal_area, 72, 20);
-        let body_height = area.height.saturating_sub(3);
-        let max_scroll = help_row_count(area).saturating_sub(body_height);
+        let body_height = help_body_height(area);
+        let max_scroll = help_max_scroll(area);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
                 self.mode = InputMode::Normal;
