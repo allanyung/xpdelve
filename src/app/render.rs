@@ -52,7 +52,13 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
         render_palette(frame, area, app);
     }
     if app.mode == InputMode::Help {
-        render_help(frame, centered(area, 72, 20), app.help_scroll, &app.theme);
+        render_help(
+            frame,
+            centered(area, 72, 20),
+            app.help_scroll,
+            &app.theme,
+            app.config.ui.ascii,
+        );
     }
     if let Some(modal) = &app.modal {
         let modal_area = match modal {
@@ -429,27 +435,24 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
             .position(horizontal.offset)
             .viewport_content_length(horizontal.viewport_width);
         frame.render_stateful_widget(
-            Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
-                .begin_symbol(Some(if app.config.ui.ascii { "<" } else { "◀" }))
-                .end_symbol(Some(if app.config.ui.ascii { ">" } else { "▶" }))
-                .begin_style(if horizontal.offset == 0 {
-                    app.theme.subtle().add_modifier(Modifier::DIM)
-                } else {
-                    app.theme.title()
-                })
-                .end_style(if horizontal.offset == horizontal.max_offset() {
-                    app.theme.subtle().add_modifier(Modifier::DIM)
-                } else {
-                    app.theme.title()
-                })
-                .track_symbol(Some(if app.config.ui.ascii { "." } else { "·" }))
-                .track_style(app.theme.subtle())
-                .thumb_symbol(if app.config.ui.ascii { "-" } else { "▪" })
-                .thumb_style(if app.theme.colors_enabled {
-                    app.theme.fg(app.theme.palette.subtext1())
-                } else {
-                    app.theme.subtle()
-                }),
+            subtle_scrollbar(
+                ScrollbarOrientation::HorizontalBottom,
+                &app.theme,
+                Some(if app.config.ui.ascii { "." } else { "·" }),
+                if app.config.ui.ascii { "-" } else { "▪" },
+            )
+            .begin_symbol(Some(if app.config.ui.ascii { "<" } else { "◀" }))
+            .end_symbol(Some(if app.config.ui.ascii { ">" } else { "▶" }))
+            .begin_style(if horizontal.offset == 0 {
+                app.theme.subtle().add_modifier(Modifier::DIM)
+            } else {
+                app.theme.title()
+            })
+            .end_style(if horizontal.offset == horizontal.max_offset() {
+                app.theme.subtle().add_modifier(Modifier::DIM)
+            } else {
+                app.theme.title()
+            }),
             scrollbar_area,
             &mut state,
         );
@@ -459,6 +462,23 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
             .content
             .render_selection(frame, body, selection.text, TREE_VIEWPORT, &app.theme);
     }
+}
+
+fn subtle_scrollbar(
+    orientation: ScrollbarOrientation,
+    theme: &Theme,
+    track_symbol: Option<&'static str>,
+    thumb_symbol: &'static str,
+) -> Scrollbar<'static> {
+    Scrollbar::new(orientation)
+        .track_symbol(track_symbol)
+        .track_style(theme.subtle())
+        .thumb_symbol(thumb_symbol)
+        .thumb_style(if theme.colors_enabled {
+            theme.fg(theme.palette.subtext1())
+        } else {
+            theme.subtle()
+        })
 }
 
 /// `haystack.to_lowercase().contains(needle)` without allocating for ASCII rows.
@@ -1999,12 +2019,43 @@ pub(super) fn help_row_count(area: Rect) -> u16 {
     help_rows(area.width.saturating_sub(2)).len() as u16
 }
 
-pub(super) fn render_help(frame: &mut ratatui::Frame<'_>, area: Rect, scroll: u16, theme: &Theme) {
+/// One blank row above the content and one above the footer, dropped on tiny terminals.
+fn help_padding(inner_height: u16) -> u16 {
+    u16::from(inner_height >= 4)
+}
+
+pub(super) fn help_body_height(area: Rect) -> u16 {
+    let inner_height = area.height.saturating_sub(2);
+    inner_height.saturating_sub(1 + 2 * help_padding(inner_height))
+}
+
+pub(super) fn help_max_scroll(area: Rect) -> u16 {
+    help_row_count(area).saturating_sub(help_body_height(area))
+}
+
+pub(super) fn render_help(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    scroll: u16,
+    theme: &Theme,
+    ascii: bool,
+) {
     clear_overlay(frame, area, theme);
-    let block = bordered_block(" Help ", theme);
+    let body_height = help_body_height(area);
+    let max_scroll = help_max_scroll(area);
+    let scroll = scroll.min(max_scroll);
+    let scrollable = max_scroll > 0;
+    let block = bordered_block(" Help ".to_string(), theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let regions = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
+    let padding = help_padding(inner.height);
+    let regions = Layout::vertical([
+        Constraint::Length(padding),
+        Constraint::Min(0),
+        Constraint::Length(padding),
+        Constraint::Length(1),
+    ])
+    .split(inner);
     let lines = help_rows(inner.width)
         .into_iter()
         .map(|(binding, text, header)| match binding {
@@ -2023,14 +2074,38 @@ pub(super) fn render_help(frame: &mut ratatui::Frame<'_>, area: Rect, scroll: u1
             ]),
         })
         .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), regions[0]);
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), regions[1]);
+    if scrollable && body_height > 0 {
+        let track = Rect::new(
+            area.x + area.width.saturating_sub(1),
+            regions[1].y,
+            1,
+            regions[1].height,
+        );
+        let mut state = ScrollbarState::new(usize::from(max_scroll) + 1)
+            .position(usize::from(scroll))
+            .viewport_content_length(usize::from(body_height));
+        frame.render_stateful_widget(
+            subtle_scrollbar(
+                ScrollbarOrientation::VerticalRight,
+                theme,
+                None,
+                if ascii { "#" } else { "┃" },
+            )
+            .begin_symbol(None)
+            .end_symbol(None),
+            track,
+            &mut state,
+        );
+    }
+    let hint = if scrollable {
+        "j/k:scroll  PgUp/PgDn:page  g/G:top/bottom  Esc/q/?:close"
+    } else {
+        "Esc/q/?:close"
+    };
     frame.render_widget(
-        Paragraph::new(hint_line(
-            "j/k:scroll  PgUp/PgDn:page  g/G:top/bottom  Esc/q/?:close",
-            theme,
-        ))
-        .style(theme.subtle()),
-        regions[1],
+        Paragraph::new(hint_line(&format!(" {hint}"), theme)).style(theme.subtle()),
+        regions[3],
     );
 }
 

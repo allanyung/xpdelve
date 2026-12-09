@@ -3526,10 +3526,10 @@ fn help_modal_styles_headings_keys_and_descriptions() {
     terminal.draw(|frame| render(frame, &app)).unwrap();
 
     let buffer = terminal.backend().buffer();
-    assert_eq!(buffer.cell((7, 3)).unwrap().fg, app.theme.palette.teal());
-    assert_eq!(buffer.cell((7, 4)).unwrap().fg, app.theme.palette.yellow());
+    assert_eq!(buffer.cell((7, 4)).unwrap().fg, app.theme.palette.teal());
+    assert_eq!(buffer.cell((7, 5)).unwrap().fg, app.theme.palette.yellow());
     assert_eq!(
-        buffer.cell((25, 4)).unwrap().fg,
+        buffer.cell((25, 5)).unwrap().fg,
         app.theme.palette.overlay1()
     );
 }
@@ -4404,10 +4404,7 @@ fn help_mouse_wheel_scrolls_and_clamps_without_a_snapshot() {
     for _ in 0..30 {
         app.handle_mouse(event, area);
     }
-    assert_eq!(
-        app.help_scroll,
-        help_row_count(help_area) - (help_area.height - 3)
-    );
+    assert_eq!(app.help_scroll, help_max_scroll(help_area));
     for _ in 0..30 {
         app.handle_mouse(
             MouseEvent {
@@ -4419,6 +4416,178 @@ fn help_mouse_wheel_scrolls_and_clamps_without_a_snapshot() {
     }
     assert_eq!(app.help_scroll, 0);
     assert_eq!(app.mode, InputMode::Help);
+}
+
+fn help_frame(screen: Rect, area: Rect, scroll: u16) -> Vec<String> {
+    help_frame_with(screen, area, scroll, false)
+}
+
+fn help_frame_with(screen: Rect, area: Rect, scroll: u16, ascii: bool) -> Vec<String> {
+    let app = app();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(
+        screen.width,
+        screen.height,
+    ))
+    .unwrap();
+    terminal
+        .draw(|frame| render_help(frame, area, scroll, &app.theme, ascii))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..screen.height)
+        .map(|y| {
+            (0..screen.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect()
+}
+
+fn help_inner(row: &str, area: Rect) -> String {
+    row.chars()
+        .skip(usize::from(area.x) + 1)
+        .take(usize::from(area.width) - 2)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+#[test]
+fn help_modal_pads_content_from_border_and_footer() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let area = centered(screen, 72, 20);
+    let rows = help_rows(area.width - 2);
+    let first = rows.first().unwrap().1.trim().to_string();
+    let last = rows.last().unwrap().1.trim().to_string();
+    let top_y = usize::from(area.y);
+    let bottom_y = usize::from(area.y + area.height - 1);
+
+    let frame = help_frame(screen, area, 0);
+    assert!(help_inner(&frame[top_y + 1], area).is_empty());
+    assert!(help_inner(&frame[top_y + 2], area).contains(&first));
+
+    let frame = help_frame(screen, area, help_max_scroll(area));
+    assert!(help_inner(&frame[bottom_y - 1], area).contains("close"));
+    assert!(help_inner(&frame[bottom_y - 2], area).is_empty());
+    assert!(help_inner(&frame[bottom_y - 3], area).contains(&last));
+}
+
+fn help_scrollbar_column(frame: &[String], area: Rect) -> Vec<char> {
+    let top = usize::from(area.y + 2);
+    let bottom = top + usize::from(help_body_height(area)) - 1;
+    let x = usize::from(area.x + area.width - 1);
+    frame[top..=bottom]
+        .iter()
+        .map(|row| row.chars().nth(x).unwrap())
+        .collect()
+}
+
+fn thumb_rows(column: &[char], thumb: char) -> Vec<usize> {
+    column
+        .iter()
+        .enumerate()
+        .filter_map(|(row, symbol)| (*symbol == thumb).then_some(row))
+        .collect()
+}
+
+#[test]
+fn help_modal_shows_scrollbar_only_when_content_overflows() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let area = centered(screen, 72, 20);
+    let title_y = usize::from(area.y);
+    let max = help_max_scroll(area);
+    assert!(max > 2);
+
+    let top = help_frame(screen, area, 0);
+    let mid = help_frame(screen, area, max / 2);
+    let end = help_frame(screen, area, max);
+    for frame in [&top, &mid, &end] {
+        assert!(frame[title_y].contains(" Help "));
+        assert!(!frame[title_y].contains('/'));
+    }
+    assert!(top[usize::from(area.y + area.height - 2)].contains("j/k:scroll"));
+
+    let track_len = usize::from(help_body_height(area));
+    let top_col = help_scrollbar_column(&top, area);
+    let mid_col = help_scrollbar_column(&mid, area);
+    let end_col = help_scrollbar_column(&end, area);
+    let top_thumb = thumb_rows(&top_col, '┃');
+    let mid_thumb = thumb_rows(&mid_col, '┃');
+    let end_thumb = thumb_rows(&end_col, '┃');
+    assert!(!top_thumb.is_empty());
+    assert_eq!(top_thumb[0], 0);
+    assert_eq!(*end_thumb.last().unwrap(), track_len - 1);
+    assert!(mid_thumb[0] > top_thumb[0]);
+    assert!(mid_thumb[0] < end_thumb[0]);
+    assert_eq!(top_thumb.len(), end_thumb.len());
+    for (col, thumb) in [
+        (&top_col, &top_thumb),
+        (&mid_col, &mid_thumb),
+        (&end_col, &end_thumb),
+    ] {
+        for (row, symbol) in col.iter().enumerate() {
+            if !thumb.contains(&row) {
+                assert_eq!(*symbol, '│');
+            }
+        }
+    }
+
+    let corner_x = usize::from(area.x + area.width - 1);
+    let edge = |frame: &[String], y: u16| frame[usize::from(y)].chars().nth(corner_x).unwrap();
+    assert_eq!(edge(&top, area.y), '╮');
+    assert_eq!(edge(&end, area.y + area.height - 1), '╯');
+    for frame in [&top, &mid, &end] {
+        assert_eq!(edge(frame, area.y + 1), '│');
+        assert_eq!(edge(frame, area.y + area.height - 3), '│');
+        assert_eq!(edge(frame, area.y + area.height - 2), '│');
+    }
+
+    let tall_screen = Rect::new(0, 0, 80, 100);
+    let tall = Rect::new(4, 0, 72, 100);
+    let frame = help_frame(tall_screen, tall, 0);
+    assert!(frame[0].contains("Help"));
+    assert!(!frame[0].contains('/'));
+    assert!(frame.iter().all(|row| !row.contains('┃')));
+    assert!(!frame[98].contains("j/k:scroll"));
+    assert!(frame[98].contains("close"));
+}
+
+#[test]
+fn help_modal_scrollbar_uses_ascii_glyphs() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let area = centered(screen, 72, 20);
+    let top = help_frame_with(screen, area, 0, true);
+    let end = help_frame_with(screen, area, help_max_scroll(area), true);
+    let top_col = help_scrollbar_column(&top, area);
+    let end_col = help_scrollbar_column(&end, area);
+    let top_thumb = thumb_rows(&top_col, '#');
+    let end_thumb = thumb_rows(&end_col, '#');
+    assert_eq!(top_thumb[0], 0);
+    assert_eq!(*end_thumb.last().unwrap(), top_col.len() - 1);
+    for (col, thumb) in [(&top_col, &top_thumb), (&end_col, &end_thumb)] {
+        for (row, symbol) in col.iter().enumerate() {
+            if !thumb.contains(&row) {
+                assert_eq!(*symbol, '│');
+            }
+        }
+    }
+    assert!(top.iter().all(|row| !row.contains(['▪', '·', '┃'])));
+}
+
+#[test]
+fn help_modal_drops_padding_on_tiny_terminals() {
+    let screen = Rect::new(0, 0, 80, 5);
+    let area = Rect::new(4, 0, 72, 5);
+    assert_eq!(help_body_height(area), 2);
+    let frame = help_frame(screen, area, 0);
+    assert!(!help_inner(&frame[1], area).is_empty());
+    let frame = help_frame(screen, area, help_max_scroll(area));
+    let last = help_rows(area.width - 2)
+        .last()
+        .unwrap()
+        .1
+        .trim()
+        .to_string();
+    assert!(help_inner(&frame[2], area).contains(&last));
 }
 
 #[test]
@@ -7252,6 +7421,40 @@ fn help_descriptions_wrap_instead_of_being_cut_off() {
         .collect::<Vec<_>>()
         .join(" ");
     assert!(joined.contains("also Ctrl+K / Ctrl+J)"));
+}
+
+#[test]
+fn help_footer_is_indented_one_space() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let area = centered(screen, 72, 20);
+    let frame = help_frame(screen, area, 0);
+    let footer: String = frame[usize::from(area.y + area.height - 2)]
+        .chars()
+        .skip(usize::from(area.x))
+        .collect();
+    assert!(footer.starts_with("│ j/k:scroll"), "{footer:?}");
+}
+
+#[test]
+fn help_descriptions_leave_a_blank_cell_before_the_right_border() {
+    for (binding, text, _) in help_rows(70) {
+        if binding.is_some() {
+            assert!(20 + text.chars().count() < 70, "{text:?}");
+        }
+    }
+    let screen = Rect::new(0, 0, 80, 80);
+    let area = centered(screen, 72, 78);
+    let frame = help_frame(screen, area, 0);
+    let upgrade = frame
+        .iter()
+        .find(|line| line.contains(":upgrade"))
+        .expect("upgrade row");
+    let right: String = upgrade
+        .chars()
+        .skip(usize::from(area.x + area.width - 2))
+        .take(2)
+        .collect();
+    assert_eq!(right, " │", "{upgrade:?}");
 }
 
 fn header_text(app: &App, width: u16) -> String {
