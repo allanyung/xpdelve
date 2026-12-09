@@ -3492,9 +3492,8 @@ fn help_modal_scrolls_to_actions_on_a_standard_terminal() {
     terminal.draw(|frame| render(frame, &app)).unwrap();
 
     let rendered = terminal.backend().to_string();
-    assert!(rendered.contains("Navigation"));
-    assert!(rendered.contains("Space"));
-    assert!(!rendered.contains("Actions"));
+    assert!(rendered.contains("Move and expand"));
+    assert!(!rendered.contains("Session"));
     assert!(rendered.contains("j/k:scroll"));
 
     press(&mut app, KeyCode::End, Rect::new(0, 0, 80, 24));
@@ -3503,9 +3502,18 @@ fn help_modal_scrolls_to_actions_on_a_standard_terminal() {
     let rendered = terminal.backend().to_string();
     assert!(rendered.contains("Session"));
     assert!(rendered.contains("refresh now"));
-    assert!(rendered.contains("Actions"));
-    assert!(rendered.contains("select finalizers to remove"));
+    assert!(rendered.contains("show help"));
+    assert!(!rendered.contains("Move and expand"));
+    assert!(!rendered.contains("Move and expand"));
     assert!(rendered.contains("Esc/q/?:close"));
+
+    press(&mut app, KeyCode::PageUp, Rect::new(0, 0, 80, 24));
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+
+    let rendered = terminal.backend().to_string();
+    assert!(rendered.contains("Mark and change"));
+    assert!(rendered.contains("mark / unmark resource for bulk actions"));
+    assert!(rendered.contains("select finalizers to remove"));
 }
 
 #[test]
@@ -5871,6 +5879,27 @@ fn paused_footer_and_help_describe_space_and_p_only() {
         HELP_LINES
             .iter()
             .any(|line| line.contains("request immediate reconcile"))
+    );
+}
+
+#[test]
+fn help_lines_group_headings_appear_in_order() {
+    let headings: Vec<&str> = HELP_LINES
+        .iter()
+        .copied()
+        .filter(|line| !line.is_empty() && !line.starts_with(' '))
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            "Move and expand",
+            "Columns",
+            "Find and filter",
+            "View",
+            "Mark and change",
+            "Palette commands",
+            "Session",
+        ]
     );
 }
 

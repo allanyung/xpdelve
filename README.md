@@ -134,30 +134,93 @@ context, resource, API group, and name through the variables in `args`.
 
 ## Keys
 
-- `j`/`k` or `Up`/`Down`: move through resources
-- `Space`: mark or unmark the highlighted resource for bulk actions (`Esc` clears marks)
-- `Enter`: show resource problem details when available (including the full status of a deleting resource); the footer's `Enter:details` slot is dimmed on other rows
-- `Right`: expand or select the first child
-- `Left`: collapse or select the parent
-- `[`/`]`: collapse or expand the whole tree
-- `L` (Shift+L): show or hide the logical name column (`crossplane.io/composition-resource-name`); hidden by default, enable with `ui.show_logical_name = true`
-- `X` (Shift+X): show or hide the external name column (`crossplane.io/external-name`); hidden by default, enable with `ui.show_external_name = true`
-- `M` (Shift+M): show or hide the management policies column (`spec.managementPolicies`, `*` for the default); hidden by default, enable with `ui.show_management_policies = true`
-- `:`: choose a resource kind; `/`: filter; `Ctrl+F`: find (both apply and highlight as you type; Esc restores the previous value); `n`/`N`: next or previous match
-- `d`, `y`, `s`, `E`: describe, live YAML, status, and events
-- `i`, `I`: read-only inspector for the selected composite or claim: its Composition or its XRD. Each tab is two stacked panels: a summary panel on top with the selected resource, then the Composition name, mode, pinned revision with its lag behind the latest, and function health, or the XRD group, kind, and claim kind; and a content panel below it with the full YAML of the pinned CompositionRevision or the Composition (without `managedFields`), or the XRD field tree (grouped by version) with colored types and `*` for required fields. The summary panel title is the tab strip with the active tab highlighted; the content panel title names its content and shows the search match count. Both panels are shown in every state (loading, failed, or a section that cannot be read keep the summary's `Resource` row and show the state in the content panel), so the layout never changes as data arrives; the summary panel is hidden only when the terminal is too short, leaving one panel whose title carries the resource and the tab strip, so the resource is shown once. Search and copy apply to the content only. `Tab`/`Shift+Tab` switch tabs, also `:composition` and `:xrd`; works with `--readonly` (all fetches are GETs)
-- `:upgrade`: open the revision upgrade view (see `docs/keys.md`): `Space`/`a` mark, `Enter` review, `Esc` back
-- `p`: pause or unpause the highlighted (or marked) Crossplane resources; mixed selections ask which direction
-- `f`: request an immediate reconcile of the highlighted (or marked) resources by setting `crossplane.io/reconcile-requested-at` to the current time
-- `ctrl+d`: delete the highlighted (or marked) resources with a propagation-policy confirmation
-- `ctrl+x`: remove chosen finalizers from the highlighted (or marked) resources after a per-resource review; nothing is preselected
-- `e`: run `kubectl edit`
-- `c`: copy the canonical resource identifier using OSC 52
-- `h`/`l`, Shift+Left/Right: scroll middle columns while resource names and status stay pinned; thumbwheel or Shift+wheel also works over the tree
-- Mouse wheel: move up/down through the tree, or scroll text views and help vertically (three rows per wheel event)
-- `r`: refresh; `P`: pause automatic refresh; `?`: help; `q`: quit
+This is the quick reference. See [docs/keys.md](docs/keys.md) for the full keybinding guide.
 
-The footer's left side never changes as the selection moves; it drops the least important hints on narrow terminals, so `?` always lists every key. Three fixed slots (`Enter:details`, `i/I:inspect`, `h/l:scroll`) follow the left-hand hints after a dim `│` and stay in the same columns while you navigate; they are dimmed when they do not apply to the selected row or tree, and are omitted on terminals narrower than 92 columns. The write actions (`ctrl+d`, `p`, `f`, `e`) are hidden with `--readonly`.
+### Move and expand
+
+| Key | Action |
+| --- | --- |
+| `j`/`k` or `Up`/`Down` | Move through resources |
+| `g`/`G`, `Home`/`End` | Select the first or last resource |
+| `Right` | Expand or select the first child |
+| `Left` | Collapse or select the parent |
+| `[`/`]` | Collapse or expand the whole tree |
+| Mouse wheel | Move through the tree, or scroll text views and help (three rows per wheel event) |
+
+### Columns
+
+| Key | Action |
+| --- | --- |
+| `h`/`l`, Shift+Left/Right | Scroll middle columns while resource names and status stay pinned (thumbwheel or Shift+wheel also works over the tree) |
+| `L` (Shift+L) | Show or hide the logical name column (`crossplane.io/composition-resource-name`); config `ui.show_logical_name = true` |
+| `X` (Shift+X) | Show or hide the external name column (`crossplane.io/external-name`); config `ui.show_external_name = true` |
+| `M` (Shift+M) | Show or hide the management policies column (`spec.managementPolicies`, `*` for the default); config `ui.show_management_policies = true` |
+
+All three optional columns are hidden by default.
+
+### Find and filter
+
+| Key | Action |
+| --- | --- |
+| `:` | Choose a resource kind (command palette) |
+| `/` | Filter the tree (applies and highlights as you type; `Esc` restores the previous value) |
+| `Ctrl+F` | Find in the tree (applies and highlights as you type; `Esc` restores the previous value) |
+| `n`/`N` | Next or previous match |
+| `Esc` | Clear marks, then filters |
+
+### View
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Show resource problem details when available, including the full status of a deleting resource |
+| `d` | Describe the resource |
+| `y` | Show live YAML |
+| `s` | Show status |
+| `E` | Show events |
+| `i`, `I` | Open the read-only inspector for the selected composite or claim, on its Composition or XRD tab (`Tab`/`Shift+Tab` switch tabs, works with `--readonly`; see [docs/keys.md](docs/keys.md#inspector)) |
+| `c` | Copy the canonical resource identifier using OSC 52 |
+
+### Mark and change
+
+These actions apply to the highlighted resource, or to all marked resources. Write actions are hidden with `--readonly`.
+
+| Key | Action |
+| --- | --- |
+| `Space` | Mark or unmark the highlighted resource (`Esc` clears marks) |
+| `p` | Pause or unpause Crossplane resources (mixed selections ask which direction) |
+| `f` | Request an immediate reconcile by setting `crossplane.io/reconcile-requested-at` to the current time |
+| `ctrl+d` | Delete with a propagation-policy confirmation |
+| `ctrl+x` | Remove chosen finalizers after a per-resource review (nothing is preselected) |
+| `e` | Run `kubectl edit` |
+
+### Palette commands
+
+Type these after `:`. Details are in [Command palette, filtering, and exclusion](#command-palette-filtering-and-exclusion).
+
+| Command | Action |
+| --- | --- |
+| `:upgrade` | Open the revision upgrade view (`Space`/`a` mark, `Enter` review, `Esc` back; see [docs/keys.md](docs/keys.md)) |
+| `:composition` | Open the inspector on the Composition tab |
+| `:xrd` | Open the inspector on the XRD tab |
+| `:clear` | Clear the selected kind filter |
+| `:exclude` | Hide resource kinds from the tree for the current session |
+| `:health` | Filter resources by health status |
+| `:skin` | Open the theme picker |
+| `:reload` | Reload the active configuration file |
+| `:quit` | Close xpdelve |
+
+### Session
+
+| Key | Action |
+| --- | --- |
+| `r` | Refresh |
+| `P` | Pause automatic refresh |
+| `?` | Show help |
+| `q` | Quit |
+
+### Footer hints
+
+The footer's left side never changes as the selection moves. It drops the least important hints on narrow terminals, so `?` always lists every key. Three fixed slots (`Enter:details`, `i/I:inspect`, `h/l:scroll`) follow the left-hand hints after a dim `│`. They are dimmed when they do not apply to the selected row or tree, and are omitted on terminals narrower than 92 columns. Write actions are hidden with `--readonly`. See [docs/keys.md](docs/keys.md#footer-hints) for details.
 
 ### Extra tree columns
 
