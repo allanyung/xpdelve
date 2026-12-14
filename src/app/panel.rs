@@ -1,5 +1,7 @@
 use super::inspector::{HeaderRow, Tone};
-use super::render::{HEADER_LABEL_WIDTH, bordered_block, header_lines, truncate_end};
+use super::render::{
+    HEADER_LABEL_WIDTH, bordered_block, header_lines, health_filter_label, truncate_end,
+};
 use super::upgrade::UpgradeInfo;
 use super::*;
 use crate::text::{counted, plural};
@@ -169,6 +171,12 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
     }];
     if counts.paused > 0 {
         health_spans.push((format!("{sep}{} paused", counts.paused), Tone::Resource));
+    }
+    if app.health_filter != HealthFilter::All {
+        health_spans.push((
+            format!("{sep}showing {}", health_filter_label(app.health_filter)),
+            Tone::Resource,
+        ));
     }
     let health = HeaderRow {
         label: "Health",

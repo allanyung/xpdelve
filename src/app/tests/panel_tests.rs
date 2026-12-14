@@ -613,3 +613,29 @@ fn overview_page_size_matches_the_viewport_under_the_panel() {
     let start = app.resource_view_start(viewport);
     assert!(app.selection.visible_index < start + viewport);
 }
+
+#[test]
+fn panel_health_row_names_an_active_health_filter() {
+    let mut app = overview_app();
+    let area = Rect::new(0, 0, 100, 30);
+    let health = |app: &App| {
+        panel_text(&panel::overview_panel_rows(app, Some(40))[1])
+            .1
+            .unwrap()
+    };
+    assert!(!health(&app).contains("showing"));
+    shift(&mut app, 'H', area);
+    assert!(
+        health(&app).ends_with(" · showing Unhealthy"),
+        "{}",
+        health(&app)
+    );
+    shift(&mut app, 'H', area);
+    assert!(
+        health(&app).ends_with(" · showing Healthy"),
+        "{}",
+        health(&app)
+    );
+    shift(&mut app, 'H', area);
+    assert!(!health(&app).contains("showing"));
+}

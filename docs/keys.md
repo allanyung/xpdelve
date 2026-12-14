@@ -73,6 +73,7 @@ listed here works the same on both screens.
 | `/` | Filter rows, keeping matching ancestor paths |
 | `Ctrl+F` | Find text without hiding rows |
 | `n`/`N` | Next or previous find match |
+| `H` (Shift+H) | Cycle the health filter: all, unhealthy, healthy |
 | `v` | Overview and upgrade view: toggle showing only resources with an upgrade available |
 | `Esc` | Clear marks first, then find and all filters; in a trace opened from the overview, then return to the overview |
 
@@ -618,6 +619,7 @@ because its table already carries the upgrade columns.
 | `/` | Filter rows while retaining matching ancestor paths; applies as you type, Enter keeps it, Esc restores the previous filter |
 | `Ctrl+F` | Find text without hiding rows; applies as you type |
 | `n`, `N` | Select the next or previous find match |
+| `H` (Shift+H) | Cycle the health filter through all, unhealthy, and healthy, like `:health` |
 | `v` | Overview only: toggle the upgrades-available-only filter |
 | `Esc` | Clear find, text filter, kind filter, health filter, and the upgradable filter |
 

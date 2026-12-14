@@ -685,3 +685,14 @@ fn help_scroll_limits_differ_by_screen_but_always_fit_their_content() {
         help_row_count(area, HelpScreen::UpgradeView) < help_row_count(area, HelpScreen::Trace)
     );
 }
+
+#[test]
+fn every_screen_help_lists_the_health_cycle_key() {
+    for screen in [
+        HelpScreen::Trace,
+        HelpScreen::Overview,
+        HelpScreen::UpgradeView,
+    ] {
+        assert!(has_key(&help_text(screen), "H"), "{screen:?}");
+    }
+}

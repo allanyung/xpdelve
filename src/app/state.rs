@@ -1,5 +1,5 @@
 use super::cache::FrameCache;
-use super::render::{fuzzy_score, resource_kind_label};
+use super::render::{fuzzy_score, health_filter_label, resource_kind_label};
 use super::*;
 
 pub(super) const ACTION_IN_PROGRESS: &str = "Kubernetes operation in progress...";
@@ -505,6 +505,20 @@ impl App {
             cursor: 0,
             scroll: 0,
         });
+    }
+
+    pub(super) fn apply_health_filter(&mut self, filter: HealthFilter) {
+        self.health_filter = filter;
+        self.status = format!("Health filter: {}", health_filter_label(filter));
+        self.set_selection(0);
+    }
+
+    pub(super) fn cycle_health_filter(&mut self) {
+        let current = HEALTH_FILTERS
+            .iter()
+            .position(|filter| *filter == self.health_filter)
+            .unwrap_or_default();
+        self.apply_health_filter(HEALTH_FILTERS[(current + 1) % HEALTH_FILTERS.len()]);
     }
 
     pub(super) fn execute_palette_action(&mut self, action: PaletteAction) -> UiAction {
