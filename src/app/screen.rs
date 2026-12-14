@@ -24,8 +24,8 @@ pub(super) enum Screen {
 pub(super) enum Expansion {
     /// Only the kind header rows show.
     Kinds,
-    /// Kind headers are open and every root XR shows with its children hidden. The top of an
-    /// in-scope branch under a context row counts as a root.
+    /// Kind headers are open and every root XR, context row included, shows with its children
+    /// hidden. The top of an in-scope branch under a context row counts as a root.
     #[default]
     Roots,
     /// Root XRs are open, and nested XRs with children are closed.
@@ -41,7 +41,7 @@ impl Expansion {
         node.child_count > 0
             && match self {
                 Self::Kinds => true,
-                Self::Roots => node.role == NodeRole::Resource,
+                Self::Roots => node.role != NodeRole::Header,
                 Self::Nested => {
                     node.role == NodeRole::Resource && node.depth >= 2 && !node.under_context
                 }

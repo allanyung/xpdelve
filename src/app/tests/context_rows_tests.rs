@@ -126,8 +126,8 @@ fn the_top_of_an_in_scope_branch_follows_the_level_like_a_root() {
     );
     assert_eq!(
         visible_names(&app),
-        ["[XParent]", "(parent)", "top"],
-        "`top` is collapsed at the roots level like any root"
+        ["[XParent]", "(parent)"],
+        "a context row is collapsed at the roots level like any root"
     );
     key(&mut app, KeyCode::Char(']'));
     assert_eq!(
