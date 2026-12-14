@@ -68,13 +68,17 @@ visible.
 3. Press `a` to mark every upgrade, `u` to review it, and Enter to apply. Press
    `v` again so the rows stay visible while they go from `Upgrading…` to
    `Up to date`.
-4. Find the first `xpdelve-demo-app` row, then press `p` to pause the XR and `p`
-   again to resume it.
-5. Press `t` to open that XR's trace, then Esc to return to the overview.
+4. Press `[` to return to the default level, which collapses the nested XRs.
+   Press Space on one nested XR under each root, then `p` to pause both.
+5. Move the highlight to the first root. The selected-row style hides the
+   paused colour, so the two paused XRs only show in peach with `Paused` status
+   once the highlight is elsewhere.
+6. Press `t` to open the trace of the first root, then Esc to return to the
+   overview with the paused rows still visible.
 
 The recording was authored without access to a demo cluster. The first real
-run may need timing adjustments in the tape, mostly the 10 second wait after
-the upgrade and the pauses between keys.
+run needed shorter waits after the upgrade. Expect to adjust the pauses
+between keys again.
 
 ## Prerequisites
 

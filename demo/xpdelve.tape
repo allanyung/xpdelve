@@ -5,8 +5,8 @@ Require crossplane
 
 Set Shell "zsh"
 Set FontSize 18
-Set Width 1400
-Set Height 820
+Set Width 1600
+Set Height 860
 Set Framerate 18
 Set TypingSpeed 45ms
 Set CursorBlink false
@@ -38,21 +38,24 @@ Type "u"
 Sleep 3s
 Enter
 Type "v"
-Sleep 10s
+Sleep 4s
 
-# Pause the nested application XR, then resume it.
-Type "g"
-Ctrl+F
-Type "xpdelve-demo-app"
-Enter
+# Pause one nested XR under each root, then move off them so the peach shows.
+Type "["
 Sleep 1s
-Escape
+Type "g"
+Down 2
+Space
+Down 3
+Space
+Sleep 1.5s
 Type "p"
-Sleep 4s
-Type "p"
-Sleep 4s
+Sleep 3s
+Type "g"
+Down 1
+Sleep 3s
 
-# Open the XR's trace, then return to the overview.
+# Open the highlighted root's trace, then return to the overview.
 Type "t"
 Wait+Screen@20s /ns:xpdelve-demo/
 Wait+Screen@20s /xpdelve-demo-web/
