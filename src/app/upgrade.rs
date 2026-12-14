@@ -320,6 +320,8 @@ fn projected_upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) -
 pub(super) struct UpgradeInfos {
     pub(super) by_node: Vec<UpgradeInfo>,
     pub(super) available: usize,
+    /// Upgradable descendants of each node, indexed like `by_node`.
+    pub(super) below: Vec<usize>,
 }
 
 pub(super) fn upgrade_infos(snapshot: &Snapshot, discovery: &RevisionDiscovery) -> UpgradeInfos {
@@ -329,7 +331,28 @@ pub(super) fn upgrade_infos(snapshot: &Snapshot, discovery: &RevisionDiscovery) 
         .map(|node| upgrade_info(node, discovery))
         .collect();
     let available = by_node.iter().filter(|info| info.plan.is_some()).count();
-    UpgradeInfos { by_node, available }
+    let mut below = vec![0; by_node.len()];
+    for (index, node) in snapshot.nodes.iter().enumerate().rev() {
+        if let Some(parent) = node.parent {
+            below[parent] += below[index] + usize::from(by_node[index].plan.is_some());
+        }
+    }
+    UpgradeInfos {
+        by_node,
+        available,
+        below,
+    }
+}
+
+/// The UPGRADE cell of a collapsed row that hides `count` upgradable descendants. The
+/// count tops out at `99+`.
+pub(super) fn below_label(count: usize, ascii: bool) -> String {
+    let count = if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    };
+    format!("{count} {}", if ascii { "^" } else { "↑" })
 }
 
 impl App {

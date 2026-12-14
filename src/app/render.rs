@@ -12,7 +12,7 @@ use super::overview_render::*;
 use super::panel::{overview_panel_row_count, render_overview_panel};
 use super::selection::*;
 use super::state::chosen_finalizers;
-use super::upgrade::{UpgradeInfo, UpgradeInfos};
+use super::upgrade::{UpgradeInfo, UpgradeInfos, UpgradeState, below_label};
 use super::*;
 use crate::columns::{self, ExtraColumn};
 use crate::config::ExtraColumnConfig;
@@ -466,7 +466,11 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
             if position == app.selection.visible_index {
                 continue;
             }
-            let style = infos.by_node[*index].state.style(&app.theme);
+            let style = if rendered.below[row].is_some() {
+                UpgradeState::Available.style(&app.theme)
+            } else {
+                infos.by_node[*index].state.style(&app.theme)
+            };
             for column in (start..start + width).filter(|column| middle.contains(column)) {
                 if let Some(cell) = frame.buffer_mut().cell_mut((
                     body.x + (column - horizontal.offset) as u16,
@@ -864,6 +868,8 @@ pub(super) struct RenderedTree {
     pub(super) horizontal: TreeHorizontalLayout,
     pub(super) upgrade_range: Option<(usize, usize)>,
     upgrades: Option<Arc<UpgradeInfos>>,
+    /// Per rendered row, the upgradable descendants a collapsed row hides.
+    below: Vec<Option<usize>>,
     checkbox_width: usize,
     label_widths: Vec<usize>,
 }
@@ -978,6 +984,7 @@ fn build_rendered_tree(
     let mut lines = Vec::with_capacity(viewport + 1);
     let mut guides = Vec::with_capacity(viewport);
     let mut label_widths = Vec::with_capacity(viewport);
+    let mut below = Vec::with_capacity(viewport);
     lines.push(horizontal.slice(&plan.header(), ascii));
     for index in visible.iter().skip(start).take(viewport) {
         let node = &snapshot.nodes[*index];
@@ -989,11 +996,24 @@ fn build_rendered_tree(
             !parents_with_visible_children.contains(index)
                 && app.collapsed.contains(&node.identity),
         );
+        let hidden = upgrades
+            .as_ref()
+            .filter(|_| {
+                app.column_set() == ColumnSet::Overview
+                    && node.role != NodeRole::Header
+                    && app.collapse_applies()
+                    && app.collapsed.contains(&node.identity)
+            })
+            .filter(|infos| infos.by_node[*index].state != UpgradeState::Available)
+            .map(|infos| infos.below[*index])
+            .filter(|count| *count > 0);
+        below.push(hidden);
         let row = plan.row(
             node,
             &row_guides,
             marks.contains_key(&node.identity),
             upgrades.as_ref().map(|infos| &infos.by_node[*index]),
+            hidden,
         );
         lines.push(horizontal.slice(&row, ascii));
         guides.push(row_guides);
@@ -1013,6 +1033,7 @@ fn build_rendered_tree(
         horizontal,
         upgrade_range: plan.upgrade_range(),
         upgrades,
+        below,
         checkbox_width,
         label_widths,
     })
@@ -1494,6 +1515,7 @@ impl TablePlan {
         guides: &str,
         marked: bool,
         upgrade: Option<&UpgradeInfo>,
+        below: Option<usize>,
     ) -> String {
         let label = object_label(node);
         let fit = |width: usize| {
@@ -1515,7 +1537,7 @@ impl TablePlan {
         let columns = self.columns();
         let cells: Vec<_> = columns
             .iter()
-            .map(|column| self.cell(column.field, node, &object, upgrade))
+            .map(|column| self.cell(column.field, node, &object, upgrade, below))
             .collect();
         let padded: Vec<_> = cells
             .iter()
@@ -1531,6 +1553,7 @@ impl TablePlan {
         node: &'a ProjectedNode,
         object: &'a str,
         upgrade: Option<&'a UpgradeInfo>,
+        below: Option<usize>,
     ) -> Cow<'a, str> {
         let number = |value: Option<i64>| value.map_or_else(|| "-".to_owned(), |n| n.to_string());
         if node.role == NodeRole::Header && field != Field::Object {
@@ -1552,6 +1575,7 @@ impl TablePlan {
             Field::ReadyLast => Cow::Borrowed(node.ready_last.as_deref().unwrap_or("-")),
             Field::Current => Cow::Owned(number(upgrade.and_then(|info| info.current))),
             Field::Latest => Cow::Owned(number(upgrade.and_then(|info| info.latest))),
+            Field::Upgrade if let Some(count) = below => Cow::Owned(below_label(count, self.ascii)),
             Field::Upgrade => {
                 Cow::Borrowed(upgrade.map_or("", |info| info.state.label(self.ascii)))
             }

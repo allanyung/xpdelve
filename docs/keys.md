@@ -431,7 +431,10 @@ The overview table shows `OBJECT`, `NAMESPACE`, `UPGRADE`, `CURRENT`, `LATEST`,
 [configured extra columns](configuration.md#extra-columns), and `STATUS`.
 `OBJECT` and `STATUS` stay pinned while the middle columns scroll with `h`/`l`.
 `UPGRADE`, `CURRENT`, and `LATEST` use the same values as the
-[revision upgrade view](#revision-upgrade-view). A group header adds at most 64
+[revision upgrade view](#revision-upgrade-view). A collapsed XR with upgradable XRs
+beneath it shows `N ↑` in `UPGRADE` (`^` in ASCII mode, `99+` above 99), in
+the same colour as `Available ↑` unless the row is selected; an XR with an upgrade of its own shows
+`Available ↑` instead, and an expanded row shows no marker. A group header adds at most 64
 cells to the width of `OBJECT`, and the usual `OBJECT` limit still applies. When a
 header does not fit, xpdelve shortens the kind from its end first and keeps
 `.group (N)` whole. If the group still does not fit, it keeps the group's first
