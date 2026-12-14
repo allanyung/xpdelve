@@ -205,21 +205,23 @@ const HELP_LINES: &[&str] = &[
     "  /                 filter tree (live; Enter keeps, Esc restores)",
     "  Ctrl+F            find text (live)",
     "  n / N             next / previous match",
-    "  Esc               clear marks, or find, text filter, kind, and health",
+    "  Esc               clear marks, or find, text filter, kind, and health; in a trace opened from the overview, go back to it",
     "",
     "View",
-    "  Enter             show resource problem details",
+    "  Enter             trace: problem details; overview: open the trace",
     "  d / y / s / E     describe / live YAML / status / events",
     "  i / I             inspect Composition / XRD (Tab or Shift+Tab switches)",
     "  c                 copy resource identifier",
     "",
     "Mark and change",
     "  Space             mark / unmark resource for bulk actions",
+    "  a                 overview: mark every visible upgradable resource",
+    "  u                 overview: review revision upgrades (marked or selected)",
     "  p                 pause / unpause resource (or marked resources)",
-    "  f                 request immediate reconcile (or marked resources)",
-    "  Ctrl+D            delete resource (or marked resources)",
-    "  Ctrl+X            select finalizers to remove (from marked resources)",
-    "  e                 kubectl edit",
+    "  f                 trace: request immediate reconcile (or marked)",
+    "  Ctrl+D            trace: delete resource (or marked resources)",
+    "  Ctrl+X            trace: select finalizers to remove (from marked)",
+    "  e                 trace: kubectl edit",
     "",
     "Palette commands",
     "  :clear            clear kind filter",
@@ -227,7 +229,7 @@ const HELP_LINES: &[&str] = &[
     "  :health           filter by resource health",
     "  :composition      inspect the Composition (also i)",
     "  :xrd              inspect the XRD (also I)",
-    "  :upgrade          upgrade view (Space/a mark, Enter review)",
+    "  :upgrade          trace: upgrade view (Space/a mark, Enter review)",
     "  :skin             choose theme",
     "  :reload           reload configuration",
     "  :quit             exit xpdelve",
@@ -686,6 +688,7 @@ struct App {
     theme: Theme,
     kubernetes: Option<Arc<Kubernetes>>,
     kubernetes_status: String,
+    kube_context: String,
     modal: Option<Modal>,
     active_mutations: HashSet<Identity>,
     marked: HashMap<Identity, Option<String>>,
@@ -712,6 +715,7 @@ mod footer;
 mod input;
 mod inspector;
 mod nav;
+mod panel;
 mod render;
 mod runtime;
 mod screen;

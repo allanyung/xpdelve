@@ -1,5 +1,6 @@
 use super::runtime::ensure_trace_executable;
 use super::*;
+use crate::model::Health;
 use crate::overview::{Scope, SkippedType};
 
 pub(super) const OVERVIEW_UNAVAILABLE: &str =
@@ -19,6 +20,32 @@ pub(super) struct OverviewLoad {
     pub(super) skipped: Vec<SkippedType>,
 }
 
+/// What the overview status panel reports about one load.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct OverviewCounts {
+    pub(super) xrs: usize,
+    pub(super) roots: usize,
+    pub(super) kinds: usize,
+    pub(super) need_attention: usize,
+    pub(super) paused: usize,
+}
+
+pub(super) fn overview_counts(snapshot: &Snapshot) -> OverviewCounts {
+    let mut counts = OverviewCounts::default();
+    for node in snapshot.nodes.iter() {
+        match node.role {
+            NodeRole::Header => counts.kinds += 1,
+            NodeRole::Resource => {
+                counts.xrs += 1;
+                counts.roots += usize::from(node.depth == 1);
+                counts.need_attention += usize::from(node.health != Health::Healthy);
+                counts.paused += usize::from(node.paused);
+            }
+        }
+    }
+    counts
+}
+
 pub(super) struct OverviewSession {
     pub(super) generation: u64,
     /// A load task is running. It stays set after the overview screen is left, until that task's
@@ -29,8 +56,9 @@ pub(super) struct OverviewSession {
     pub(super) stash: Option<ViewStash>,
     pub(super) skipped: Vec<SkippedType>,
     pub(super) type_count: usize,
-    #[allow(dead_code, reason = "shown by the overview status panel")]
+    /// Distinct XRs in the cluster before the scope filtered them.
     pub(super) total: usize,
+    pub(super) counts: OverviewCounts,
     pub(super) scope: Scope,
 }
 
@@ -44,6 +72,7 @@ impl OverviewSession {
             skipped: Vec::new(),
             type_count: 0,
             total: 0,
+            counts: OverviewCounts::default(),
             scope,
         }
     }
@@ -260,6 +289,7 @@ impl App {
                 let was_failed = self.trace_failed;
                 overview.type_count = load.type_count;
                 overview.total = load.total;
+                overview.counts = overview_counts(&load.snapshot);
                 overview.skipped = load.skipped;
                 let summary = skipped_summary(&overview.skipped, overview.type_count);
                 self.apply_snapshot(load.snapshot);

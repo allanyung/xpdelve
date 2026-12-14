@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[command(
     name = "xpdelve",
     version,
-    about = "A responsive Crossplane resource trace explorer",
+    about = "A responsive explorer for Crossplane composite resources and their traces",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -45,11 +45,11 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub short: bool,
 
-    /// Disable automatic trace refresh.
+    /// Disable automatic refresh of the overview and of traces.
     #[arg(long, alias = "nw", global = true)]
     pub no_watch: bool,
 
-    /// Automatic refresh interval.
+    /// Trace refresh interval. The overview refreshes every 30 seconds.
     #[arg(long, alias = "wi", value_parser = parse_duration, global = true)]
     pub watch_interval: Option<Duration>,
 
@@ -60,7 +60,8 @@ pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
 
-    /// Root resource as Kind/name or as separate Kind name arguments.
+    /// Root resource as Kind/name or as separate Kind name arguments. Omit it on a
+    /// terminal to open the overview of every composite resource.
     #[arg(value_name = "RESOURCE", num_args = 0..=2)]
     pub resource: Vec<String>,
 }

@@ -30,7 +30,7 @@ impl App {
     }
 
     pub(super) fn clamp_tree_horizontal_scroll(&mut self, terminal_area: Rect) {
-        let Some(tree_area) = resource_tree_area(terminal_area) else {
+        let Some(tree_area) = self.tree_area(terminal_area) else {
             self.clear_tree_interaction();
             return;
         };
@@ -54,7 +54,7 @@ impl App {
     }
 
     fn scroll_tree_horizontal(&mut self, terminal_area: Rect, right: bool, count: usize) {
-        if resource_tree_area(terminal_area).is_none() {
+        if self.tree_area(terminal_area).is_none() {
             return;
         }
         self.clamp_tree_horizontal_scroll(terminal_area);
@@ -357,7 +357,7 @@ impl App {
         if !self.captures_mouse() {
             return None;
         }
-        let tree_area = resource_tree_area(terminal_area)?;
+        let tree_area = self.tree_area(terminal_area)?;
         if mouse.column >= tree_area.x
             && mouse.column < tree_area.right()
             && mouse.row >= tree_area.y
@@ -936,7 +936,7 @@ impl App {
     }
 
     fn handle_prompt_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
-        let page_size = terminal_area.height.saturating_sub(6) as usize;
+        let page_size = self.tree_viewport(terminal_area);
         match key.code {
             KeyCode::Esc => {
                 self.restore_prompt_value();
@@ -958,7 +958,7 @@ impl App {
     }
 
     fn handle_normal_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
-        let page_size = terminal_area.height.saturating_sub(6) as usize;
+        let page_size = self.tree_viewport(terminal_area);
         if self.upgrade_view && self.handle_upgrade_key(key) {
             self.ensure_selection_visible(page_size);
             return UiAction::None;

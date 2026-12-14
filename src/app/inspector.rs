@@ -121,7 +121,7 @@ pub(super) struct HeaderRow {
 }
 
 impl HeaderRow {
-    fn new(label: &'static str, value: impl Into<String>, tone: Tone) -> Self {
+    pub(super) fn new(label: &'static str, value: impl Into<String>, tone: Tone) -> Self {
         Self {
             label,
             spans: vec![(value.into(), tone)],

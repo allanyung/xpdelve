@@ -2,7 +2,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use std::collections::BTreeMap;
 
-use super::render::TablePlan;
+use super::render::{ColumnSet, TablePlan};
 use super::upgrade::{UpgradeInfos, upgrade_infos};
 use super::*;
 use crate::config::ExtraColumnConfig;
@@ -28,7 +28,7 @@ pub(super) struct PlanFlags {
     pub(super) package: bool,
     pub(super) short: bool,
     pub(super) ascii: bool,
-    pub(super) upgrade: bool,
+    pub(super) columns: ColumnSet,
     pub(super) checkboxes: bool,
     pub(super) logical_name: bool,
     pub(super) external_name: bool,
@@ -40,10 +40,10 @@ impl PlanFlags {
         Self {
             available: area.width.saturating_sub(2) as usize,
             package: snapshot.nodes.first().is_some_and(|node| node.is_package)
-                && !app.upgrade_view,
+                && app.column_set() == ColumnSet::Trace,
             short: app.config.ui.short,
             ascii: app.config.ui.ascii,
-            upgrade: app.upgrade_view,
+            columns: app.column_set(),
             checkboxes: !app.active_marks().is_empty(),
             logical_name: app.show_logical_name,
             external_name: app.show_external_name,

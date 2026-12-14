@@ -31,6 +31,10 @@ stdout_limit_bytes = 268435456
 stderr_limit_bytes = 1048576
 retry_backoff_max_seconds = 60
 
+[overview]
+# Limit the overview to these API groups. Empty shows every group.
+api_groups = []
+
 [ui]
 color = "auto"
 ascii = false
@@ -68,6 +72,7 @@ name = "catppuccin-mocha"
 | `trace.stdout_limit_bytes` | Maximum captured trace stdout size |
 | `trace.stderr_limit_bytes` | Maximum captured trace stderr size |
 | `trace.retry_backoff_max_seconds` | Maximum delay between retries after repeated failures |
+| `overview.api_groups` | API groups whose root resources the overview shows; empty (the default) shows every group. `--api-group` replaces it. See [Overview](#overview) |
 | `ui.color` | Color policy: `auto`, `always`, or `never` |
 | `ui.ascii` | Use ASCII rather than Unicode tree lines when `true` |
 | `ui.short` | Hide condition transition-time columns when `true` |
@@ -98,9 +103,42 @@ current session without changing the config file. Trace refreshes retain the
 toggles. Changing a setting and running `:reload` applies its new value
 immediately; reloading an unchanged value preserves that column's session toggle.
 
+## Overview
+
+`[overview] api_groups` limits which composite resources the
+[overview](keys.md#overview-view) shows as roots. It has no effect on a trace
+opened with `xpdelve Kind/name`.
+
+```toml
+[overview]
+api_groups = ["example.org", "*.platform.example.org"]
+```
+
+Each entry is one of:
+
+- An exact API group, such as `example.org`.
+- `*.suffix`, which selects every group that ends in `.suffix`. It does not
+  select `suffix` itself, so list both to get both.
+
+xpdelve rejects an empty entry, an entry containing whitespace or `/`, and a
+`*` that is not followed by `.` and a non-empty suffix. It checks entries when
+it loads the configuration, so a mistake fails at startup.
+
+The `--api-group GROUP` flag takes a group or a comma separated list, and you can
+repeat it. When you pass the flag at all, its list replaces `api_groups` from
+the file. The flag is an error with a resource or with `version`, `info`, or
+`completion`.
+
+The overview reads its scope once at startup. `:reload` does not change the scope of
+a running overview, so restart xpdelve after you edit `api_groups`.
+
+The scope filters roots only. An XR from another group still appears when an
+included root references it. The status panel's Resources row shows
+`N of M XRs` when the scope hides some XRs.
+
 ## Extra columns
 
-Add columns to the existing main resource tree with `[[extra_columns."Kind.group"]]`.
+Add columns to the existing main resource tree, in the trace and in the overview, with `[[extra_columns."Kind.group"]]`.
 These definitions do not create new views or replace built-in columns. Every
 extra column appears immediately before STATUS, including with `--short` and in
 package traces.

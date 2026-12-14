@@ -134,6 +134,14 @@ pub struct Kubernetes {
     client: Client,
     discovery: RwLock<Discovery>,
     last_refresh: Mutex<Option<Instant>>,
+    context: Option<String>,
+}
+
+/// The context the client talks to: the requested one, else the kubeconfig's current context.
+fn resolved_context(requested: Option<&str>, kubeconfig: Option<&Kubeconfig>) -> Option<String> {
+    requested
+        .map(str::to_owned)
+        .or_else(|| kubeconfig?.current_context.clone())
 }
 
 impl Kubernetes {
@@ -163,6 +171,14 @@ impl Kubernetes {
     }
 
     pub async fn connect(kubeconfig: Option<&Path>, context: Option<&str>) -> Result<Arc<Self>> {
+        let context_name = resolved_context(
+            context,
+            match kubeconfig {
+                Some(path) => Kubeconfig::read_from(path).ok(),
+                None => Kubeconfig::read().ok(),
+            }
+            .as_ref(),
+        );
         let options = KubeConfigOptions {
             context: context.map(str::to_owned),
             cluster: None,
@@ -183,7 +199,12 @@ impl Kubernetes {
             client,
             discovery: RwLock::new(discovery),
             last_refresh: Mutex::new(Some(Instant::now())),
+            context: context_name,
         }))
+    }
+
+    pub fn context_name(&self) -> Option<String> {
+        self.context.clone()
     }
 
     pub async fn yaml(&self, target: &Target) -> Result<String> {
@@ -872,6 +893,24 @@ fn ensure_uid(expected_uid: &str, live_uid: &str, identity: &Identity) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_context_is_the_requested_one_else_the_kubeconfig_current_context() {
+        let kubeconfig = Kubeconfig {
+            current_context: Some("from-file".into()),
+            ..Kubeconfig::default()
+        };
+        assert_eq!(
+            resolved_context(Some("asked"), Some(&kubeconfig)).as_deref(),
+            Some("asked")
+        );
+        assert_eq!(
+            resolved_context(None, Some(&kubeconfig)).as_deref(),
+            Some("from-file")
+        );
+        assert_eq!(resolved_context(None, Some(&Kubeconfig::default())), None);
+        assert_eq!(resolved_context(None, None), None);
+    }
 
     #[test]
     fn reconcile_patch_sets_the_documented_annotation_atomically() {

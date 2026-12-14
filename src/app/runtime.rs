@@ -172,6 +172,9 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
                     }
                     AppEvent::KubernetesReady(result) => match result {
                         Ok(kubernetes) => {
+                            if let Some(context) = kubernetes.context_name() {
+                                app.kube_context = context;
+                            }
                             app.kubernetes = Some(kubernetes);
                             app.kubernetes_status = "Kubernetes client ready".into();
                             if app.upgrade_view {

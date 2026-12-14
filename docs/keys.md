@@ -4,6 +4,7 @@
 
 - [Quick reference](#quick-reference)
 - [Main view](#main-view)
+- [Overview](#overview-view)
 - [Finding things](#finding-things)
 - [Command palette](#command-palette)
 - [Viewers](#viewers)
@@ -14,6 +15,10 @@
 - [Session](#session)
 
 ## Quick reference
+
+These tables cover both screens. Bare `xpdelve` opens the
+[overview](#overview-view), and `xpdelve Kind/name` opens that resource's trace.
+Keys that differ between them are listed under [Overview keys](#overview-keys).
 
 ### Move and expand
 
@@ -46,13 +51,13 @@
 | `/` | Filter rows, keeping matching ancestor paths |
 | `Ctrl+F` | Find text without hiding rows |
 | `n`/`N` | Next or previous find match |
-| `Esc` | Clear marks first, then find and all filters |
+| `Esc` | Clear marks first, then find and all filters; in a trace opened from the overview, then return to the overview |
 
 ### View
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Show problem details, when available |
+| `Enter` | Trace: show problem details, when available. Overview: open the trace of the highlighted resource |
 | `d` | Open `kubectl describe` output |
 | `y` | Open live YAML |
 | `s` | Show the resource status |
@@ -69,9 +74,11 @@ Write actions are hidden by `--readonly`.
 | `Space` | Mark or unmark the highlighted resource |
 | `p` | Pause or unpause |
 | `f` | Request an immediate reconcile |
-| `Ctrl+D` | Delete |
-| `Ctrl+X` | Remove finalizers |
-| `e` | Run `kubectl edit` |
+| `Ctrl+D` | Delete (trace only) |
+| `Ctrl+X` | Remove finalizers (trace only) |
+| `e` | Run `kubectl edit` (trace only) |
+| `a` | Overview: mark every visible resource that has an upgrade |
+| `u` | Overview: review revision upgrades |
 
 ### Palette commands
 
@@ -82,7 +89,7 @@ Write actions are hidden by `--readonly`.
 | `:health` | Filter by health |
 | `:composition` | Inspect the Composition |
 | `:xrd` | Inspect the XRD |
-| `:upgrade` | Open the revision upgrade view |
+| `:upgrade` | Open the revision upgrade view (trace only) |
 | `:skin` | Pick a theme |
 | `:reload` | Reload the configuration |
 | `:quit` | Exit |
@@ -92,11 +99,27 @@ Write actions are hidden by `--readonly`.
 | Key | Action |
 | --- | --- |
 | `r` | Refresh now |
-| `P` | Pause or resume automatic refresh |
+| `P` | Pause or resume automatic refresh of the current screen |
 | `?` | Show help |
 | `q`/`Ctrl+C` | Quit or cancel |
 
+### Overview keys
+
+| Key | Trace | Overview |
+| --- | --- | --- |
+| `Enter` | Show problem details | Open the trace of the highlighted resource |
+| `Esc` | Clear marks, then filters | Same. In a trace opened from the overview, then go back to the overview |
+| `a` | Not bound in the main view | Mark every visible resource that has an upgrade |
+| `u` | Not bound in the main view | Review upgrades for the marked or highlighted resources |
+| `:upgrade` | Open the revision upgrade view | Not available |
+| `f` | Request a reconcile | Request a reconcile |
+| `Ctrl+D`, `Ctrl+X`, `e` | Delete, remove finalizers, edit | Not available |
+
 ## Main view
+
+This section describes the trace screen. The overview screen shares its navigation,
+filtering, viewers, and palette. See [Overview](#overview-view) for the
+differences.
 
 ### Moving and expanding
 
@@ -227,6 +250,8 @@ available, not simply when it is unhealthy, and is dimmed otherwise. The `s` key
 
 ### Footer hints
 
+This section covers the trace footer. The [overview footer](#overview-footer) differs.
+
 The left side of the main footer never depends on the selected row or the tree
 scroll position: only `--readonly` (which hides `ctrl-d`, `p`, `f`, and `e`) and
 the terminal width change it. Three fixed slots, in the order `Enter:details`,
@@ -244,6 +269,139 @@ the full footer, the lowest-priority hints are dropped first (the later one on a
 tie) and a hint is never cut in half. `?:help` is always kept in the main view and
 `Esc` in the other views; press `?` to see every key. The same fitting applies to
 the upgrade view and the YAML, Describe, Events, error, and inspector footers.
+
+## Overview
+
+Run `xpdelve` with no resource on a terminal to open the overview. It lists
+every composite resource (XR) on the cluster in one tree and needs no Crossplane
+CLI. Press Enter on a resource to open its trace, which does need the CLI. See
+[Overview scope](configuration.md#overview) to limit which API groups appear.
+
+```text
+ Overview [read-only]                                                              xpdelve v0.0.0
+╭ Overview ───────────────────────────────────────────────────────────────────────────────────────╮
+│Context     example-cluster                     Scope       all groups (6 types)              │
+│Resources   4 XRs · 2 roots · 2 kinds          Health      1 need attention                  │
+│Upgrades    1 available · 0 marked              Paused      0                                 │
+│Selected    db-orders  database-aws  rev 3 (1 behind latest 4)                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Resources [6/6] ─────────────────────────────────────────────────────────────────────────────╮
+│OBJECT                     │ NAMESPACE  UPGRADE      CURRENT  LATEST  READY  SYNCED │ STATUS   │
+│▾ Database.example.org (2) │                                                        │          │
+│╰─ ▾ Database/db-orders    │ shop       Available ↑  3        4       True   True   │ Available│
+│   ╰─── Network/db-orders  │ shop       Automatic    -        -       True   True   │ Available│
+│▾ Cache.example.org (1)    │                                                        │          │
+│╰─── Cache/cache-web       │ shop       Up to date   7        7       True   True   │ Available│
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+ ::command  /:filter  ?:help  d:describe  y:YAML   │  Enter:trace  i/I:inspect  h/l:scroll
+```
+
+The sketch is abbreviated. It omits the `COMPOSITION` column and any extra
+columns, which scroll with `h`/`l`. The real screen shows as many columns as
+your terminal width allows.
+
+### Tree
+
+The tree has three kinds of rows.
+
+- A kind header, such as `Database.example.org (2)`, groups the root resources
+  of one kind and API group. Headers are synthetic. They are never a target for
+  Enter, marks, or any action.
+- A root resource is an XR that no other XR references.
+- A nested XR sits under the XR that lists it in `spec.crossplane.resourceRefs`.
+
+Managed resources are not shown. Open the trace to see them. A resource that
+several parents reference appears once, under one parent that xpdelve picks the
+same way on every load, so every XR has exactly one row. Rows are sorted by kind, API group,
+namespace, and name. Selection, expansion, and marks follow the resource's
+group, kind, namespace, and name, so they survive a refresh.
+
+### Status panel
+
+The panel above the table shows seven facts. On terminals 100 columns wide or
+more it puts two on a line.
+
+| Row | Content |
+| --- | --- |
+| Context | Kubernetes context name |
+| Scope | API groups shown (`all groups` when unrestricted) and the number of XR types found |
+| Resources | XRs shown (`N of M` when the scope hides some), roots, and kinds |
+| Health | `all healthy` or the number of XRs that need attention |
+| Upgrades | Resources with an upgrade available and the marked count, or `checking...` and `unavailable` while revisions load or fail |
+| Paused | Number of paused XRs |
+| Selected | The highlighted row: its name, Composition, and revision, or a header's kind and child count |
+
+Below 100 columns, Scope, Health, and Paused are dropped and each remaining row
+takes a full line. The panel is hidden when the terminal has fewer than 24
+rows. Before the first load completes, only Context (and Scope on wide
+terminals) shows. The panel always reserves its rows, so the table does not
+move when data arrives.
+
+### Columns
+
+The overview table shows `OBJECT`, `NAMESPACE`, `UPGRADE`, `CURRENT`, `LATEST`,
+`READY`, `SYNCED`, `COMPOSITION`, any
+[configured extra columns](configuration.md#extra-columns), and `STATUS`.
+`OBJECT` and `STATUS` stay pinned while the middle columns scroll with `h`/`l`.
+`UPGRADE`, `CURRENT`, and `LATEST` use the same values as the
+[revision upgrade view](#revision-upgrade-view). Long kind headers are cut to
+40 cells in `OBJECT`.
+
+### Marking and upgrades
+
+| Key | Action |
+| --- | --- |
+| `Space` | Mark or unmark the highlighted resource |
+| `a` | Mark every visible resource that has an upgrade; collapsed and filtered rows are not newly marked |
+| `u` | Review upgrades for the marked resources, or the highlighted one when none are marked |
+| `p` | Pause or unpause the marked or highlighted resources |
+| `Esc` | Clear marks, then filters |
+
+`u` opens the same review as the trace's upgrade view and `Enter` applies it.
+Resources in the selection that have no upgrade are skipped and the review
+counts them. Only a `Manual` update policy is eligible, only the highest
+revision of the resource's current Composition is offered, and the patch tests
+the UID and resourceVersion and changes nothing else. Revisions are discovered
+on every refresh. `--readonly` disables `u` and `p`, and `a` still marks.
+
+### Open a trace and return
+
+`Enter` on a resource opens its trace, using the resource's own namespace and
+the Crossplane CLI. If the CLI is not installed, the status line says so and the
+overview stays open. The trace screen is the [main view](#main-view). The overview's
+selection, expansion, filters, marks, and scroll position are kept aside. Press
+Esc in the trace to clear its marks and filters, then press it again to return.
+The overview then refreshes once.
+
+### Refresh
+
+The overview refreshes every 30 seconds, one load at a time. If a load fails, the
+previous list stays on screen and the status line shows the error. `r` refreshes
+now. `P` pauses automatic refresh of the current screen, and `--no-watch` starts
+with it off. `--watch-interval` sets the trace interval only. While a trace is
+open the overview does not refresh.
+
+Each load finds the XR types through one aggregated API discovery request, then
+lists every type across all namespaces with at most 8 requests in flight. A type
+that cannot be listed, for example because RBAC denies it, is skipped. The
+status line reports `N of M types skipped` with the first reason.
+
+### Overview footer
+
+The footer's left side holds `Left/Right:collapse/expand`, `Space:mark`,
+`::command`, `/:filter`, `?:help`, `d:describe`, `y:YAML`, `s:status`, and
+`E:events`. Without `--readonly` it also holds `a:all upgradable`, `u:upgrade`,
+and `p:pause`. The three fixed slots follow the dim `│` and the first is
+`Enter:trace`. It is active on a resource row and dimmed on a header.
+`i/I:inspect` and `h/l:scroll` behave as in the [main view](#footer-hints), and
+the slots are dropped below 92 columns.
+
+### Not available in the overview
+
+`Ctrl+D`, `Ctrl+X`, `e`, `:upgrade`, and the context menu's Edit item show
+`Not available in the overview; press Enter to open the trace`. Open the trace
+for delete, finalizer removal, and edit. The overview has no `:upgrade` view
+because its table already carries the upgrade columns.
 
 ## Finding things
 

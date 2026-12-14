@@ -52,6 +52,31 @@ pub(super) fn fit_hints(groups: &[Vec<Hint>], width: usize) -> String {
     format!(" {}", texts.join("  "))
 }
 
+/// The overview screen's footer. Like the trace footer, it never depends on the selection.
+pub(super) fn overview_footer_groups(read_only: bool) -> HintGroups {
+    let navigation = vec![hint("Left/Right:collapse/expand", 6), hint("Space:mark", 6)];
+    let discovery = vec![
+        hint("::command", 9),
+        hint("/:filter", 9),
+        hint("?:help", ESSENTIAL),
+    ];
+    let display = vec![
+        hint("d:describe", 9),
+        hint("y:YAML", 9),
+        hint("s:status", 8),
+        hint("E:events", 8),
+    ];
+    let mut groups = vec![navigation, discovery, display];
+    if !read_only {
+        groups.push(vec![
+            hint("a:all upgradable", 7),
+            hint("u:upgrade", 7),
+            hint("p:pause", 6),
+        ]);
+    }
+    groups
+}
+
 pub(super) fn main_footer_groups(read_only: bool) -> HintGroups {
     let writable = !read_only;
     let navigation = vec![hint("Left/Right:collapse/expand", 6), hint("Space:mark", 6)];
@@ -78,6 +103,9 @@ pub(super) fn main_footer_groups(read_only: bool) -> HintGroups {
 }
 
 pub(super) const DETAILS_SLOT: &str = "Enter:details";
+/// The first slot on the overview screen. It is shorter than [`DETAILS_SLOT`], which sets the
+/// reserved width.
+pub(super) const TRACE_SLOT: &str = "Enter:trace";
 pub(super) const INSPECT_SLOT: &str = "i/I:inspect";
 pub(super) const SCROLL_SLOT: &str = "h/l:scroll";
 

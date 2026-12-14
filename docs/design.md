@@ -11,10 +11,19 @@ macOS on amd64 and arm64 are the initial supported targets.
 
 ## Invocation
 
-The canonical invocation is `xpdelve Kind/name`. `xpdelve Kind name` and
+Bare `xpdelve` on a terminal opens the overview, a tree of every composite
+resource (XR) on the cluster. Both stdin and stdout must be terminals. Without
+a terminal, bare `xpdelve` prints help. `Mode::select` makes the choice, so the
+rule lives in one place.
+
+The canonical trace invocation is `xpdelve Kind/name`. `xpdelve Kind name` and
 `xpdelve Kind.Group/name` are also accepted. There is no `trace` subcommand and
 no static stdin or file mode. Reserved commands are `version`, `info`, and
 `completion`.
+
+`--api-group` and `[overview] api_groups` limit the roots the overview shows. The
+flag is an error together with a resource or a reserved command. Entries are
+validated at startup, not when the overview first loads.
 
 The default source is `crossplane resource trace -o json`. A legacy `--cmd`
 string is parsed as shell words but never run through a shell. Structured
@@ -39,6 +48,37 @@ process group and starts a new generation. Timer and action refresh requests
 coalesce. Output is bounded, stdout and stderr remain separate, and exactly one
 complete Crossplane trace JSON document is accepted.
 
+### Overview pipeline
+
+The overview reuses the trace screen's snapshot, selection, filter, and render
+paths. Only the source differs. A load runs as one spawned task:
+
+```text
+Kubernetes::xr_types           one aggregated discovery request
+  Kubernetes::list_xrs         every type across all namespaces, 8 in flight
+    build_forest               link XRs, apply the scope (spawn_blocking)
+      Snapshot::project_forest header rows plus the forest
+        AppEvent::OverviewLoaded  generation checked, then apply_overview
+```
+
+The overview does not call the Crossplane CLI. `src/overview.rs` holds the pure parts
+(type selection, discovery parsing, `Scope`, `build_forest`). The refresh logic
+and the per-screen view state live in `src/app/screen.rs`.
+
+The refresh contract matches the trace's. One load runs at a time, and a
+request made during a load sets a pending flag that starts one more load when
+the first lands. Each load carries a generation, so a result from before a
+screen change is discarded. A failed load leaves the previous snapshot on screen
+and reports the error in the status line. The interval is a fixed 30 seconds.
+`P` and `--no-watch` stop the timer, and `r` loads immediately.
+
+The overview screen and the trace screen are never both live. Opening a trace moves
+the overview's view fields (snapshot, selection, expansion, filters, marks, scroll,
+status) into a `ViewStash` with one exhaustive swap, so a field added later
+fails to compile until it is handled. Returning swaps them back, cancels the
+trace, and requests one overview refresh. The overview does not refresh while a
+trace is open.
+
 ## Domain model
 
 The typed trace envelope contains a generic Kubernetes JSON object, optional
@@ -51,11 +91,45 @@ Projection is depth-first and preserves hierarchy. Selection and expansion are
 reconciled by identity across snapshots. UID changes indicate recreation.
 Only the current successful snapshot remains in memory.
 
+The overview adds two things. Rows have a role, `Resource` or `Header`. A header is
+a synthetic row that groups the roots of one kind and API group. It has no
+object, no UID, and no cluster identity. `ProjectedNode::target()` returns `None`
+for a header, and every action, mark, and mutation builds its target through
+that method, so a header can never be mutated, by construction rather than by
+checks at each call site.
+
+`build_forest` turns a flat list of XRs into a forest. An XR's identity is group,
+kind, namespace, and name, the same key as the trace uses. Edges come from
+`spec.crossplane.resourceRefs`, and a reference without a namespace inherits its
+parent's. Roots are the XRs no other XR references. Every XR appears exactly
+once. Breadth-first placement from the roots gives a node that several parents
+reference to the first parent that reaches it, and cycles with no root are
+seeded in key order, so the result is the same on every load. Nested XRs from
+groups outside the scope still resolve under an included root. Only roots are
+filtered by scope. The count of distinct XRs before filtering is kept for the
+status panel.
+
 Ordinary resource health preserves xpdig's Ready/Synced priority and its
 Crossplane v2 missing-condition exception. Package and package-revision roots
 retain their Installed/Healthy, image/version, and desired-state semantics.
 
 ## UI
+
+The overview screen has a one-line header (`Overview`), a bordered status panel, and
+the resource table. The panel shows Context, Scope, Resources, Health, Upgrades,
+Paused, and Selected. It is a pure projection of state the app already holds, so
+rendering stays free of side effects. Its four content rows are reserved from the
+first frame so the table does not move when data arrives. Terminals of 100
+columns or more put two facts on a row. Narrower terminals drop Scope, Health,
+and Paused. Terminals shorter than 24 rows hide the panel.
+
+The overview columns are `OBJECT`, `NAMESPACE`, `UPGRADE`, `CURRENT`, `LATEST`,
+`READY`, `SYNCED`, `COMPOSITION`, configured extra columns, and `STATUS`.
+Upgrade state sits before `COMPOSITION` because it is the decision the screen
+exists to support. Header rows fill only `OBJECT`, with kind labels capped at 40
+cells so one long group name does not widen the column for every row. The overview
+footer has its own hint groups (`overview_footer_groups`) and a first slot,
+`Enter:trace`, in place of `Enter:details`.
 
 The main view is a full-width, initially expanded tree. Ordinary traces display
 `OBJECT`, `GROUP`, `SYNCED`, `SYNCED LAST`, `READY`, `READY LAST`, and `STATUS`,
@@ -162,6 +236,16 @@ longer. Inapplicable slots are dimmed, and narrow terminals drop the region. The
 
 ## Kubernetes operations
 
+The overview finds XR types with one aggregated discovery request
+(`application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList`) and keeps
+the resource types in the `composite` category. A cluster that does not return
+an `APIGroupDiscoveryList` fails the load with a message that says so. Each type
+is then listed across all namespaces in pages of 500, with at most 8 requests in
+flight. A type that cannot be listed does not fail the load. It is skipped,
+recorded with its kind, group, and first error line, and summarized in the
+status line as `N of M types skipped`. Discovery and listing are read-only, so
+they run under `--readonly`.
+
 Kube-rs discovery resolves dynamic resources. Native APIs provide live YAML,
 events, delete, finalizer removal, pause, and unpause. Every mutation re-fetches
 and validates the target. `kubectl describe` provides captured content for the
@@ -182,7 +266,9 @@ resource's current Composition is ever offered.
 
 ## Security
 
-Secret values are shown as returned by the API; Kubernetes RBAC is the access
+The overview adds no new write path. Upgrades and pause use the trace screen's
+guarded mutations unchanged, and header rows cannot be targets. Secret values are
+shown as returned by the API; Kubernetes RBAC is the access
 boundary. `managedFields` is omitted from YAML views. Text from Kubernetes and
 external commands is sanitized before terminal rendering.
 The application currently has no persistent logging, telemetry, crash upload,

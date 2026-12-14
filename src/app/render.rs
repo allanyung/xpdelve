@@ -4,10 +4,12 @@ use std::rc::Rc;
 
 use super::cache::PlanFlags;
 use super::footer::{
-    DETAILS_SLOT, INSPECT_SLOT, SCROLL_SLOT, SLOT_SEPARATOR, content_modal_footer, fit_hints,
-    main_footer_groups, slot_region_width, upgrade_footer_groups,
+    DETAILS_SLOT, INSPECT_SLOT, SCROLL_SLOT, SLOT_SEPARATOR, TRACE_SLOT, content_modal_footer,
+    fit_hints, main_footer_groups, overview_footer_groups, slot_region_width,
+    upgrade_footer_groups,
 };
 use super::inspector::{HeaderRow, InspectorHeader, inspector_header};
+use super::panel::{OVERVIEW_PANEL_ROWS, render_overview_panel};
 use super::selection::*;
 use super::state::chosen_finalizers;
 use super::upgrade::{UpgradeInfo, UpgradeInfos};
@@ -18,7 +20,7 @@ use crate::model::Health;
 
 pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
     let area = frame.area();
-    let Some(chunks) = screen_regions(area) else {
+    let Some(layout) = app.screen_layout(area) else {
         frame.render_widget(
             Paragraph::new(format!(
                 "Terminal too small\nResize to at least {MIN_WIDTH}x{MIN_HEIGHT}"
@@ -44,10 +46,13 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
         return;
     }
     frame.render_widget(Block::default().style(app.theme.canvas()), area);
-    render_header(frame, chunks[0], app);
-    render_tree(frame, chunks[1], app);
-    render_prompt(frame, chunks[2], app);
-    render_status(frame, chunks[3], app);
+    render_header(frame, layout.header, app);
+    if let Some(panel) = layout.panel {
+        render_overview_panel(frame, panel, app);
+    }
+    render_tree(frame, layout.table, app);
+    render_prompt(frame, layout.prompt, app);
+    render_status(frame, layout.status, app);
     if app.mode == InputMode::Command {
         render_palette(frame, area, app);
     }
@@ -119,24 +124,84 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
 const MIN_WIDTH: u16 = 32;
 const MIN_HEIGHT: u16 = 8;
 
-/// Header, resource tree, prompt and status rows, or `None` when the terminal is too small.
-fn screen_regions(area: Rect) -> Option<Rc<[Rect]>> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ScreenLayout {
+    pub(super) header: Rect,
+    pub(super) panel: Option<Rect>,
+    pub(super) table: Rect,
+    pub(super) prompt: Rect,
+    pub(super) status: Rect,
+}
+
+/// Terminals shorter than this drop the status panel. Together with the one-third cap it
+/// leaves the table at least 13 rows.
+const PANEL_MIN_TERMINAL_HEIGHT: u16 = 24;
+
+/// Where every region of the main screen sits, or `None` when the terminal is too small.
+/// `panel_rows` is the number of content rows the status panel wants; zero means no panel.
+/// This is the only place that decides where the resource table is.
+pub(super) fn screen_layout(area: Rect, panel_rows: u16) -> Option<ScreenLayout> {
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         return None;
     }
-    Some(
-        Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(3),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .split(area),
-    )
+    let panel_height = if panel_rows > 0 && area.height >= PANEL_MIN_TERMINAL_HEIGHT {
+        (panel_rows + 2).min(area.height / 3)
+    } else {
+        0
+    };
+    let [header, panel, table, prompt, status] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(panel_height),
+        Constraint::Min(3),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    Some(ScreenLayout {
+        header,
+        panel: (panel_height > 0).then_some(panel),
+        table,
+        prompt,
+        status,
+    })
 }
 
+/// The table area of a screen without a status panel.
+#[cfg(test)]
 pub(super) fn resource_tree_area(area: Rect) -> Option<Rect> {
-    screen_regions(area).map(|regions| regions[1])
+    screen_layout(area, 0).map(|layout| layout.table)
+}
+
+impl App {
+    pub(super) fn screen_layout(&self, area: Rect) -> Option<ScreenLayout> {
+        screen_layout(area, self.panel_rows())
+    }
+
+    pub(super) fn tree_area(&self, area: Rect) -> Option<Rect> {
+        self.screen_layout(area).map(|layout| layout.table)
+    }
+
+    /// Rows of the table body that fit under the header row in a terminal of `area`.
+    pub(super) fn tree_viewport(&self, area: Rect) -> usize {
+        self.tree_area(area)
+            .map_or(0, |tree| usize::from(tree.height.saturating_sub(3)))
+    }
+
+    pub(super) fn column_set(&self) -> ColumnSet {
+        match (self.screen, self.upgrade_view) {
+            (Screen::Overview, _) => ColumnSet::Overview,
+            (Screen::Trace, true) => ColumnSet::Upgrade,
+            (Screen::Trace, false) => ColumnSet::Trace,
+        }
+    }
+
+    fn panel_rows(&self) -> u16 {
+        if self.screen == Screen::Overview {
+            OVERVIEW_PANEL_ROWS
+        } else {
+            0
+        }
+    }
 }
 
 /// Scrollable body, a fixed-height summary and the action row of a review modal.
@@ -278,8 +343,12 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
     }
     let Some(snapshot) = &app.snapshot else {
         frame.render_widget(
-            Paragraph::new("Waiting for the first complete trace...")
-                .block(bordered_block(" Resources ", &app.theme)),
+            Paragraph::new(if app.screen == Screen::Overview {
+                "Loading composite resources..."
+            } else {
+                "Waiting for the first complete trace..."
+            })
+            .block(bordered_block(" Resources ", &app.theme)),
             area,
         );
         return;
@@ -313,6 +382,8 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
             app.theme.selected_row()
         } else if node.paused {
             app.theme.fg(app.theme.palette.peach())
+        } else if node.role == NodeRole::Header {
+            app.theme.health(node.health).add_modifier(Modifier::BOLD)
         } else {
             app.theme.health(node.health)
         };
@@ -429,6 +500,7 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
     }
     dim_placeholder_cells(frame, app, &rendered, body);
     subtle_tree_guides(frame, app, &rendered, body);
+    subtle_header_counts(frame, app, &visible, &rendered, body);
     highlight_filter_matches(frame, app, &rendered, body);
     if horizontal.max_offset() > 0 && horizontal.viewport_width > 0 {
         let scrollbar_area = Rect::new(
@@ -686,6 +758,47 @@ fn subtle_tree_guides(
     }
 }
 
+/// Dims the `(N)` child count that ends a kind header's label.
+fn subtle_header_counts(
+    frame: &mut ratatui::Frame<'_>,
+    app: &App,
+    visible: &[usize],
+    rendered: &RenderedTree,
+    body: Rect,
+) {
+    let Some(snapshot) = &app.snapshot else {
+        return;
+    };
+    let object_width = rendered.horizontal.pinned_width.saturating_sub(2);
+    let subtle = app.theme.subtle();
+    for row in 0..rendered.row_count {
+        let position = rendered.start + row;
+        let is_header = visible
+            .get(position)
+            .is_some_and(|index| snapshot.nodes[*index].role == NodeRole::Header);
+        if !is_header || position == app.selection.visible_index {
+            continue;
+        }
+        let mut column = 0;
+        let mut count_start = None;
+        for character in rendered.lines[row + 1].chars() {
+            if column >= object_width {
+                break;
+            }
+            if character == '(' {
+                count_start = Some(column);
+            }
+            column += character.width().unwrap_or(0);
+        }
+        let y = body.y + 1 + row as u16;
+        for x in count_start.unwrap_or(object_width)..object_width {
+            if let Some(cell) = frame.buffer_mut().cell_mut((body.x + x as u16, y)) {
+                cell.set_style(subtle);
+            }
+        }
+    }
+}
+
 /// Dims standalone `-` placeholders in the scrolling and right-pinned columns
 /// so empty values read as absent rather than as data.
 fn dim_placeholder_cells(
@@ -739,7 +852,28 @@ const INSTALLED_WIDTH: usize = 9;
 const HEALTHY_WIDTH: usize = 7;
 const CURRENT_WIDTH: usize = 7;
 const LATEST_WIDTH: usize = 6;
-const UPGRADE_WIDTH: usize = 12;
+pub(super) const UPGRADE_WIDTH: usize = 12;
+const COMPOSITION_MAX_WIDTH: usize = 32;
+const NAMESPACE_MAX_WIDTH: usize = 20;
+/// OBJECT is never squeezed below this (with its checkbox cells) to make room for columns.
+const OVERVIEW_OBJECT_FLOOR: usize = 24;
+/// A long kind header is shortened rather than widening OBJECT for every row.
+const HEADER_OBJECT_MAX_WIDTH: usize = 40;
+
+/// Which columns the resource table shows besides OBJECT, the name columns and STATUS.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ColumnSet {
+    Trace,
+    Upgrade,
+    Overview,
+}
+
+impl ColumnSet {
+    /// Whether the CURRENT, LATEST and UPGRADE cells need the upgrade projection.
+    pub(super) fn shows_upgrades(self) -> bool {
+        self != Self::Trace
+    }
+}
 
 pub(super) struct RenderedTree {
     pub(super) lines: Vec<String>,
@@ -843,7 +977,7 @@ fn build_rendered_tree(
     let start = app.view_start(visible.len(), viewport);
     let plan = tree_table_plan(app, area, visible)?;
     let horizontal = plan.horizontal_layout(app.resource_horizontal_scroll);
-    let upgrades = if app.upgrade_view {
+    let upgrades = if app.column_set().shows_upgrades() {
         app.upgrade_infos()
     } else {
         None
@@ -1033,7 +1167,9 @@ pub(super) struct TablePlan {
     state: usize,
     ascii: bool,
     checkboxes: bool,
-    upgrade: bool,
+    columns: ColumnSet,
+    namespace: usize,
+    composition: usize,
     extra_columns: Vec<ExtraColumn>,
 }
 
@@ -1049,7 +1185,13 @@ impl TablePlan {
         let width = |header: &str, cell: &dyn Fn(&ProjectedNode) -> usize| {
             column_width(snapshot, visible, header, cell)
         };
-        let object = width("OBJECT", &|node| object_cell(snapshot, node, ascii).width());
+        let object = width("OBJECT", &|node| {
+            let cell = object_cell(snapshot, node, ascii).width();
+            match node.role {
+                NodeRole::Header => cell.min(HEADER_OBJECT_MAX_WIDTH),
+                NodeRole::Resource => cell,
+            }
+        });
         let logical_name = width("LOGICAL NAME", &|node| logical_name_cell(node).width());
         let external_name = width("EXTERNAL NAME", &|node| external_name_cell(node).width());
         let management_policies = width("MANAGEMENT POLICIES", &|node| {
@@ -1090,15 +1232,44 @@ impl TablePlan {
             state,
             ascii,
             checkboxes: false,
-            upgrade: false,
+            columns: ColumnSet::Trace,
+            namespace: 0,
+            composition: 0,
             extra_columns: Vec::new(),
         }
     }
 
-    /// Replaces the condition columns with the revision upgrade columns.
-    fn with_upgrade(mut self, upgrade: bool) -> Self {
-        self.upgrade = upgrade;
+    /// Selects the column set. The overview set also sizes its NAMESPACE and COMPOSITION columns.
+    fn with_columns(mut self, columns: ColumnSet, snapshot: &Snapshot, visible: &[usize]) -> Self {
+        self.columns = columns;
+        if columns == ColumnSet::Overview {
+            let width = |header: &str, cell: &dyn Fn(&ProjectedNode) -> usize| {
+                column_width(snapshot, visible, header, cell)
+            };
+            self.namespace =
+                width("NAMESPACE", &|node| namespace_cell(node).width()).min(NAMESPACE_MAX_WIDTH);
+            self.composition = width("COMPOSITION", &|node| composition_cell(node).width())
+                .min(COMPOSITION_MAX_WIDTH);
+            self.object = self.object.min(self.overview_object_budget());
+        }
         self
+    }
+
+    /// The most OBJECT may take so the decision columns stay on screen without scrolling:
+    /// NAMESPACE through SYNCED when that leaves a usable OBJECT, else through LATEST.
+    /// Call after the checkbox cells are reserved.
+    fn overview_object_budget(&self) -> usize {
+        let through_latest = self.namespace + UPGRADE_WIDTH + CURRENT_WIDTH + LATEST_WIDTH;
+        let blocks = [
+            through_latest + READY_WIDTH + SYNCED_WIDTH + 5 * COLUMN_GAP,
+            through_latest + 3 * COLUMN_GAP,
+        ];
+        let room = |block: usize| self.available.saturating_sub((self.status + 3) + 2 + block);
+        if room(blocks[0]) >= OVERVIEW_OBJECT_FLOOR {
+            room(blocks[0])
+        } else {
+            room(blocks[1]).max(OVERVIEW_OBJECT_FLOOR)
+        }
     }
 
     /// Start column and width of the UPGRADE cell within a full (unsliced) row.
@@ -1141,8 +1312,8 @@ impl TablePlan {
             flags.short,
             flags.ascii,
         )
-        .with_upgrade(flags.upgrade)
         .with_checkboxes(flags.checkboxes)
+        .with_columns(flags.columns, snapshot, visible)
         .with_optional_columns(
             flags.logical_name,
             flags.external_name,
@@ -1220,23 +1391,40 @@ impl TablePlan {
                 columns.push(Column::new("STATE", self.state, Field::State));
             }
         } else {
-            columns.push(Column::new("GROUP", self.group, Field::Group));
-            if self.upgrade {
-                columns.push(Column::new("CURRENT", CURRENT_WIDTH, Field::Current));
-                columns.push(Column::new("LATEST", LATEST_WIDTH, Field::Latest));
-                columns.push(Column::new("UPGRADE", UPGRADE_WIDTH, Field::Upgrade));
-            } else {
-                columns.push(Column::new("SYNCED", SYNCED_WIDTH, Field::Synced));
-                if self.timestamps {
-                    columns.push(Column::new(
-                        "SYNCED LAST",
-                        TIMESTAMP_WIDTH,
-                        Field::SyncedLast,
-                    ));
+            match self.columns {
+                ColumnSet::Trace => {
+                    columns.push(Column::new("GROUP", self.group, Field::Group));
+                    columns.push(Column::new("SYNCED", SYNCED_WIDTH, Field::Synced));
+                    if self.timestamps {
+                        columns.push(Column::new(
+                            "SYNCED LAST",
+                            TIMESTAMP_WIDTH,
+                            Field::SyncedLast,
+                        ));
+                    }
+                    columns.push(Column::new("READY", READY_WIDTH, Field::Ready));
+                    if self.timestamps {
+                        columns.push(Column::new("READY LAST", TIMESTAMP_WIDTH, Field::ReadyLast));
+                    }
                 }
-                columns.push(Column::new("READY", READY_WIDTH, Field::Ready));
-                if self.timestamps {
-                    columns.push(Column::new("READY LAST", TIMESTAMP_WIDTH, Field::ReadyLast));
+                ColumnSet::Upgrade => {
+                    columns.push(Column::new("GROUP", self.group, Field::Group));
+                    columns.push(Column::new("CURRENT", CURRENT_WIDTH, Field::Current));
+                    columns.push(Column::new("LATEST", LATEST_WIDTH, Field::Latest));
+                    columns.push(Column::new("UPGRADE", UPGRADE_WIDTH, Field::Upgrade));
+                }
+                ColumnSet::Overview => {
+                    columns.push(Column::new("NAMESPACE", self.namespace, Field::Namespace));
+                    columns.push(Column::new("UPGRADE", UPGRADE_WIDTH, Field::Upgrade));
+                    columns.push(Column::new("CURRENT", CURRENT_WIDTH, Field::Current));
+                    columns.push(Column::new("LATEST", LATEST_WIDTH, Field::Latest));
+                    columns.push(Column::new("READY", READY_WIDTH, Field::Ready));
+                    columns.push(Column::new("SYNCED", SYNCED_WIDTH, Field::Synced));
+                    columns.push(Column::new(
+                        "COMPOSITION",
+                        self.composition,
+                        Field::Composition,
+                    ));
                 }
             }
         }
@@ -1325,8 +1513,13 @@ impl TablePlan {
         upgrade: Option<&'a UpgradeInfo>,
     ) -> Cow<'a, str> {
         let number = |value: Option<i64>| value.map_or_else(|| "-".to_owned(), |n| n.to_string());
+        if node.role == NodeRole::Header && field != Field::Object {
+            return Cow::Borrowed("");
+        }
         match field {
             Field::Object => Cow::Borrowed(object),
+            Field::Namespace => Cow::Owned(namespace_cell(node)),
+            Field::Composition => Cow::Owned(composition_cell(node)),
             Field::LogicalName => Cow::Owned(logical_name_cell(node)),
             Field::ExternalName => Cow::Owned(external_name_cell(node)),
             Field::ManagementPolicies => Cow::Owned(management_policies_cell(node)),
@@ -1354,6 +1547,8 @@ enum Field {
     LogicalName,
     ExternalName,
     ManagementPolicies,
+    Namespace,
+    Composition,
     Group,
     Version,
     State,
@@ -1411,6 +1606,13 @@ pub(super) fn object_cell_with_tree_state(
 }
 
 fn object_label(node: &ProjectedNode) -> String {
+    if node.role == NodeRole::Header {
+        return format!(
+            "{} ({})",
+            text::sanitize(&node.resource_kind.to_string()),
+            node.child_count
+        );
+    }
     format!(
         "{}/{}",
         text::sanitize(&node.identity.kind),
@@ -1487,6 +1689,22 @@ fn annotation_cell(node: &ProjectedNode, pointer: &str) -> String {
         .and_then(serde_json::Value::as_str)
         .unwrap_or("-");
     text::sanitize(value).replace(['\n', '\t'], " ")
+}
+
+fn namespace_cell(node: &ProjectedNode) -> String {
+    match node.identity.namespace.as_deref() {
+        _ if node.role == NodeRole::Header => String::new(),
+        Some(namespace) => truncate_middle(&text::sanitize(namespace), NAMESPACE_MAX_WIDTH),
+        None => "-".into(),
+    }
+}
+
+fn composition_cell(node: &ProjectedNode) -> String {
+    match crate::inspect::spec_name(&node.object, "compositionRef") {
+        Some(name) => truncate_middle(&text::sanitize(name), COMPOSITION_MAX_WIDTH),
+        None if node.role == NodeRole::Header => String::new(),
+        None => "-".into(),
+    }
 }
 
 pub(super) fn group_cell(node: &ProjectedNode) -> String {
@@ -1699,7 +1917,11 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
                 hint_line(&fit_hints(&upgrade_footer_groups(), hint_width), &app.theme)
             }
             InputMode::Normal | InputMode::Help => {
-                let groups = main_footer_groups(app.config.read_only);
+                let groups = if app.screen == Screen::Overview {
+                    overview_footer_groups(app.config.read_only)
+                } else {
+                    main_footer_groups(app.config.read_only)
+                };
                 hint_line(&fit_hints(&groups, hint_width), &app.theme)
             }
         }
@@ -1712,10 +1934,21 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
     frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), left_area);
     if region.is_some() {
         let selected = app.selected_node();
-        let details = selected.is_some_and(|node| node.status_details.is_some());
+        let (first_slot, details) = if app.screen == Screen::Overview {
+            (
+                TRACE_SLOT,
+                selected.is_some_and(|node| node.role == NodeRole::Resource),
+            )
+        } else {
+            (
+                DETAILS_SLOT,
+                selected.is_some_and(|node| node.status_details.is_some()),
+            )
+        };
         let inspectable =
             selected.is_some_and(|node| crate::inspect::classify(&node.object).is_some());
-        let scrollable = resource_tree_area(frame.area())
+        let scrollable = app
+            .tree_area(frame.area())
             .and_then(|tree| tree_table_plan(app, tree, &app.visible_shared()))
             .is_some_and(|plan| {
                 let horizontal = plan.horizontal_layout(app.resource_horizontal_scroll);
@@ -1726,7 +1959,7 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
             app.theme.subtle(),
         )];
         for (index, (text, active)) in [
-            (DETAILS_SLOT, details),
+            (first_slot, details),
             (INSPECT_SLOT, inspectable),
             (SCROLL_SLOT, scrollable),
         ]
@@ -3501,9 +3734,9 @@ pub(super) fn header_lines(rows: &[HeaderRow], width: usize, theme: &Theme) -> V
         .collect()
 }
 
-const HEADER_LABEL_WIDTH: usize = 12;
+pub(super) const HEADER_LABEL_WIDTH: usize = 12;
 
-fn truncate_end(value: &str, width: usize) -> String {
+pub(super) fn truncate_end(value: &str, width: usize) -> String {
     if value.width() <= width {
         return value.to_owned();
     }

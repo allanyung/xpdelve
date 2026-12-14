@@ -157,6 +157,10 @@ impl App {
             theme,
             kubernetes: None,
             kubernetes_status: "Kubernetes client initializing".into(),
+            kube_context: cli
+                .context
+                .clone()
+                .unwrap_or_else(|| "current context".into()),
             modal: None,
             active_mutations: HashSet::new(),
             marked: HashMap::new(),

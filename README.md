@@ -1,9 +1,12 @@
 # xpdelve
 
-`xpdelve` is a responsive terminal explorer for Crossplane resource traces. It
-invokes `crossplane resource trace -o json`, projects the result into an
-interactive tree, and keeps the current tree usable while refresh work runs in
-the background.
+`xpdelve` is a responsive terminal explorer for Crossplane. Run it with no
+arguments to see every composite resource on the cluster in one overview, then
+open any of them as a resource trace. The trace invokes
+`crossplane resource trace -o json`, projects the result into an interactive
+tree, and keeps the current tree usable while refresh work runs in the
+background. The overview is read through the Kubernetes API and needs no Crossplane
+CLI.
 
 The project is an opinionated Rust successor to
 [`xpdig`](https://github.com/brunoluiz/xpdig), with an architecture influenced
@@ -14,9 +17,9 @@ both projects under Apache-2.0; see [`NOTICE`](NOTICE) for detailed provenance.
 
 ## Status
 
-xpdelve provides live trace browsing, resilient refresh, tree find/filter,
-native Kubernetes inspection and mutations, and kubectl-backed Describe and
-Edit workflows.
+xpdelve provides a cluster-wide overview of composite resources, live trace
+browsing, resilient refresh, tree find/filter, native Kubernetes inspection and
+mutations, and kubectl-backed Describe and Edit workflows.
 
 ## Installation
 
@@ -63,7 +66,7 @@ xattr -d com.apple.quarantine ~/.local/bin/xpdelve
 ### Runtime
 
 - Linux or macOS
-- A Crossplane CLI version that provides `crossplane resource trace -o json`
+- A Crossplane CLI version that provides `crossplane resource trace -o json`, for traces (the overview does not need it until you open one)
 - `kubectl` for Describe and Edit actions
 - Access to a Kubernetes cluster through the normal kubeconfig environment
 
@@ -76,10 +79,18 @@ xattr -d com.apple.quarantine ~/.local/bin/xpdelve
 ## Usage
 
 ```console
+xpdelve
+xpdelve --context development
+xpdelve --api-group example.org
 xpdelve ObjectStorage/example
 xpdelve --namespace default ObjectStorage example
 xpdelve --context development ObjectStorage/example
 ```
+
+With no resource, xpdelve opens the overview on a terminal. It needs both
+stdin and stdout to be terminals. Without a terminal, `xpdelve` prints help.
+With `Kind/name`, it opens that resource's trace, as before. See
+[Overview](#overview-view).
 
 By default, configuration is read from `$XDG_CONFIG_HOME/xpdelve/config.toml`, or
 `~/.config/xpdelve/config.toml` when `XDG_CONFIG_HOME` is unset; use
@@ -100,11 +111,57 @@ By default, configuration is read from `$XDG_CONFIG_HOME/xpdelve/config.toml`, o
 | `--no-watch` | Start with automatic refresh disabled |
 | `--watch-interval SECONDS` | Set the automatic refresh interval |
 | `--cmd COMMAND` | Override the trace command prefix without invoking a shell |
+| `--api-group GROUP` | Limit the overview to an API group; repeat it or separate groups with commas (`*.suffix` selects descendant groups) |
 
 Run `xpdelve --help` for the complete CLI reference. Shell completions can be
 generated with `xpdelve completion SHELL`.
 
-The header shows the root resource, its namespace as `ns:NAME` (`ns:<cluster>`
+### Overview
+
+The overview lists every composite resource (XR) on the cluster in a tree. XRs
+that no other XR references are roots. Nested XRs hang under the XR that
+references them, and an XR referenced by several parents appears once. Roots
+are grouped under a header row for each kind. Managed resources are not shown;
+open a trace to see them. The status panel above the table reports the
+context, scope, counts, health, available upgrades, and paused XRs.
+
+xpdelve finds the XR types through API discovery, lists them across all
+namespaces, and refreshes every 30 seconds. `r` refreshes now, `P` pauses
+automatic refresh, and `--no-watch` turns it off. A type you cannot list is
+skipped and counted in the status line. The table adds `NAMESPACE`, `UPGRADE`,
+`CURRENT`, `LATEST`, and `COMPOSITION` columns so you can see which XRs have a
+newer Composition revision.
+
+Press Enter on an XR to open its trace, which needs the Crossplane CLI. Press
+Esc in that trace, after any marks and filters are cleared, to return to the
+overview. In the overview, `Space` marks, `a` marks every visible XR with an upgrade,
+`u` reviews upgrades, and `p` pauses or unpauses. Upgrades use the same guarded
+patch as the trace's upgrade view. Delete, finalizer removal, edit, and
+`:upgrade` are available only in a trace. See [docs/keys.md](docs/keys.md#overview-view)
+for the full guide.
+
+#### Overview scope
+
+By default the overview shows every API group. Limit the roots with `--api-group`
+or the configuration file:
+
+```console
+xpdelve --api-group example.org --api-group '*.platform.example.org'
+```
+
+```toml
+[overview]
+api_groups = ["example.org", "*.platform.example.org"]
+```
+
+`*.suffix` selects groups that end in `.suffix`, not `suffix` itself. The flag
+replaces the configured list, and it is an error with a resource or a utility
+command. Nested XRs from other groups still appear under an included root. See
+[overview configuration](docs/configuration.md#overview).
+
+### Trace header
+
+The trace header shows the root resource, its namespace as `ns:NAME` (`ns:<cluster>`
 for a cluster-scoped root), and `[read-only]` when mutations are disabled. The
 namespace comes from the trace result; before the first trace completes it is
 the `--namespace` value, if given. On narrow terminals the namespace is dropped
@@ -135,6 +192,7 @@ context, resource, API group, and name through the variables in `args`.
 ## Keys
 
 This is the quick reference. See [docs/keys.md](docs/keys.md) for the full keybinding guide.
+The overview and the trace share most keys. Where a key differs, the table says which screen it applies to.
 
 ### Move and expand
 
@@ -166,13 +224,13 @@ All three optional columns are hidden by default.
 | `/` | Filter the tree (applies and highlights as you type; `Esc` restores the previous value) |
 | `Ctrl+F` | Find in the tree (applies and highlights as you type; `Esc` restores the previous value) |
 | `n`/`N` | Next or previous match |
-| `Esc` | Clear marks, then filters |
+| `Esc` | Clear marks, then filters; in a trace opened from the overview, then return to the overview |
 
 ### View
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Show resource problem details when available, including the full status of a deleting resource |
+| `Enter` | Trace: show resource problem details when available, including the full status of a deleting resource. Overview: open the trace of the highlighted XR |
 | `d` | Describe the resource |
 | `y` | Show live YAML |
 | `s` | Show status |
@@ -187,11 +245,13 @@ These actions apply to the highlighted resource, or to all marked resources. Wri
 | Key | Action |
 | --- | --- |
 | `Space` | Mark or unmark the highlighted resource (`Esc` clears marks) |
+| `a` | Overview: mark every visible resource that has an upgrade |
+| `u` | Overview: review revision upgrades for the marked or highlighted resources |
 | `p` | Pause or unpause Crossplane resources (mixed selections ask which direction) |
 | `f` | Request an immediate reconcile by setting `crossplane.io/reconcile-requested-at` to the current time |
-| `ctrl+d` | Delete with a propagation-policy confirmation |
-| `ctrl+x` | Remove chosen finalizers after a per-resource review (nothing is preselected) |
-| `e` | Run `kubectl edit` |
+| `ctrl+d` | Trace only: delete with a propagation-policy confirmation |
+| `ctrl+x` | Trace only: remove chosen finalizers after a per-resource review (nothing is preselected) |
+| `e` | Trace only: run `kubectl edit` |
 
 ### Palette commands
 
@@ -199,7 +259,7 @@ Type these after `:`. Details are in [Command palette, filtering, and exclusion]
 
 | Command | Action |
 | --- | --- |
-| `:upgrade` | Open the revision upgrade view (`Space`/`a` mark, `Enter` review, `Esc` back; see [docs/keys.md](docs/keys.md)) |
+| `:upgrade` | Trace only: open the revision upgrade view (`Space`/`a` mark, `Enter` review, `Esc` back; see [docs/keys.md](docs/keys.md)) |
 | `:composition` | Open the inspector on the Composition tab |
 | `:xrd` | Open the inspector on the XRD tab |
 | `:clear` | Clear the selected kind filter |
@@ -214,13 +274,13 @@ Type these after `:`. Details are in [Command palette, filtering, and exclusion]
 | Key | Action |
 | --- | --- |
 | `r` | Refresh |
-| `P` | Pause automatic refresh |
+| `P` | Pause automatic refresh of the current screen |
 | `?` | Show help |
 | `q` | Quit |
 
 ### Footer hints
 
-The footer's left side never changes as the selection moves. It drops the least important hints on narrow terminals, so `?` always lists every key. Three fixed slots (`Enter:details`, `i/I:inspect`, `h/l:scroll`) follow the left-hand hints after a dim `│`. They are dimmed when they do not apply to the selected row or tree, and are omitted on terminals narrower than 92 columns. Write actions are hidden with `--readonly`. See [docs/keys.md](docs/keys.md#footer-hints) for details.
+The footer's left side never changes as the selection moves. It drops the least important hints on narrow terminals, so `?` always lists every key. Three fixed slots (`Enter:details`, `i/I:inspect`, `h/l:scroll`) follow the left-hand hints after a dim `│`. They are dimmed when they do not apply to the selected row or tree, and are omitted on terminals narrower than 92 columns. In the overview the first slot is `Enter:trace`. Write actions are hidden with `--readonly`. See [docs/keys.md](docs/keys.md#footer-hints) for details.
 
 ### Extra tree columns
 
@@ -243,7 +303,7 @@ for matching, shared headers, and display rules.
 ### Command palette, filtering, and exclusion
 
 Press `:`—shown as `::command` in the main-view legend—to open the command
-palette. It lists the unique resource kinds in the current trace. Type to
+palette. It lists the unique resource kinds in the current trace or overview. Type to
 fuzzy-filter the list, use Up/Down to select a kind, and press Enter to show only
 resources of that exact kind. Non-matching resources and ancestors are hidden,
 and the kind selection remains active across trace refreshes. Duplicate kind
@@ -328,6 +388,7 @@ use UID and resource-version server preconditions; patches test UID and
 resourceVersion atomically. Untrusted cluster text is sanitized before terminal
 rendering. Secret values are displayed as returned by the API; Kubernetes RBAC
 is the access boundary. Use `--readonly` to disable mutations.
+Overview discovery and listing only read. Header rows in the overview tree are never a mutation target.
 
 xpdelve makes one outbound request, to the GitHub releases API, at most once a
 day to look for a newer release; it sends no cluster data. Disable it with
