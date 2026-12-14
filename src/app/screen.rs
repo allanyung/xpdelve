@@ -110,13 +110,19 @@ pub(super) fn overview_counts(snapshot: &Snapshot) -> OverviewCounts {
     counts
 }
 
+/// A spawned overview load: the generation its result will carry, and a handle to cancel it.
+pub(super) struct RunningLoad {
+    pub(super) generation: u64,
+    pub(super) task: Option<tokio::task::AbortHandle>,
+}
+
 pub(super) struct OverviewSession {
     pub(super) generation: u64,
     /// Bumped by every action that schedules follow-up refreshes, so older ones go stale.
     pub(super) settle_epoch: u64,
-    /// A load task is running. It stays set after the overview screen is left, until that task's
-    /// result arrives, so two loads never overlap.
-    pub(super) in_flight: bool,
+    /// The load task that is running. It stays set after the overview screen is left, until
+    /// that task's result arrives, so two loads on one cluster never overlap.
+    pub(super) load: Option<RunningLoad>,
     pub(super) pending: bool,
     /// The overview screen's view while a trace is open.
     pub(super) stash: Option<ViewStash>,
@@ -136,14 +142,27 @@ pub(super) struct OverviewSession {
 }
 
 impl OverviewSession {
-    /// Forgets everything learned from the old cluster. `in_flight` stays, so a load still
-    /// running against the old cluster cannot overlap the next one, and the bumped
-    /// `generation` and `settle_epoch` make its result and any follow-up refresh stale.
+    pub(super) fn in_flight(&self) -> bool {
+        self.load.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_in_flight(&mut self) {
+        self.load = Some(RunningLoad {
+            generation: self.generation,
+            task: None,
+        });
+    }
+
+    /// Forgets everything learned from the old cluster and cancels the load running against
+    /// it, so the first load on the new cluster starts at once. The bumped `generation` and
+    /// `settle_epoch` make a result that already left the cancelled task, and any follow-up
+    /// refresh, stale.
     fn reset_for_new_cluster(&mut self) {
         let Self {
             generation,
             settle_epoch,
-            in_flight: _,
+            load,
             pending,
             stash,
             skipped,
@@ -155,6 +174,12 @@ impl OverviewSession {
             seen,
             expansion,
         } = self;
+        if let Some(RunningLoad {
+            task: Some(task), ..
+        }) = load.take()
+        {
+            task.abort();
+        }
         *generation = generation.wrapping_add(1);
         *settle_epoch = settle_epoch.wrapping_add(1);
         *pending = false;
@@ -172,7 +197,7 @@ impl OverviewSession {
         Self {
             generation: 0,
             settle_epoch: 0,
-            in_flight: false,
+            load: None,
             pending: false,
             stash: None,
             skipped: Vec::new(),
@@ -427,7 +452,11 @@ impl App {
         let mut fresh = ViewStash::default();
         self.swap_view(&mut fresh);
         self.paused = paused;
+        if let Some(task) = self.revision_task.take() {
+            task.abort();
+        }
         self.revisions.reset();
+        self.connection.advance_content();
         self.upgrade_marked.clear();
         self.upgrade_view = false;
         self.modal = None;
@@ -445,6 +474,18 @@ impl App {
         self.status = text::sanitize(&format!("Could not connect to {context}: {error}"));
     }
 
+    /// Takes the startup context name once it is known, so the title badge and the `:ctx`
+    /// marker show it even while the connect is slow or fails. A name for an older connect
+    /// attempt is ignored.
+    pub(super) fn apply_context_resolved(&mut self, epoch: u64, name: Option<String>) {
+        if epoch != self.connection.epoch || self.connection.pending.is_some() {
+            return;
+        }
+        if let Some(name) = name {
+            self.kube_context = name;
+        }
+    }
+
     pub(super) fn overview_auto_refresh_enabled(&self) -> bool {
         self.screen == Screen::Overview && !self.loading && !self.paused && !self.cli.no_watch
     }
@@ -454,16 +495,30 @@ impl App {
     pub(super) fn begin_overview_refresh(&mut self) -> Option<(u64, Arc<Kubernetes>)> {
         let kubernetes = self.kubernetes.clone();
         let overview = self.overview.as_mut()?;
-        let Some(kubernetes) = kubernetes.filter(|_| !overview.in_flight) else {
+        let Some(kubernetes) = kubernetes.filter(|_| !overview.in_flight()) else {
             overview.pending = true;
             self.loading |= self.screen == Screen::Overview;
             return None;
         };
-        overview.in_flight = true;
         overview.pending = false;
         overview.generation = overview.generation.wrapping_add(1);
+        overview.load = Some(RunningLoad {
+            generation: overview.generation,
+            task: None,
+        });
         self.loading = true;
         Some((overview.generation, kubernetes))
+    }
+
+    /// Records the task of the load that `begin_overview_refresh` just claimed.
+    pub(super) fn attach_overview_load(&mut self, task: tokio::task::AbortHandle) {
+        if let Some(load) = self
+            .overview
+            .as_mut()
+            .and_then(|overview| overview.load.as_mut())
+        {
+            load.task = Some(task);
+        }
     }
 
     /// Starts a new settle burst and returns its epoch, which supersedes any earlier burst.
@@ -488,14 +543,20 @@ impl App {
             && self
                 .overview
                 .as_ref()
-                .is_some_and(|overview| overview.pending && !overview.in_flight)
+                .is_some_and(|overview| overview.pending && !overview.in_flight())
     }
 
     pub(super) fn apply_overview(&mut self, generation: u64, result: Result<OverviewLoad, String>) {
         let Some(overview) = self.overview.as_mut() else {
             return;
         };
-        overview.in_flight = false;
+        if overview
+            .load
+            .as_ref()
+            .is_some_and(|load| load.generation == generation)
+        {
+            overview.load = None;
+        }
         if generation != overview.generation {
             return;
         }

@@ -72,7 +72,13 @@ request made during a load sets a pending flag that starts one more load when
 the first lands. Each load carries a generation, so a result from before a
 screen change is discarded. A failed load leaves the previous snapshot on screen
 and reports the error in the status line. The interval is a fixed 30 seconds.
-`P` and `--no-watch` stop the timer, and `r` loads immediately.
+`P` and `--no-watch` stop the timer, and `r` loads immediately. A load is time-boxed: each
+discovery or list request, paging included, gets `OVERVIEW_REQUEST_TIMEOUT` (15 s) and a
+whole load gets `OVERVIEW_LOAD_DEADLINE` (25 s, below the 30 s interval). A type that
+exceeds its timeout is skipped as `timed out after 15s`. At the deadline, listing
+managed resources keeps what finished and skips the rest as `load deadline reached`,
+while discovery or XR listing hitting it fails the load, so the previous snapshot stays.
+Expired requests are dropped, which cancels them.
 
 A successful action on the overview screen also schedules two settle refreshes, at
 `OVERVIEW_SETTLE_DELAYS` (3 s and 8 s after the action finished), because the first
@@ -89,6 +95,10 @@ fails to compile until it is handled. Returning swaps them back, cancels the
 trace, and requests one overview refresh. The overview does not refresh while a
 trace is open.
 
+The startup connect task first resolves the effective context name (`--context`, else the
+kubeconfig's current context) and sends it as `AppEvent::ContextResolved`, so the title
+badge and the `:ctx` marker do not wait for the connect.
+
 Every Kubernetes connect carries an epoch, and `AppEvent::KubernetesReady` returns it.
 The startup connect is epoch 0. `:ctx` bumps the epoch, so a result from an older
 connect is ignored (`Connection::classify`). A context switch is transactional: the
@@ -96,7 +106,15 @@ old client and view stay live while the new client connects. On success
 `commit_context_switch` swaps the client and resets per-cluster state in one step,
 using the same exhaustive swap as the trace screen for view fields, a revision
 inventory reset, and a new overview generation, so a load still running against the
-old cluster is discarded. `in_flight` is kept, so loads never overlap. On failure only
+old cluster is cancelled: the session keeps the `AbortHandle` of the running load and
+the app keeps the one of the revision discovery, and the commit aborts both and frees
+the load slot, so the first load on the new cluster starts at once even if the old
+cluster hangs. A result that had already left a cancelled task is still dropped by the
+generation check, and it cannot free the slot of the new load, because the slot holds
+the generation of the task that owns it. Two loads on one cluster still never overlap.
+Read-only content requests (describe, YAML, events, the inspector) carry a
+`ContentEpoch` that advances only when a switch commits, and their results are dropped
+when it differs. Mutations hold their own client and always report. On failure only
 the status changes.
 
 ## Domain model

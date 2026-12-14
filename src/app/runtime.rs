@@ -4,7 +4,9 @@ use super::render::render;
 use super::state::ACTION_IN_PROGRESS;
 use super::terminal::TerminalGuard;
 use super::*;
-use crate::overview::{OVERVIEW_REFRESH_INTERVAL, OVERVIEW_SETTLE_DELAYS, Scope, build_forest};
+use crate::overview::{
+    OVERVIEW_LOAD_DEADLINE, OVERVIEW_REFRESH_INTERVAL, OVERVIEW_SETTLE_DELAYS, Scope, build_forest,
+};
 
 const KUBERNETES_UNAVAILABLE: &str = "Kubernetes client is unavailable";
 
@@ -175,8 +177,17 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
                     AppEvent::RevisionsLoaded { generation, result } => {
                         app.apply_revisions(generation, result);
                     }
-                    AppEvent::InspectorLoaded { generation, result } => {
-                        app.apply_inspection(generation, result);
+                    AppEvent::InspectorLoaded {
+                        generation,
+                        content,
+                        result,
+                    } => {
+                        if content == app.connection.content {
+                            app.apply_inspection(generation, result);
+                        }
+                    }
+                    AppEvent::ContextResolved { epoch, name } => {
+                        app.apply_context_resolved(epoch, name);
                     }
                     AppEvent::KubernetesReady { epoch, result } => {
                         match app.connection.classify(epoch, result.is_ok()) {
@@ -215,7 +226,10 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
                             }
                         }
                     }
-                    AppEvent::ActionFinished { kind, identities, failed, result, refresh } => {
+                    AppEvent::ActionFinished { kind, identities, failed, result, refresh, content } => {
+                        if !app.accepts_action_result(&kind, content) {
+                            continue;
+                        }
                         let batch = identities.len() > 1;
                         let succeeded = if batch {
                             app.finish_batch(&kind, &identities, &failed, result)
@@ -334,6 +348,21 @@ fn connect_kubernetes(cli: &Cli, sender: &mpsc::Sender<AppEvent>) {
     let context = cli.context.clone();
     let sender = sender.clone();
     tokio::spawn(async move {
+        let named = {
+            let (kubeconfig, context) = (kubeconfig.clone(), context.clone());
+            tokio::task::spawn_blocking(move || {
+                crate::kubernetes::resolve_context_name(kubeconfig.as_deref(), context.as_deref())
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        let _ = sender
+            .send(AppEvent::ContextResolved {
+                epoch: 0,
+                name: named,
+            })
+            .await;
         let result = Kubernetes::connect(kubeconfig.as_deref(), context.as_deref())
             .await
             .map_err(|error| error.to_string());
@@ -381,7 +410,7 @@ fn start_revision_discovery(app: &mut App, sender: &mpsc::Sender<AppEvent>) {
         return;
     };
     let sender = sender.clone();
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let result = kubernetes
             .composition_revisions()
             .await
@@ -390,6 +419,7 @@ fn start_revision_discovery(app: &mut App, sender: &mpsc::Sender<AppEvent>) {
             .send(AppEvent::RevisionsLoaded { generation, result })
             .await;
     });
+    app.revision_task = Some(task.abort_handle());
 }
 
 fn start_inspection(app: &mut App, target: Target, sender: &mpsc::Sender<AppEvent>) {
@@ -400,13 +430,18 @@ fn start_inspection(app: &mut App, target: Target, sender: &mpsc::Sender<AppEven
         return;
     };
     let sender = sender.clone();
+    let content = app.connection.content;
     tokio::spawn(async move {
         let result = kubernetes
             .inspect(&target)
             .await
             .map_err(|error| crate::kubernetes::format_error(&error));
         let _ = sender
-            .send(AppEvent::InspectorLoaded { generation, result })
+            .send(AppEvent::InspectorLoaded {
+                generation,
+                content,
+                result,
+            })
             .await;
     });
 }
@@ -420,6 +455,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
         app.status.clone_from(&app.kubernetes_status);
         return;
     };
+    let content = app.connection.content;
     let identities: Vec<Identity> = mutation_identities(&action).into_iter().cloned().collect();
     if !identities.is_empty() {
         if app.active_mutations.len() >= 4 {
@@ -545,6 +581,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
                 failed,
                 result,
                 refresh,
+                content,
             })
             .await;
     });
@@ -817,25 +854,35 @@ fn request_overview_refresh(app: &mut App, sender: &mpsc::Sender<AppEvent>) {
     start_revision_discovery(app, sender);
     let scope = app.overview.as_ref().map(|overview| overview.scope.clone());
     let sender = sender.clone();
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let result = load_overview(&kubernetes, scope.unwrap_or_default()).await;
         let _ = sender
             .send(AppEvent::OverviewLoaded { generation, result })
             .await;
     });
+    app.attach_overview_load(task.abort_handle());
 }
 
 async fn load_overview(kubernetes: &Kubernetes, scope: Scope) -> Result<OverviewLoad, String> {
-    let discovery = kubernetes
-        .discover()
-        .await
-        .map_err(|error| crate::kubernetes::format_error(&error))?;
+    let deadline = tokio::time::Instant::now() + OVERVIEW_LOAD_DEADLINE;
+    let discovery = crate::overview::discover_within(
+        async {
+            kubernetes
+                .discover()
+                .await
+                .map_err(|error| crate::kubernetes::format_error(&error))
+        },
+        deadline,
+    )
+    .await?;
     let type_count = discovery.xr_types.len();
-    let xrs = kubernetes.list_xrs(&discovery.xr_types).await;
+    let xrs = crate::overview::xr_fetch_or_timeout(
+        kubernetes.list_xrs(&discovery.xr_types, deadline).await,
+    )?;
     let (kinds, unresolved) =
         crate::overview::managed_kinds(&xrs.objects, &discovery.xr_types, &discovery.catalog);
     let managed = kubernetes
-        .list_managed(&kinds, crate::overview::MANAGED_LABEL_SELECTOR)
+        .list_managed(&kinds, crate::overview::MANAGED_LABEL_SELECTOR, deadline)
         .await;
     let listed = type_count + kinds.len() + unresolved.len();
     let mut skipped = xrs.skipped;

@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::model::TraceNode;
 
@@ -182,6 +185,11 @@ pub const MANAGED_LABEL_SELECTOR: Option<&str> = Some("crossplane.io/composite")
 /// Upper bound on in-flight list requests while fetching every XR type.
 pub const OVERVIEW_CONCURRENCY: usize = 8;
 pub const OVERVIEW_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+/// The longest one list or discovery request may take, paging included. A type or kind that
+/// exceeds it is skipped.
+pub const OVERVIEW_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// The longest a whole load (discovery, XR listing, managed listing) may take.
+pub const OVERVIEW_LOAD_DEADLINE: Duration = Duration::from_secs(25);
 /// Extra overview refreshes after a successful action, measured from when it finished. The
 /// first read often lands while Crossplane is still reconciling, so these catch the result
 /// without waiting for [`OVERVIEW_REFRESH_INTERVAL`].
@@ -202,6 +210,109 @@ pub struct SkippedType {
 pub struct OverviewFetch {
     pub objects: Vec<Value>,
     pub skipped: Vec<SkippedType>,
+    /// The load deadline passed before every request finished. The unfinished ones are in
+    /// `skipped`.
+    pub deadline_hit: bool,
+}
+
+/// Why a request that outlived [`OVERVIEW_REQUEST_TIMEOUT`] was skipped.
+pub fn request_timeout_reason(timeout: Duration) -> String {
+    format!("timed out after {}s", timeout.as_secs())
+}
+
+pub const DEADLINE_REASON: &str = "load deadline reached";
+
+/// Lists every type with at most [`OVERVIEW_CONCURRENCY`] requests in flight. `list` returns
+/// one type's objects or an error text. A request that takes longer than `request_timeout`
+/// is dropped, which cancels it, and the type is skipped. When `deadline` passes, every
+/// request still running or waiting is dropped and skipped with [`DEADLINE_REASON`], and
+/// what finished stays. Objects follow the order of `types`.
+pub async fn list_bounded<F, Fut>(
+    types: &[XrType],
+    request_timeout: Duration,
+    deadline: Option<Instant>,
+    list: F,
+) -> OverviewFetch
+where
+    F: Fn(XrType) -> Fut,
+    Fut: Future<Output = Result<Vec<Value>, String>>,
+{
+    // Futures are built up front because a closure-mapped stream of borrowed items does not
+    // satisfy the higher-ranked bounds of `tokio::spawn`. The request timer starts when a
+    // request is first polled, not when it is built, so waiting for a slot costs nothing.
+    let requests: Vec<_> = types
+        .iter()
+        .enumerate()
+        .map(|(index, xr_type)| {
+            let request = list(xr_type.clone());
+            async move { (index, tokio::time::timeout(request_timeout, request).await) }
+        })
+        .collect();
+    let mut stream = futures_util::stream::iter(requests).buffer_unordered(OVERVIEW_CONCURRENCY);
+    let mut results: Vec<Option<Result<Vec<Value>, String>>> = vec![None; types.len()];
+    let mut deadline_hit = false;
+    loop {
+        let next = match deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline, stream.next()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    deadline_hit = true;
+                    break;
+                }
+            },
+            None => stream.next().await,
+        };
+        let Some((index, result)) = next else { break };
+        results[index] = Some(match result {
+            Ok(result) => result,
+            Err(_) => Err(request_timeout_reason(request_timeout)),
+        });
+    }
+    drop(stream);
+
+    let mut fetch = OverviewFetch {
+        deadline_hit,
+        ..OverviewFetch::default()
+    };
+    for (result, xr_type) in results.into_iter().zip(types) {
+        match result {
+            Some(Ok(objects)) => fetch.objects.extend(objects),
+            outcome => fetch.skipped.push(SkippedType {
+                kind: xr_type.kind.clone(),
+                group: xr_type.group.clone(),
+                reason: match outcome {
+                    Some(Err(reason)) => reason,
+                    _ => DEADLINE_REASON.to_owned(),
+                },
+            }),
+        }
+    }
+    fetch
+}
+
+/// Runs a discovery request under the request timeout and what is left of the load deadline.
+pub async fn discover_within<T, E: std::fmt::Display>(
+    discovery: impl Future<Output = Result<T, E>>,
+    deadline: Instant,
+) -> Result<T, String> {
+    let limit = OVERVIEW_REQUEST_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()));
+    match tokio::time::timeout(limit, discovery).await {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(_) => Err(format!(
+            "API discovery {}",
+            request_timeout_reason(OVERVIEW_REQUEST_TIMEOUT)
+        )),
+    }
+}
+
+/// The XR list is all or nothing: without it nothing can be placed, so a deadline during it
+/// fails the load and the previous snapshot stays.
+pub fn xr_fetch_or_timeout(fetch: OverviewFetch) -> Result<OverviewFetch, String> {
+    if fetch.deadline_hit {
+        Err("overview load timed out".into())
+    } else {
+        Ok(fetch)
+    }
 }
 
 /// Reads an `APIGroupDiscoveryList` (aggregated discovery v2). Malformed entries are skipped.
@@ -1072,6 +1183,144 @@ mod tests {
         assert_eq!((forest.total, forest.managed), (2, 2));
         assert_eq!(names(&forest.roots), ["k"]);
         assert_eq!(names(&forest.roots[0].children), ["kb"]);
+    }
+
+    fn typed(kind: &str) -> XrType {
+        xr_type("a.io", kind)
+    }
+
+    fn object_named(name: &str) -> Value {
+        json!({ "metadata": { "name": name } })
+    }
+
+    #[test]
+    fn the_time_limits_are_ordered_below_the_refresh_interval() {
+        assert_eq!(OVERVIEW_REQUEST_TIMEOUT, Duration::from_secs(15));
+        assert_eq!(OVERVIEW_LOAD_DEADLINE, Duration::from_secs(25));
+        assert!(OVERVIEW_REQUEST_TIMEOUT < OVERVIEW_LOAD_DEADLINE);
+        assert!(OVERVIEW_LOAD_DEADLINE < OVERVIEW_REFRESH_INTERVAL);
+    }
+
+    async fn fake_list(xr_type: XrType, delays: &[(&str, u64)]) -> Result<Vec<Value>, String> {
+        let delay = delays
+            .iter()
+            .find(|(kind, _)| *kind == xr_type.kind)
+            .map_or(0, |(_, seconds)| *seconds);
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        match xr_type.kind.as_str() {
+            "Broken" => Err("forbidden".into()),
+            kind => Ok(vec![object_named(kind)]),
+        }
+    }
+
+    fn fetched_names(fetch: &OverviewFetch) -> Vec<&str> {
+        fetch
+            .objects
+            .iter()
+            .map(|object| object["metadata"]["name"].as_str().unwrap())
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_slow_type_is_skipped_while_the_others_succeed() {
+        let types = [typed("A"), typed("Slow"), typed("Broken"), typed("B")];
+        let fetch = list_bounded(&types, OVERVIEW_REQUEST_TIMEOUT, None, |ty| {
+            fake_list(ty, &[("Slow", 60)])
+        })
+        .await;
+        assert_eq!(fetched_names(&fetch), ["A", "B"]);
+        let skipped: Vec<_> = fetch
+            .skipped
+            .iter()
+            .map(|s| (s.kind.as_str(), s.reason.as_str()))
+            .collect();
+        assert_eq!(
+            skipped,
+            [("Slow", "timed out after 15s"), ("Broken", "forbidden")]
+        );
+        assert!(!fetch.deadline_hit);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_request_timer_starts_when_a_request_runs_not_when_it_queues() {
+        let types: Vec<_> = (0..20).map(|i| typed(&format!("K{i}"))).collect();
+        let started = Instant::now();
+        let fetch = list_bounded(&types, OVERVIEW_REQUEST_TIMEOUT, None, |ty| async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(vec![object_named(&ty.kind)])
+        })
+        .await;
+        assert!(fetch.skipped.is_empty(), "{:?}", fetch.skipped);
+        assert_eq!(fetch.objects.len(), 20);
+        assert!(started.elapsed() >= Duration::from_secs(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deadline_during_listing_keeps_what_finished_and_skips_the_rest() {
+        let types = [typed("Fast"), typed("Late1"), typed("Late2")];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let fetch = list_bounded(&types, OVERVIEW_REQUEST_TIMEOUT, Some(deadline), |ty| {
+            fake_list(ty, &[("Late1", 12), ("Late2", 12)])
+        })
+        .await;
+        assert!(fetch.deadline_hit);
+        assert_eq!(fetched_names(&fetch), ["Fast"]);
+        let skipped: Vec<_> = fetch
+            .skipped
+            .iter()
+            .map(|s| (s.kind.as_str(), s.reason.as_str()))
+            .collect();
+        assert_eq!(
+            skipped,
+            [("Late1", DEADLINE_REASON), ("Late2", DEADLINE_REASON)]
+        );
+        assert_eq!(DEADLINE_REASON, "load deadline reached");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deadline_during_the_xr_list_fails_the_load() {
+        let types = [typed("Fast"), typed("Late")];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let fetch = list_bounded(&types, OVERVIEW_REQUEST_TIMEOUT, Some(deadline), |ty| {
+            fake_list(ty, &[("Late", 12)])
+        })
+        .await;
+        assert_eq!(
+            xr_fetch_or_timeout(fetch).unwrap_err(),
+            "overview load timed out"
+        );
+        let complete = list_bounded(&types, OVERVIEW_REQUEST_TIMEOUT, None, |ty| {
+            fake_list(ty, &[])
+        })
+        .await;
+        assert_eq!(xr_fetch_or_timeout(complete).unwrap().objects.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discovery_that_hangs_times_out_with_a_clear_error() {
+        let deadline = Instant::now() + OVERVIEW_LOAD_DEADLINE;
+        let error = discover_within(
+            async {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                Ok::<_, String>(1)
+            },
+            deadline,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "API discovery timed out after 15s");
+        assert_eq!(
+            discover_within(async { Ok::<_, String>(7) }, deadline)
+                .await
+                .unwrap(),
+            7
+        );
+        assert_eq!(
+            discover_within(async { Err::<i32, _>("denied".to_owned()) }, deadline)
+                .await
+                .unwrap_err(),
+            "denied"
+        );
     }
 
     #[test]

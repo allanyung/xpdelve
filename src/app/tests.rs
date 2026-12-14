@@ -9884,12 +9884,16 @@ fn apply_overview_drops_stale_generations_and_keeps_the_snapshot_on_error() {
     let generation = app.overview.as_ref().unwrap().generation;
     let before = app.snapshot.clone().unwrap();
 
-    app.overview.as_mut().unwrap().in_flight = true;
+    app.overview.as_mut().unwrap().mark_in_flight();
     app.apply_overview(generation - 1, Err("old".into()));
-    assert!(!app.overview.as_ref().unwrap().in_flight);
+    assert!(
+        app.overview.as_ref().unwrap().in_flight(),
+        "a stale result never frees another load's slot"
+    );
     assert!(!app.trace_failed && app.status.is_empty());
 
     app.apply_overview(generation, Err("boom".into()));
+    assert!(!app.overview.as_ref().unwrap().in_flight());
     assert!(app.trace_failed);
     assert_eq!(app.status, "boom");
     assert!(Arc::ptr_eq(app.snapshot.as_ref().unwrap(), &before));
@@ -9937,7 +9941,7 @@ fn overview_refresh_coalesces_and_waits_for_kubernetes() {
     assert!(app.begin_overview_refresh().is_none());
     assert!(app.loading && app.overview_refresh_due());
     let overview = app.overview.as_mut().unwrap();
-    overview.in_flight = true;
+    overview.mark_in_flight();
     overview.pending = false;
     assert!(app.begin_overview_refresh().is_none());
     assert!(!app.overview_refresh_due());
@@ -9953,7 +9957,7 @@ fn overview_settle_runs_for_the_latest_epoch_on_the_overview_screen() {
     assert!(app.overview_settle_allowed(epoch));
     // Both delayed events of one burst share the epoch, and a running load makes the
     // second one coalesce instead of overlapping.
-    app.overview.as_mut().unwrap().in_flight = true;
+    app.overview.as_mut().unwrap().mark_in_flight();
     assert!(app.overview_settle_allowed(epoch));
     assert!(app.begin_overview_refresh().is_none());
     assert!(app.overview.as_ref().unwrap().pending);
@@ -10011,14 +10015,14 @@ fn overview_settle_delays_are_fixed_and_increasing() {
 #[test]
 fn entering_a_trace_discards_the_in_flight_overview_load() {
     let mut app = overview_app();
-    app.overview.as_mut().unwrap().in_flight = true;
+    app.overview.as_mut().unwrap().mark_in_flight();
     let generation = app.overview.as_ref().unwrap().generation;
     select_named(&mut app, "old");
     key(&mut app, KeyCode::Char('t'));
     assert_eq!(app.screen, Screen::Trace);
     app.apply_overview(generation, Ok(overview_load(&[("old", "XDb", "db-1")])));
     assert!(app.snapshot.is_none());
-    assert!(!app.overview.as_ref().unwrap().in_flight);
+    assert!(!app.overview.as_ref().unwrap().in_flight());
 }
 
 #[test]
@@ -11323,7 +11327,7 @@ fn committing_a_switch_resets_cluster_state_and_keeps_ui_preferences() {
     let settle = app.overview.as_ref().unwrap().settle_epoch;
     {
         let overview = app.overview.as_mut().unwrap();
-        overview.in_flight = true;
+        overview.mark_in_flight();
         overview.total = 9;
         overview.type_count = 3;
         overview.listed = 4;
@@ -11366,9 +11370,10 @@ fn committing_a_switch_resets_cluster_state_and_keeps_ui_preferences() {
     assert_eq!(overview.generation, generation + 1);
     assert_eq!(overview.settle_epoch, settle + 1);
     assert!(
-        overview.in_flight,
-        "a load on the old cluster still blocks overlap"
+        !overview.in_flight(),
+        "the old cluster's load was cancelled"
     );
+    assert!(!overview.pending);
     assert_eq!(overview.counts, screen::OverviewCounts::default());
     assert_eq!(
         (overview.total, overview.type_count, overview.listed),
@@ -11386,9 +11391,112 @@ fn committing_a_switch_resets_cluster_state_and_keeps_ui_preferences() {
         app.snapshot.is_none(),
         "the old cluster's load is discarded"
     );
-    assert!(!app.overview.as_ref().unwrap().in_flight);
+    assert!(!app.overview.as_ref().unwrap().in_flight());
     assert!(render_to_string(&app, 100, 30).contains("Loading composite resources"));
     assert_eq!(app.tree_area(Rect::new(0, 0, 150, 30)).unwrap().y, 6);
+}
+
+#[tokio::test]
+async fn committing_a_switch_cancels_the_old_loads_and_frees_the_slot_at_once() {
+    let mut app = connected_overview_app();
+    let load = tokio::spawn(std::future::pending::<()>());
+    let discovery = tokio::spawn(std::future::pending::<()>());
+    {
+        let overview = app.overview.as_mut().unwrap();
+        overview.load = Some(screen::RunningLoad {
+            generation: overview.generation,
+            task: Some(load.abort_handle()),
+        });
+        overview.pending = true;
+    }
+    app.revision_task = Some(discovery.abort_handle());
+    let _ = app.revisions.begin_refresh();
+    assert!(app.revisions.is_refreshing());
+
+    app.connection.begin_switch("dev".into());
+    app.commit_context_switch();
+
+    assert!(load.await.unwrap_err().is_cancelled());
+    assert!(discovery.await.unwrap_err().is_cancelled());
+    let overview = app.overview.as_ref().unwrap();
+    assert!(!overview.in_flight() && !overview.pending);
+    assert!(
+        !app.revisions.is_refreshing(),
+        "discovery may start at once"
+    );
+    assert!(app.revision_task.is_none());
+}
+
+#[test]
+fn a_late_result_from_the_old_cluster_never_frees_the_new_clusters_load() {
+    let mut app = connected_overview_app();
+    let old = app.overview.as_ref().unwrap().generation;
+    app.connection.begin_switch("dev".into());
+    app.commit_context_switch();
+    {
+        let overview = app.overview.as_mut().unwrap();
+        overview.generation += 1;
+        overview.mark_in_flight();
+    }
+    app.apply_overview(old, Ok(overview_load(&[("old", "XDb", "db-1")])));
+    assert!(app.snapshot.is_none());
+    assert!(
+        app.overview.as_ref().unwrap().in_flight(),
+        "two loads on one cluster never overlap"
+    );
+    let current = app.overview.as_ref().unwrap().generation;
+    assert!(!app.overview_refresh_due());
+    app.overview.as_mut().unwrap().pending = true;
+    assert!(!app.overview_refresh_due());
+    app.apply_overview(current, Err("done".into()));
+    assert!(app.overview_refresh_due());
+}
+
+#[test]
+fn content_results_from_before_a_switch_are_dropped_but_mutations_still_report() {
+    let mut app = connected_overview_app();
+    let before = app.connection.content;
+    let identity = app.snapshot.as_ref().unwrap().nodes[1].identity.clone();
+    let content_kinds = [
+        ActionKind::Describe(identity.clone()),
+        ActionKind::Yaml(identity.clone()),
+        ActionKind::Events(identity.clone()),
+    ];
+    let mutations = [
+        ActionKind::Delete(DeletePropagation::Foreground),
+        ActionKind::SetPaused(true),
+        ActionKind::Reconcile,
+        ActionKind::RemoveFinalizers,
+        ActionKind::UpgradeRevision,
+    ];
+    for kind in content_kinds.iter().chain(&mutations) {
+        assert!(app.accepts_action_result(kind, before));
+    }
+
+    app.connection.begin_switch("dev".into());
+    for kind in &content_kinds {
+        assert!(
+            app.accepts_action_result(kind, before),
+            "a switch that has not committed drops nothing"
+        );
+    }
+    app.commit_context_switch();
+    for kind in &content_kinds {
+        assert!(!app.accepts_action_result(kind, before), "{kind:?}");
+        assert!(app.accepts_action_result(kind, app.connection.content));
+    }
+    for kind in &mutations {
+        assert!(app.accepts_action_result(kind, before), "{kind:?}");
+    }
+    app.finish_action(
+        &ActionKind::SetPaused(true),
+        Some(identity),
+        Err("boom".into()),
+    );
+    assert!(
+        app.modal.is_some(),
+        "the mutation error still opens its modal"
+    );
 }
 
 #[test]
@@ -12010,6 +12118,55 @@ fn the_overview_header_shows_the_context_badge_like_a_trace_shows_its_namespace(
     app.config.read_only = false;
     assert!(header_line(&app, 100).starts_with(" Overview  ctx:prod "));
     assert!(!header_line(&app, 100).contains("[read-only]"));
+}
+
+#[test]
+fn the_startup_context_name_shows_in_the_badge_before_any_connect_succeeds() {
+    let template = app();
+    let build = |args: &[&str]| {
+        let cli = Cli::parse_from(args);
+        App::new_overview(
+            template.config.clone(),
+            config::default_path(),
+            &cli,
+            template.theme.clone(),
+        )
+    };
+    let mut unknown = build(&["xpdelve"]);
+    assert!(!header_line(&unknown, 100).contains("ctx:"));
+    unknown.apply_context_resolved(0, None);
+    assert!(
+        !header_line(&unknown, 100).contains("ctx:"),
+        "no name stays no badge"
+    );
+    assert_eq!(unknown.overview_context(), None);
+
+    unknown.apply_context_resolved(0, Some("from-kubeconfig".into()));
+    assert!(header_line(&unknown, 100).starts_with(" Overview  ctx:from-kubeconfig"));
+    assert_eq!(
+        unknown.overview_context().as_deref(),
+        Some("from-kubeconfig")
+    );
+    assert!(!unknown.connection.initial_done, "still connecting");
+
+    let mut given = build(&["xpdelve", "--context", "from-flag"]);
+    assert!(header_line(&given, 100).contains("ctx:from-flag"));
+    given.apply_context_resolved(0, Some("from-flag".into()));
+    assert!(header_line(&given, 100).contains("ctx:from-flag"));
+}
+
+#[test]
+fn a_name_for_an_older_connect_attempt_is_ignored() {
+    let mut app = connected_overview_app();
+    app.kube_context = "prod".into();
+    app.connection.begin_switch("dev".into());
+    app.apply_context_resolved(0, Some("stale".into()));
+    assert_eq!(app.kube_context, "prod");
+    app.apply_context_resolved(1, Some("during-switch".into()));
+    assert_eq!(
+        app.kube_context, "prod",
+        "a switch already names its context"
+    );
 }
 
 #[test]

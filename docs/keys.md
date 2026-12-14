@@ -380,8 +380,9 @@ group, kind, namespace, and name, so they survive a refresh.
 ### Summary panel
 
 The top line reads `Overview  ctx:<context>`, with `[read-only]` when mutations are
-off. The context is the resolved kube context name, or the `--context` value before
-the client connects. The badge is left out when neither is known and when the line
+off. The context is the `--context` value, else the kubeconfig's current context. xpdelve
+reads it once at startup, before connecting, so the badge also shows while the connect
+is slow or has failed. The badge is left out when neither is known and when the line
 is too narrow to hold it whole.
 
 The bordered `Summary` panel below shows five facts. On terminals 100 columns wide
@@ -469,7 +470,10 @@ The overview reads `[overview] api_groups` and `--api-group` once at startup, so
 does not change the scope of a running overview.
 
 The overview refreshes every 30 seconds, one load at a time. If a load fails, the
-previous list stays on screen and the status line shows the error. `r` refreshes
+previous list stays on screen and the status line shows the error. A load gives up after 25 seconds,
+and no single request may take longer than 15, so one hung request cannot stall a
+refresh: a slow kind is skipped (`timed out after 15s`) and listing stops at the
+deadline with what it has (`load deadline reached`). `r` refreshes
 now. `P` pauses automatic refresh of the current screen, and `--no-watch` starts
 with it off. `--watch-interval` sets the trace interval only. After a successful pause, unpause, reconcile, or upgrade the overview also refreshes
 3 and 8 seconds after the action finished, so a row does not show a transitional

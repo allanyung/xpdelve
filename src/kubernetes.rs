@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use futures_util::StreamExt;
 use json_patch::Patch as JsonPatch;
 use kube::api::{
     Api, DeleteParams, GroupVersionKind, ListParams, Patch, PatchParams, Preconditions,
@@ -22,7 +21,7 @@ use crate::inspect::{
 };
 use crate::model::Identity;
 use crate::overview::{
-    self, ManagedKind, OVERVIEW_CONCURRENCY, OverviewDiscovery, OverviewFetch, SkippedType, XrType,
+    self, ManagedKind, OVERVIEW_REQUEST_TIMEOUT, OverviewDiscovery, OverviewFetch, XrType,
 };
 use crate::text;
 
@@ -144,6 +143,20 @@ fn resolved_context(requested: Option<&str>, kubeconfig: Option<&Kubeconfig>) ->
     requested
         .map(str::to_owned)
         .or_else(|| kubeconfig?.current_context.clone())
+}
+
+/// The context a client started with these arguments will talk to: the requested one, else
+/// the kubeconfig's current context. Reads the kubeconfig only when nothing was requested,
+/// so it can run before connecting and still name the context if the connect fails.
+pub fn resolve_context_name(kubeconfig: Option<&Path>, requested: Option<&str>) -> Option<String> {
+    if requested.is_some() {
+        return resolved_context(requested, None);
+    }
+    let config = match kubeconfig {
+        Some(path) => Kubeconfig::read_from(path).ok(),
+        None => Kubeconfig::read().ok(),
+    };
+    resolved_context(None, config.as_ref())
 }
 
 impl Kubernetes {
@@ -425,8 +438,12 @@ impl Kubernetes {
 
     /// Lists every instance of `types` cluster-wide. A type that cannot be listed is
     /// reported in `skipped` and never fails the fetch. Objects follow the order of `types`.
-    pub async fn list_xrs(&self, types: &[XrType]) -> OverviewFetch {
-        self.list_kinds(types, None).await
+    pub async fn list_xrs(
+        &self,
+        types: &[XrType],
+        deadline: tokio::time::Instant,
+    ) -> OverviewFetch {
+        self.list_kinds(types, None, deadline).await
     }
 
     /// Lists every instance of the managed resource `kinds` cluster-wide, with the same
@@ -435,40 +452,32 @@ impl Kubernetes {
         &self,
         kinds: &[ManagedKind],
         selector: Option<&str>,
+        deadline: tokio::time::Instant,
     ) -> OverviewFetch {
-        self.list_kinds(kinds, selector).await
+        self.list_kinds(kinds, selector, deadline).await
     }
 
-    async fn list_kinds(&self, types: &[XrType], selector: Option<&str>) -> OverviewFetch {
-        // Futures are built up front because a closure-mapped stream of borrowed items does
-        // not satisfy the higher-ranked bounds of `tokio::spawn`; none runs before it is polled.
-        let requests: Vec<_> = types
-            .iter()
-            .enumerate()
-            .map(|(index, xr_type)| async move { (index, self.list_type(xr_type, selector).await) })
-            .collect();
-        let mut results: Vec<_> = futures_util::stream::iter(requests)
-            .buffer_unordered(OVERVIEW_CONCURRENCY)
-            .collect()
-            .await;
-        results.sort_by_key(|(index, _)| *index);
-
-        let mut fetch = OverviewFetch::default();
-        for ((_, result), xr_type) in results.into_iter().zip(types) {
-            match result {
-                Ok(objects) => fetch.objects.extend(objects),
-                Err(error) => fetch.skipped.push(SkippedType {
-                    kind: xr_type.kind.clone(),
-                    group: xr_type.group.clone(),
-                    reason: text::sanitize(&format_error(&error))
+    async fn list_kinds(
+        &self,
+        types: &[XrType],
+        selector: Option<&str>,
+        deadline: tokio::time::Instant,
+    ) -> OverviewFetch {
+        overview::list_bounded(
+            types,
+            OVERVIEW_REQUEST_TIMEOUT,
+            Some(deadline),
+            |xr_type| async move {
+                self.list_type(&xr_type, selector).await.map_err(|error| {
+                    text::sanitize(&format_error(&error))
                         .lines()
                         .next()
                         .unwrap_or_default()
-                        .to_owned(),
-                }),
-            }
-        }
-        fetch
+                        .to_owned()
+                })
+            },
+        )
+        .await
     }
 
     async fn list_type(&self, xr_type: &XrType, selector: Option<&str>) -> Result<Vec<Value>> {
@@ -1008,6 +1017,29 @@ mod tests {
     }
 
     #[test]
+    fn the_context_name_comes_from_the_flag_else_the_kubeconfig_without_connecting() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config");
+        std::fs::write(
+            &path,
+            "apiVersion: v1\nkind: Config\ncurrent-context: prod\nclusters: []\nusers: []\ncontexts: []\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_context_name(Some(&path), None).as_deref(),
+            Some("prod")
+        );
+        assert_eq!(
+            resolve_context_name(Some(&path), Some("flag")).as_deref(),
+            Some("flag")
+        );
+        assert_eq!(
+            resolve_context_name(Some(&directory.path().join("missing")), None),
+            None
+        );
+    }
+
+    #[test]
     fn event_fields_support_modern_and_legacy_shapes() {
         let modern = json!({"note": "modern", "series": {"count": 7}});
         let legacy = json!({"message": "legacy", "count": 3});
@@ -1015,6 +1047,10 @@ mod tests {
         assert_eq!(event_count(&modern), 7);
         assert_eq!(event_message(&legacy), "legacy");
         assert_eq!(event_count(&legacy), 3);
+    }
+
+    fn far_deadline() -> tokio::time::Instant {
+        tokio::time::Instant::now() + Duration::from_secs(600)
     }
 
     fn rss_kb() -> u64 {
@@ -1063,7 +1099,9 @@ mod tests {
         let discovery_time = started.elapsed();
 
         let started = Instant::now();
-        let xrs = kubernetes.list_xrs(&discovery.xr_types).await;
+        let xrs = kubernetes
+            .list_xrs(&discovery.xr_types, far_deadline())
+            .await;
         let xr_time = started.elapsed();
         let (kinds, unresolved) =
             overview::managed_kinds(&xrs.objects, &discovery.xr_types, &discovery.catalog);
@@ -1090,11 +1128,11 @@ mod tests {
         }
 
         let started = Instant::now();
-        let all = kubernetes.list_managed(&kinds, None).await;
+        let all = kubernetes.list_managed(&kinds, None, far_deadline()).await;
         let managed_time = started.elapsed();
         let started = Instant::now();
         let selected = kubernetes
-            .list_managed(&kinds, Some("crossplane.io/composite"))
+            .list_managed(&kinds, Some("crossplane.io/composite"), far_deadline())
             .await;
         let selected_time = started.elapsed();
         let have_all = object_names(&all.objects);

@@ -187,6 +187,11 @@ enum AppEvent {
         generation: u64,
         result: TraceResult,
     },
+    /// The context the startup connect will use, known before it connects.
+    ContextResolved {
+        epoch: u64,
+        name: Option<String>,
+    },
     KubernetesReady {
         epoch: u64,
         result: Result<Arc<Kubernetes>, String>,
@@ -209,6 +214,9 @@ enum AppEvent {
         failed: Vec<Identity>,
         result: Result<Option<String>, String>,
         refresh: bool,
+        /// Only compared for read-only content actions. Mutations hold their own client
+        /// and always report.
+        content: contexts::ContentEpoch,
     },
     Retry {
         generation: u64,
@@ -216,6 +224,7 @@ enum AppEvent {
     UpdateChecked(Result<crate::update::Release, String>),
     InspectorLoaded {
         generation: u64,
+        content: contexts::ContentEpoch,
         result: Result<crate::inspect::Inspection, String>,
     },
 }
@@ -612,6 +621,8 @@ impl ContentKind {
 struct App {
     screen: Screen,
     overview: Option<OverviewSession>,
+    /// The running composition-revision discovery, so a context switch can cancel it.
+    revision_task: Option<tokio::task::AbortHandle>,
     /// Connect epoch and any context switch in progress.
     connection: contexts::Connection,
     resource: String,

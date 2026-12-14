@@ -85,6 +85,12 @@ pub(super) enum ConnectionEvent {
     SwitchFailed(String),
 }
 
+/// Which cluster connection a read-only content request (describe, YAML, events, inspector)
+/// was issued on. It advances only when a context switch commits, so a result that arrives
+/// for an older connection is recognised and dropped, while a failed switch drops nothing.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct ContentEpoch(u64);
+
 /// Connection bookkeeping. Every connect carries `epoch`, and only the latest one counts.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Connection {
@@ -93,6 +99,8 @@ pub(super) struct Connection {
     pub(super) pending: Option<String>,
     /// The startup connect has finished, whether it worked or not.
     pub(super) initial_done: bool,
+    /// The connection content requests are issued on now.
+    pub(super) content: ContentEpoch,
 }
 
 impl Connection {
@@ -101,6 +109,11 @@ impl Connection {
         self.epoch += 1;
         self.pending = Some(context);
         self.epoch
+    }
+
+    /// Moves content requests to a new connection; results for the old one go stale.
+    pub(super) fn advance_content(&mut self) {
+        self.content = ContentEpoch(self.content.0 + 1);
     }
 
     pub(super) fn classify(&mut self, epoch: u64, succeeded: bool) -> ConnectionEvent {
