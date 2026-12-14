@@ -38,7 +38,7 @@ fn visible_indices_timing_on_large_snapshot() {
         let mut visible = 0;
         crate::test_support::bench_avg(label, 20, || {
             visible = snapshot
-                .visible_indices(&collapsed, &excluded, filter, None, HealthFilter::All)
+                .visible_indices(&collapsed, &excluded, filter, None, HealthFilter::All, None)
                 .len();
         });
         println!("  visible {visible}");
@@ -68,6 +68,7 @@ fn filter_retains_ancestors() {
         Some("kind:secret"),
         None,
         HealthFilter::All,
+        None,
     );
     assert_eq!(visible, vec![0, 1]);
 }
@@ -85,6 +86,7 @@ fn kind_filter_only_retains_exact_kind_matches() {
         None,
         Some(&kind),
         HealthFilter::All,
+        None,
     );
     assert_eq!(visible, vec![1]);
 }
@@ -102,6 +104,7 @@ fn kind_filter_does_not_restore_non_matching_text_filter_ancestors() {
         Some("kind:secret"),
         Some(&kind),
         HealthFilter::All,
+        None,
     );
     assert_eq!(visible, vec![1]);
 }
@@ -131,6 +134,7 @@ fn health_filter_retains_ancestors_and_treats_nonhealthy_states_as_unhealthy() {
         None,
         None,
         HealthFilter::Unhealthy,
+        None,
     );
     let healthy = snapshot.visible_indices(
         &HashSet::new(),
@@ -138,6 +142,7 @@ fn health_filter_retains_ancestors_and_treats_nonhealthy_states_as_unhealthy() {
         None,
         None,
         HealthFilter::Healthy,
+        None,
     );
 
     assert_eq!(unhealthy, vec![0, 1, 2, 3, 4]);
@@ -158,6 +163,7 @@ fn health_filter_combines_with_kind_before_retaining_ancestors() {
         None,
         Some(&kind),
         HealthFilter::Unhealthy,
+        None,
     );
 
     assert_eq!(visible, vec![0, 1]);
@@ -182,8 +188,14 @@ fn excluded_kind_hides_its_entire_subtree() {
         kind: "Usage".into(),
     }]);
 
-    let visible =
-        snapshot.visible_indices(&HashSet::new(), &excluded, None, None, HealthFilter::All);
+    let visible = snapshot.visible_indices(
+        &HashSet::new(),
+        &excluded,
+        None,
+        None,
+        HealthFilter::All,
+        None,
+    );
 
     assert_eq!(visible, vec![0, 3]);
 }
@@ -205,8 +217,14 @@ fn excluded_kind_is_scoped_by_api_group() {
         kind: "Usage".into(),
     }]);
 
-    let visible =
-        snapshot.visible_indices(&HashSet::new(), &excluded, None, None, HealthFilter::All);
+    let visible = snapshot.visible_indices(
+        &HashSet::new(),
+        &excluded,
+        None,
+        None,
+        HealthFilter::All,
+        None,
+    );
 
     assert_eq!(visible, vec![0, 2]);
 }
@@ -621,4 +639,653 @@ fn transition_time_omits_timezone() {
     let timestamp = snapshot.nodes[0].ready_last.as_deref().unwrap();
     assert!(chrono::NaiveDateTime::parse_from_str(timestamp, "%d %b %y %H:%M").is_ok());
     assert!(!timestamp.ends_with("UTC"));
+}
+
+fn root_node(api_version: &str, kind: &str, name: &str, ready: &str) -> TraceNode {
+    TraceNode {
+        object: serde_json::json!({
+            "apiVersion": api_version,
+            "kind": kind,
+            "metadata": {"name": name},
+            "status": {"conditions": [{"type": "Ready", "status": ready}]}
+        }),
+        error: None,
+        children: Vec::new(),
+        composite: None,
+    }
+}
+
+fn forest() -> Snapshot {
+    let mut parent = root_node("example.io/v1", "XDb", "db-b", "True");
+    parent
+        .children
+        .push(root_node("example.io/v1", "Bucket", "child", "False"));
+    Snapshot::project_forest(vec![
+        root_node("example.io/v1", "XDb", "db-a", "True"),
+        root_node("alpha.io/v1", "xcache", "cache", "True"),
+        parent,
+    ])
+    .unwrap()
+}
+
+#[test]
+fn forest_groups_roots_under_headers_ordered_by_kind_then_group() {
+    let snapshot = forest();
+    let shape: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .map(|node| {
+            (
+                node.role,
+                node.identity.to_string(),
+                node.depth,
+                node.parent,
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (NodeRole::Header, "xcache.alpha.io/".into(), 0, None),
+            (
+                NodeRole::Resource,
+                "xcache.alpha.io/cache".into(),
+                1,
+                Some(0)
+            ),
+            (NodeRole::Header, "XDb.example.io/".into(), 0, None),
+            (NodeRole::Resource, "XDb.example.io/db-a".into(), 1, Some(2)),
+            (NodeRole::Resource, "XDb.example.io/db-b".into(), 1, Some(2)),
+            (
+                NodeRole::Resource,
+                "Bucket.example.io/child".into(),
+                2,
+                Some(4)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn forest_sets_sibling_flags_and_child_counts() {
+    let snapshot = forest();
+    let flags: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .map(|node| (node.is_last_child, node.child_count))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            (false, 1),
+            (true, 0),
+            (true, 2),
+            (false, 0),
+            (true, 1),
+            (true, 0)
+        ]
+    );
+}
+
+#[test]
+fn forest_header_has_no_object_uid_or_status_and_rolls_up_worst_health() {
+    let snapshot = forest();
+    let header = &snapshot.nodes[2];
+    assert_eq!(header.uid, None);
+    assert!(header.object.is_null());
+    assert!(header.status.is_empty());
+    assert_eq!(header.identity.version, "");
+    assert_eq!(header.resource_kind.to_string(), "XDb.example.io");
+    assert_eq!(snapshot.nodes[0].health, Health::Healthy);
+    assert_eq!(header.health, Health::Unhealthy);
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.role == NodeRole::Resource)
+            .all(|node| node.uid.is_none() || node.depth > 0)
+    );
+}
+
+#[test]
+fn forest_duplicate_identity_is_rejected_across_the_forest() {
+    let duplicate = Snapshot::project_forest(vec![
+        root_node("example.io/v1", "XDb", "db", "True"),
+        root_node("example.io/v2", "XDb", "db", "True"),
+    ]);
+    assert!(matches!(duplicate, Err(ModelError::DuplicateIdentity(_))));
+}
+
+#[test]
+fn empty_forest_projects_an_empty_snapshot() {
+    let snapshot = Snapshot::project_forest(Vec::new()).unwrap();
+    assert!(snapshot.nodes.is_empty());
+    assert!(snapshot.by_identity.is_empty());
+}
+
+#[test]
+fn forest_header_matches_kind_and_group_text_only() {
+    let snapshot = forest();
+    let header = &snapshot.nodes[2];
+    assert!(header.matches_text("xdb.example.io"));
+    assert!(header.matches_text("example"));
+    assert!(!header.matches_text("db-a"));
+    assert!(!header.matches_text("ready"));
+}
+
+#[test]
+fn forest_headers_collapse_and_stay_as_ancestors_of_health_matches() {
+    let snapshot = forest();
+    let excluded = HashSet::new();
+    let collapsed = HashSet::from([snapshot.nodes[2].identity.clone()]);
+    assert_eq!(
+        snapshot.visible_indices(&collapsed, &excluded, None, None, HealthFilter::All, None),
+        [0, 1, 2]
+    );
+    assert_eq!(
+        snapshot.visible_indices(
+            &HashSet::new(),
+            &excluded,
+            None,
+            None,
+            HealthFilter::Unhealthy,
+            None
+        ),
+        [2, 4, 5]
+    );
+}
+
+fn resuming_probe(
+    kind: &str,
+    api_version: &str,
+    annotations: Value,
+    conditions: Value,
+    deleting: bool,
+    trace_error: bool,
+) -> ProjectedNode {
+    let mut object = serde_json::json!({
+        "apiVersion": api_version,
+        "kind": kind,
+        "metadata": {"name": "example", "annotations": annotations},
+        "status": {"conditions": conditions}
+    });
+    if deleting {
+        object["metadata"]["deletionTimestamp"] = serde_json::json!("2026-09-20T08:49:00Z");
+    }
+    let mut trace = serde_json::json!({ "object": object });
+    if trace_error {
+        trace["error"] = serde_json::json!({"message": "boom"});
+    }
+    Snapshot::parse(trace.to_string().as_bytes()).unwrap().nodes[0].clone()
+}
+
+fn synced_paused_reason() -> Value {
+    serde_json::json!({"type":"Synced","status":"False","reason":"ReconcilePaused","message":"Reconciliation is paused"})
+}
+
+#[test]
+fn unpaused_resource_with_reconcile_paused_reason_is_resuming_and_unknown() {
+    let ready = serde_json::json!({"type":"Ready","status":"True"});
+    for annotations in [
+        serde_json::json!({}),
+        serde_json::json!({"crossplane.io/paused": "false"}),
+    ] {
+        let node = resuming_probe(
+            "Resource",
+            "example.io/v1",
+            annotations,
+            serde_json::json!([synced_paused_reason(), ready]),
+            false,
+            false,
+        );
+        assert_eq!(node.status, "Resuming");
+        assert_eq!(node.health, Health::Unknown);
+        assert_eq!(node.synced, Some(false));
+        assert!(!node.paused);
+        assert!(matches_query(&node, "status:resuming"));
+        assert!(
+            node.status_details
+                .as_deref()
+                .unwrap()
+                .contains("ReconcilePaused")
+        );
+    }
+    let missing_ready = resuming_probe(
+        "Resource",
+        "example.io/v1",
+        serde_json::json!({}),
+        serde_json::json!([synced_paused_reason()]),
+        false,
+        false,
+    );
+    assert_eq!(missing_ready.status, "Resuming");
+}
+
+#[test]
+fn resuming_rows_are_in_the_unhealthy_filter_with_other_unknown_rows() {
+    let trace = serde_json::json!({
+        "object": healthy_object("Root", "root"),
+        "children": [{"object": {
+            "apiVersion":"example.io/v1","kind":"Child","metadata":{"name":"child"},
+            "status":{"conditions":[synced_paused_reason()]}
+        }}]
+    });
+    let snapshot = Snapshot::parse(trace.to_string().as_bytes()).unwrap();
+    let visible = |filter| {
+        snapshot.visible_indices(&HashSet::new(), &HashSet::new(), None, None, filter, None)
+    };
+    assert_eq!(visible(HealthFilter::Unhealthy), vec![0, 1]);
+    assert_eq!(visible(HealthFilter::Healthy), vec![0]);
+}
+
+#[test]
+fn paused_resource_with_reconcile_paused_reason_keeps_its_error_status() {
+    let node = resuming_probe(
+        "Resource",
+        "example.io/v1",
+        serde_json::json!({"crossplane.io/paused": "true"}),
+        serde_json::json!([synced_paused_reason(), {"type":"Ready","status":"True"}]),
+        false,
+        false,
+    );
+    assert!(node.paused);
+    assert_eq!(node.status, "Error");
+    assert_eq!(node.health, Health::Unhealthy);
+}
+
+#[test]
+fn resuming_needs_reconcile_paused_to_be_the_only_problem() {
+    let probe = |conditions: Value| {
+        resuming_probe(
+            "Resource",
+            "example.io/v1",
+            serde_json::json!({}),
+            conditions,
+            false,
+            false,
+        )
+    };
+    let failing_ready = probe(serde_json::json!([
+        synced_paused_reason(),
+        {"type":"Ready","status":"False","reason":"Waiting"}
+    ]));
+    assert_eq!(failing_ready.status, "Error");
+    assert_eq!(failing_ready.health, Health::Unhealthy);
+
+    let warning = probe(serde_json::json!([
+        synced_paused_reason(),
+        {"type":"Ready","status":"True","reason":"Warning"}
+    ]));
+    assert_eq!(warning.status, "Warning");
+    assert_eq!(warning.health, Health::Warning);
+
+    let other_reason = probe(serde_json::json!([
+        {"type":"Synced","status":"False","reason":"ReconcileError"},
+        {"type":"Ready","status":"True"}
+    ]));
+    assert_eq!(other_reason.status, "Error");
+    assert_eq!(other_reason.health, Health::Unhealthy);
+
+    let near_miss = probe(serde_json::json!([
+        {"type":"Synced","status":"False","reason":"reconcilepaused"},
+        {"type":"Ready","status":"True"}
+    ]));
+    assert_eq!(near_miss.status, "Error");
+}
+
+#[test]
+fn resuming_does_not_override_deletion_trace_errors_or_packages() {
+    let conditions = serde_json::json!([synced_paused_reason(), {"type":"Ready","status":"True"}]);
+    let deleting = resuming_probe(
+        "Resource",
+        "example.io/v1",
+        serde_json::json!({}),
+        conditions.clone(),
+        true,
+        false,
+    );
+    assert_eq!(deleting.status, "Deleting");
+    assert_eq!(deleting.health, Health::Unhealthy);
+
+    let errored = resuming_probe(
+        "Resource",
+        "example.io/v1",
+        serde_json::json!({}),
+        conditions.clone(),
+        false,
+        true,
+    );
+    assert_eq!(errored.status, "Error");
+    assert_eq!(errored.health, Health::Unhealthy);
+
+    let package = resuming_probe(
+        "Provider",
+        "pkg.crossplane.io/v1",
+        serde_json::json!({}),
+        serde_json::json!([
+            {"type":"Installed","status":"False","reason":"ReconcilePaused"},
+            {"type":"Healthy","status":"True"}
+        ]),
+        false,
+        false,
+    );
+    assert_eq!(package.status, "Error");
+    assert_eq!(package.health, Health::Unhealthy);
+}
+
+#[test]
+fn upgradable_predicate_keeps_matches_and_ancestors_and_composes_with_other_filters() {
+    let trace = serde_json::json!({
+        "object": healthy_object("Root", "root"),
+        "children": [
+            {
+                "object": healthy_object("Branch", "branch"),
+                "children": [
+                    {"object": healthy_object("Leaf", "wanted")},
+                    {"object": healthy_object("Leaf", "sibling")}
+                ]
+            },
+            {"object": healthy_object("Other", "other")}
+        ]
+    });
+    let snapshot = Snapshot::parse(trace.to_string().as_bytes()).unwrap();
+    let names: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .map(|node| node.identity.name.as_str())
+        .collect();
+    assert_eq!(names, ["root", "branch", "wanted", "sibling", "other"]);
+    let flags = [false, false, true, false, false];
+    let visible = |collapsed: &HashSet<Identity>, text, kind, health| {
+        snapshot.visible_indices(collapsed, &HashSet::new(), text, kind, health, Some(&flags))
+    };
+
+    assert_eq!(
+        visible(&HashSet::new(), None, None, HealthFilter::All),
+        vec![0, 1, 2]
+    );
+    let collapsed = HashSet::from([snapshot.nodes[1].identity.clone()]);
+    assert_eq!(
+        visible(&collapsed, None, None, HealthFilter::All),
+        vec![0, 1, 2],
+        "collapse state is ignored while filtering"
+    );
+    assert_eq!(
+        visible(&HashSet::new(), Some("wanted"), None, HealthFilter::All),
+        vec![0, 1, 2]
+    );
+    assert!(visible(&HashSet::new(), Some("sibling"), None, HealthFilter::All).is_empty());
+    let leaf = snapshot.nodes[2].resource_kind.clone();
+    let other = snapshot.nodes[4].resource_kind.clone();
+    assert_eq!(
+        visible(&HashSet::new(), None, Some(&leaf), HealthFilter::All),
+        vec![0, 1, 2]
+    );
+    assert!(visible(&HashSet::new(), None, Some(&other), HealthFilter::All).is_empty());
+    assert_eq!(
+        visible(&HashSet::new(), None, None, HealthFilter::Healthy),
+        vec![0, 1, 2]
+    );
+    assert!(visible(&HashSet::new(), None, None, HealthFilter::Unhealthy).is_empty());
+    assert!(
+        snapshot
+            .visible_indices(
+                &HashSet::new(),
+                &HashSet::new(),
+                None,
+                None,
+                HealthFilter::All,
+                Some(&[]),
+            )
+            .is_empty(),
+        "no flags means nothing matches"
+    );
+}
+
+#[test]
+fn a_trace_keeps_unknown_health_for_resources_without_conditions() {
+    let trace = serde_json::json!({
+        "object": healthy_object("Root", "root"),
+        "children": [
+            {"object": {"apiVersion":"aws.upbound.io/v1beta1","kind":"ProviderConfig","metadata":{"name":"default"}}},
+            {"object": condition_object("Waiting", "waiting", "Unknown", None)}
+        ]
+    });
+    let snapshot = Snapshot::parse(trace.to_string().as_bytes()).unwrap();
+    assert_eq!(snapshot.nodes[1].status, "-");
+    assert_eq!(snapshot.nodes[1].health, Health::Unknown);
+    assert!(HealthFilter::Unhealthy.matches(snapshot.nodes[1].health));
+    assert_eq!(snapshot.nodes[2].health, Health::Unhealthy);
+}
+
+#[test]
+fn package_kinds_without_conditions_keep_their_unknown_health() {
+    let node = {
+        let trace = serde_json::json!({"object": {
+            "apiVersion": "pkg.crossplane.io/v1", "kind": "Provider", "metadata": {"name": "p"}
+        }});
+        Snapshot::parse(trace.to_string().as_bytes()).unwrap().nodes[0].clone()
+    };
+    assert_eq!(node.health, Health::Unknown);
+}
+
+mod overview_health {
+    use super::*;
+
+    fn node(
+        api_version: &str,
+        kind: &str,
+        name: &str,
+        composite: bool,
+        spec: serde_json::Value,
+        ready: Option<&str>,
+    ) -> TraceNode {
+        let mut object = serde_json::json!({
+            "apiVersion": api_version, "kind": kind, "metadata": {"name": name}, "spec": spec,
+        });
+        if let Some(ready) = ready {
+            object["status"] = serde_json::json!({"conditions": [
+                {"type": "Ready", "status": ready}, {"type": "Synced", "status": "True"}
+            ]});
+        }
+        TraceNode {
+            object,
+            error: None,
+            children: Vec::new(),
+            composite: Some(composite),
+        }
+    }
+
+    fn health_of(roots: Vec<TraceNode>, name: &str) -> Health {
+        let snapshot = Snapshot::project_forest(roots).unwrap();
+        snapshot
+            .nodes
+            .iter()
+            .find(|node| node.identity.name == name)
+            .unwrap()
+            .health
+    }
+
+    fn under(mut parent: TraceNode, children: Vec<TraceNode>) -> TraceNode {
+        parent.children = children;
+        parent
+    }
+
+    fn mr(name: &str, ready: Option<&str>) -> TraceNode {
+        node(
+            "s3.aws.io/v1",
+            "Bucket",
+            name,
+            false,
+            serde_json::json!({"providerConfigRef": {"name": "default"}}),
+            ready,
+        )
+    }
+
+    fn xr(children: Vec<TraceNode>) -> TraceNode {
+        under(
+            node(
+                "x.io/v1",
+                "XDb",
+                "xr",
+                true,
+                serde_json::json!({}),
+                Some("True"),
+            ),
+            children,
+        )
+    }
+
+    #[test]
+    fn a_resource_that_reports_nothing_is_healthy_unless_it_is_expected_to_report() {
+        let plain = |kind: &str| node("c.io/v1", kind, "r", false, serde_json::json!({}), None);
+        let cases: [(&str, Vec<TraceNode>, &str, Health); 8] = [
+            (
+                "provider config",
+                vec![plain("ProviderConfig")],
+                "r",
+                Health::Healthy,
+            ),
+            (
+                "environment config",
+                vec![plain("EnvironmentConfig")],
+                "r",
+                Health::Healthy,
+            ),
+            ("config map", vec![plain("ConfigMap")], "r", Health::Healthy),
+            (
+                "managed resource with a provider config, siblings report",
+                vec![mr("quiet", None), mr("loud", Some("True"))],
+                "quiet",
+                Health::Unknown,
+            ),
+            (
+                "managed resource with a provider config, nobody reports",
+                vec![mr("quiet", None)],
+                "quiet",
+                Health::Unknown,
+            ),
+            (
+                "same kind reports without a provider config",
+                vec![
+                    node(
+                        "c.io/v1",
+                        "Thing",
+                        "quiet",
+                        false,
+                        serde_json::json!({}),
+                        None,
+                    ),
+                    node(
+                        "c.io/v1",
+                        "Thing",
+                        "loud",
+                        false,
+                        serde_json::json!({}),
+                        Some("True"),
+                    ),
+                ],
+                "quiet",
+                Health::Unknown,
+            ),
+            (
+                "composite without conditions",
+                vec![node(
+                    "x.io/v1",
+                    "XDb",
+                    "quiet",
+                    true,
+                    serde_json::json!({}),
+                    None,
+                )],
+                "quiet",
+                Health::Unknown,
+            ),
+            (
+                "a reported Ready=False stays unhealthy",
+                vec![node(
+                    "c.io/v1",
+                    "Thing",
+                    "bad",
+                    false,
+                    serde_json::json!({}),
+                    Some("False"),
+                )],
+                "bad",
+                Health::Unhealthy,
+            ),
+        ];
+        for (label, children, name, expected) in cases {
+            let roots = vec![xr(children)];
+            assert_eq!(health_of(roots, name), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn counts_the_header_roll_up_and_the_health_filter_use_the_settled_health() {
+        let quiet_config = node(
+            "c.io/v1",
+            "ProviderConfig",
+            "default",
+            false,
+            serde_json::json!({}),
+            None,
+        );
+        let quiet_mr = mr("quiet", None);
+        let snapshot = Snapshot::project_forest(vec![xr(vec![quiet_config, quiet_mr])]).unwrap();
+        let by_name = |name: &str| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|node| node.identity.name == name)
+                .unwrap()
+        };
+        assert_eq!(by_name("default").health, Health::Healthy);
+        assert_eq!(by_name("quiet").health, Health::Unknown);
+        assert_eq!(
+            snapshot.nodes[0].health,
+            Health::Unknown,
+            "the header takes the worst"
+        );
+        let unhealthy: Vec<_> = snapshot
+            .visible_indices(
+                &HashSet::new(),
+                &HashSet::new(),
+                None,
+                None,
+                HealthFilter::Unhealthy,
+                None,
+            )
+            .into_iter()
+            .map(|index| snapshot.nodes[index].identity.name.clone())
+            .collect();
+        assert!(unhealthy.contains(&"quiet".to_owned()), "{unhealthy:?}");
+        assert!(!unhealthy.contains(&"default".to_owned()), "{unhealthy:?}");
+    }
+
+    #[test]
+    fn two_groups_roll_up_separately() {
+        let other = node(
+            "y.io/v1",
+            "YApp",
+            "y",
+            true,
+            serde_json::json!({}),
+            Some("True"),
+        );
+        let snapshot = Snapshot::project_forest(vec![xr(vec![mr("quiet", None)]), other]).unwrap();
+        let headers: Vec<_> = snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.role == NodeRole::Header)
+            .map(|node| (node.identity.kind.clone(), node.health))
+            .collect();
+        assert_eq!(
+            headers,
+            [
+                ("XDb".to_owned(), Health::Unknown),
+                ("YApp".to_owned(), Health::Healthy)
+            ]
+        );
+    }
 }

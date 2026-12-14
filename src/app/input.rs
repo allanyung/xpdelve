@@ -1,7 +1,9 @@
 use super::inspector::inspector_key_tab;
+use super::overview_render::{context_picker_viewport, scope_picker_viewport};
 use super::render::*;
+use super::screen::OVERVIEW_UNAVAILABLE;
 use super::selection::*;
-use super::state::{chosen_finalizers, finalizer_removals};
+use super::state::{Change, chosen_finalizers, finalizer_removals};
 use super::*;
 
 fn vertical_wheel_delta(mouse: MouseEvent, count: usize) -> Option<isize> {
@@ -29,7 +31,7 @@ impl App {
     }
 
     pub(super) fn clamp_tree_horizontal_scroll(&mut self, terminal_area: Rect) {
-        let Some(tree_area) = resource_tree_area(terminal_area) else {
+        let Some(tree_area) = self.tree_area(terminal_area) else {
             self.clear_tree_interaction();
             return;
         };
@@ -53,7 +55,7 @@ impl App {
     }
 
     fn scroll_tree_horizontal(&mut self, terminal_area: Rect, right: bool, count: usize) {
-        if resource_tree_area(terminal_area).is_none() {
+        if self.tree_area(terminal_area).is_none() {
             return;
         }
         self.clamp_tree_horizontal_scroll(terminal_area);
@@ -105,7 +107,11 @@ impl App {
         if area.contains((mouse.column, mouse.row).into())
             && let Some(delta) = vertical_wheel_delta(mouse, count)
         {
-            self.help_scroll = scroll_vertical(self.help_scroll, delta, help_max_scroll(area));
+            self.help_scroll = scroll_vertical(
+                self.help_scroll,
+                delta,
+                help_max_scroll(area, self.help_screen()),
+            );
         }
     }
 
@@ -305,9 +311,9 @@ impl App {
         );
         if changes_resource
             && !self.ensure_writable(match action {
-                ContextAction::Edit => "Edit",
-                ContextAction::Pause => "Pause",
-                _ => "Reconcile",
+                ContextAction::Edit => Change::Edit,
+                ContextAction::Pause => Change::Pause,
+                _ => Change::Reconcile,
             })
         {
             return None;
@@ -324,6 +330,10 @@ impl App {
                 Some(self.begin_inspector(target, InspectorTab::Composition))
             }
             ContextAction::Xrd => Some(self.begin_inspector(target, InspectorTab::Xrd)),
+            ContextAction::Edit if self.screen == Screen::Overview => {
+                self.status = OVERVIEW_UNAVAILABLE.into();
+                None
+            }
             ContextAction::Edit => Some(UiAction::Edit(target)),
             ContextAction::Pause => Some(UiAction::SetPaused(vec![target], !paused)),
             ContextAction::Reconcile => Some(UiAction::Reconcile(vec![target])),
@@ -352,7 +362,7 @@ impl App {
         if !self.captures_mouse() {
             return None;
         }
-        let tree_area = resource_tree_area(terminal_area)?;
+        let tree_area = self.tree_area(terminal_area)?;
         if mouse.column >= tree_area.x
             && mouse.column < tree_area.right()
             && mouse.row >= tree_area.y
@@ -565,12 +575,15 @@ impl App {
             Some(
                 Modal::Delete { .. }
                 | Modal::PauseChoice { .. }
+                | Modal::HiddenMarks { .. }
                 | Modal::UpgradeReview { .. }
                 | Modal::Finalizers { .. }
                 | Modal::FinalizerReview { .. }
                 | Modal::SkinPicker { .. }
                 | Modal::HealthPicker { .. }
-                | Modal::ExcludePicker { .. },
+                | Modal::ExcludePicker { .. }
+                | Modal::ContextPicker { .. }
+                | Modal::ScopePicker { .. },
             ) => false,
             None => {
                 self.mode == InputMode::Help
@@ -674,12 +687,21 @@ impl App {
                 }
                 _ => {}
             },
-            Modal::UpgradeReview { plans } => match key.code {
+            Modal::UpgradeReview { plans, .. } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
                 KeyCode::Enter => {
                     let action = UiAction::UpgradeRevisions(plans.clone());
                     self.modal = None;
                     return action;
+                }
+                _ => {}
+            },
+            Modal::HiddenMarks { bulk, .. } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
+                KeyCode::Enter => {
+                    let bulk = bulk.clone();
+                    self.modal = None;
+                    return self.apply_bulk(bulk);
                 }
                 _ => {}
             },
@@ -786,6 +808,114 @@ impl App {
                     }
                 }
             }
+            Modal::ScopePicker {
+                groups,
+                loaded: _,
+                selection,
+                filter,
+                cursor,
+                scroll,
+            } => {
+                let rows = scope_picker::rows(groups, selection, filter);
+                let viewport = scope_picker_viewport(terminal_area, rows.len());
+                let last = rows.len().saturating_sub(1);
+                match (key.code, key.modifiers) {
+                    (KeyCode::Esc, _) => {
+                        self.modal = None;
+                        return UiAction::None;
+                    }
+                    (KeyCode::Enter, _) => {
+                        let applied = selection.applied(rows.get(*cursor), groups);
+                        self.modal = None;
+                        return match applied {
+                            Ok(scope) => self.apply_scope(scope),
+                            Err(error) => {
+                                self.status = text::sanitize(&format!("Invalid scope: {error}"));
+                                UiAction::None
+                            }
+                        };
+                    }
+                    (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::CONTROL) => {
+                        *cursor = cursor.saturating_sub(1);
+                    }
+                    (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
+                        *cursor = (*cursor + 1).min(last);
+                    }
+                    (KeyCode::PageUp, _) => *cursor = cursor.saturating_sub(viewport),
+                    (KeyCode::PageDown, _) => *cursor = (*cursor + viewport).min(last),
+                    (KeyCode::Char(' '), KeyModifiers::NONE) => {
+                        if let Some(row) = rows.get(*cursor).cloned() {
+                            selection.toggle(&row, groups);
+                        }
+                    }
+                    (KeyCode::Backspace, _) => {
+                        filter.pop();
+                        *cursor = 0;
+                    }
+                    (KeyCode::Char(character), modifiers)
+                        if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
+                        filter.push(character);
+                        *cursor = 0;
+                    }
+                    _ => {}
+                }
+                let shown = scope_picker::rows(groups, selection, filter).len();
+                *cursor = (*cursor).min(shown.saturating_sub(1));
+                *scroll = Scroller::with_offset(*scroll, shown.saturating_sub(viewport))
+                    .ensure_visible(*cursor, viewport)
+                    .offset();
+            }
+            Modal::ContextPicker {
+                entries,
+                current,
+                filter,
+                cursor,
+                scroll,
+            } => {
+                let rows = contexts::matching(entries, filter);
+                let viewport = context_picker_viewport(terminal_area, entries.len());
+                let last = rows.len().saturating_sub(1);
+                match (key.code, key.modifiers) {
+                    (KeyCode::Esc, _) => {
+                        self.modal = None;
+                        return UiAction::None;
+                    }
+                    (KeyCode::Enter, _) => {
+                        let chosen = rows.get(*cursor).map(|index| entries[*index].name.clone());
+                        let current = current.clone();
+                        self.modal = None;
+                        return match chosen {
+                            Some(name) => self.begin_context_switch(&name, current.as_deref()),
+                            None => UiAction::None,
+                        };
+                    }
+                    (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::CONTROL) => {
+                        *cursor = cursor.saturating_sub(1);
+                    }
+                    (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
+                        *cursor = (*cursor + 1).min(last);
+                    }
+                    (KeyCode::PageUp, _) => *cursor = cursor.saturating_sub(viewport),
+                    (KeyCode::PageDown, _) => *cursor = (*cursor + viewport).min(last),
+                    (KeyCode::Backspace, _) => {
+                        filter.pop();
+                        *cursor = 0;
+                    }
+                    (KeyCode::Char(character), modifiers)
+                        if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
+                        filter.push(character);
+                        *cursor = 0;
+                    }
+                    _ => {}
+                }
+                let shown = contexts::matching(entries, filter).len();
+                *cursor = (*cursor).min(shown.saturating_sub(1));
+                *scroll = Scroller::with_offset(*scroll, shown.saturating_sub(viewport))
+                    .ensure_visible(*cursor, viewport)
+                    .offset();
+            }
             Modal::HealthPicker { selected } => {
                 let mut picker = ListPicker::with_cursor(*selected, HEALTH_FILTERS.len());
                 match picker.handle_key(key, 3) {
@@ -821,10 +951,10 @@ impl App {
                     ListPickerAction::Select(_) => {
                         self.excluded_kinds.clone_from(excluded);
                         let count = self.excluded_kinds.len();
-                        self.status = match count {
-                            0 => "All resource kinds shown".into(),
-                            1 => "1 resource kind excluded".into(),
-                            _ => format!("{count} resource kinds excluded"),
+                        self.status = if count == 0 {
+                            "All resource kinds shown".into()
+                        } else {
+                            format!("{} excluded", crate::text::counted(count, "resource kind"))
                         };
                         self.modal = None;
                         self.set_selection(self.selection.visible_index);
@@ -870,6 +1000,7 @@ impl App {
                 UiAction::None
             }
             KeyCode::Char('r') => UiAction::Refresh,
+            KeyCode::Esc if self.trace_from_overview() => self.return_to_overview(),
             _ => UiAction::None,
         }
     }
@@ -877,7 +1008,7 @@ impl App {
     fn handle_help_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
         let area = centered(terminal_area, 72, 20);
         let body_height = help_body_height(area);
-        let max_scroll = help_max_scroll(area);
+        let max_scroll = help_max_scroll(area, self.help_screen());
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
                 self.mode = InputMode::Normal;
@@ -930,7 +1061,7 @@ impl App {
     }
 
     fn handle_prompt_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
-        let page_size = terminal_area.height.saturating_sub(6) as usize;
+        let page_size = self.tree_viewport(terminal_area);
         match key.code {
             KeyCode::Esc => {
                 self.restore_prompt_value();
@@ -952,7 +1083,7 @@ impl App {
     }
 
     fn handle_normal_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
-        let page_size = terminal_area.height.saturating_sub(6) as usize;
+        let page_size = self.tree_viewport(terminal_area);
         if self.upgrade_view && self.handle_upgrade_key(key) {
             self.ensure_selection_visible(page_size);
             return UiAction::None;
@@ -961,10 +1092,24 @@ impl App {
             (KeyCode::Char('q'), _) => {
                 self.quit = true;
             }
+            (KeyCode::Char('d' | 'x'), KeyModifiers::CONTROL) | (KeyCode::Char('e'), _)
+                if self.screen == Screen::Overview =>
+            {
+                self.status = OVERVIEW_UNAVAILABLE.into();
+            }
             (KeyCode::Char('d'), KeyModifiers::CONTROL) => self.request_delete(),
             (KeyCode::Char(' '), KeyModifiers::NONE) => self.toggle_mark(),
             (KeyCode::Char('x'), KeyModifiers::CONTROL) => self.request_finalizers(),
+            (KeyCode::Char('t'), KeyModifiers::NONE) if self.screen == Screen::Overview => {
+                return self.open_selected_trace();
+            }
             (KeyCode::Enter, _) => self.show_resource_details(),
+            (KeyCode::Char('a'), KeyModifiers::NONE) if self.screen == Screen::Overview => {
+                self.mark_available_upgrades();
+            }
+            (KeyCode::Char('u'), KeyModifiers::NONE) if self.screen == Screen::Overview => {
+                self.request_upgrade_review();
+            }
             (KeyCode::Right, KeyModifiers::SHIFT) | (KeyCode::Char('l'), KeyModifiers::NONE) => {
                 self.scroll_tree_horizontal(terminal_area, true, 1);
             }
@@ -985,20 +1130,13 @@ impl App {
             }
             (KeyCode::Right, _) => self.expand_or_child(),
             (KeyCode::Left, _) => self.collapse_or_parent(),
-            (KeyCode::Char(']'), _) => self.collapsed.clear(),
-            (KeyCode::Char('['), _) => {
-                if let Some(snapshot) = &self.snapshot {
-                    self.collapsed = snapshot
-                        .nodes
-                        .iter()
-                        .filter(|node| node.parent.is_some() && node.child_count > 0)
-                        .map(|node| node.identity.clone())
-                        .collect();
-                }
-                self.set_selection(0);
-            }
+            (KeyCode::Char(']'), _) => self.expand_all(),
+            (KeyCode::Char('['), _) => self.collapse_all(),
             (KeyCode::Char('/'), _) => {
                 self.begin_prompt(InputMode::Filter, self.filter.clone());
+            }
+            (KeyCode::Char('v'), KeyModifiers::NONE) if self.screen == Screen::Overview => {
+                self.toggle_upgradable_only();
             }
             (KeyCode::Char(':'), _) => self.open_palette(),
             (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
@@ -1007,11 +1145,17 @@ impl App {
             (KeyCode::Char('n'), _) => self.find_next(false),
             (KeyCode::Char('N'), _) => self.find_next(true),
             (KeyCode::Esc, _) if !self.marked.is_empty() => self.marked.clear(),
+            (KeyCode::Esc, _) if self.trace_from_overview() && !self.has_view_filters() => {
+                return self.return_to_overview();
+            }
             (KeyCode::Esc, _) => {
                 self.filter.clear();
                 self.find.clear();
                 self.kind_filter = None;
                 self.health_filter = HealthFilter::All;
+                if std::mem::take(&mut self.upgradable_only) {
+                    self.status = "Showing all resources".into();
+                }
                 self.set_selection(self.selection.visible_index);
             }
             (KeyCode::Char('?'), _) => {
@@ -1047,7 +1191,7 @@ impl App {
                 }
             }
             (KeyCode::Char('e'), _) => {
-                if self.ensure_writable("Edit")
+                if self.ensure_writable(Change::Edit)
                     && let Some(target) = self.selected_target()
                 {
                     return UiAction::Edit(target);
@@ -1066,7 +1210,7 @@ impl App {
             }
             (KeyCode::Char('p'), _) => return self.request_pause_toggle(),
             (KeyCode::Char('f'), KeyModifiers::NONE) => return self.request_reconcile(),
-            (KeyCode::Char('r'), _) => return UiAction::Refresh,
+            (KeyCode::Char('r'), _) => return self.refresh_or_reconnect(),
             _ => match nav::nav_key(key) {
                 Some(nav::Nav::Line(step)) => self.move_selection(step),
                 Some(nav::Nav::Page(step)) => self.move_selection(step * page_size.cast_signed()),

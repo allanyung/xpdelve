@@ -4,6 +4,7 @@
 
 - [Quick reference](#quick-reference)
 - [Main view](#main-view)
+- [Overview](#overview)
 - [Finding things](#finding-things)
 - [Command palette](#command-palette)
 - [Viewers](#viewers)
@@ -15,6 +16,32 @@
 
 ## Quick reference
 
+These tables cover both screens. Bare `xpdelve` opens the
+[overview](#overview), and `xpdelve Kind/name` opens that resource's trace.
+The `?` help shows only the keys that work on the current screen. The keys that
+differ between the screens are listed once, here:
+
+### Keys by screen
+
+The trace column also covers the trace upgrade view where it says so. Anything not
+listed here works the same on both screens.
+
+| Key | Trace | Overview |
+| --- | --- | --- |
+| `[` | Collapse every subtree below the root | One expansion level toward the group rows |
+| `]` | Expand every subtree | One expansion level toward fully expanded |
+| `Enter` | Show problem details (review upgrades in the upgrade view) | Show problem details |
+| `t` | Unused | Open the trace of the highlighted XR |
+| `v` | Upgrade view only: toggle the upgradable filter | Toggle the upgradable filter |
+| `a` | Upgrade view only: mark every visible upgradable resource | Mark every visible upgradable resource |
+| `u` | Upgrade view only: review upgrades | Review upgrades |
+| `Esc` | Clear marks, then filters. In a trace opened from the overview, then go back. In the upgrade view: marks, then the filter, then leave the view | Clear marks, then filters |
+| `p`, `f` | Pause, reconcile (not in the upgrade view) | Pause, reconcile |
+| `Ctrl+D`, `Ctrl+X`, `e` | Delete, remove finalizers, edit | Not available |
+| `:upgrade` | Open the revision upgrade view | Not offered |
+| `:upgradable` | Offered in the upgrade view only | Toggle the upgradable filter |
+| `:ctx`, `:scope`, `:skipped` | Not offered | Open the context picker, the scope picker, or the skipped kinds report |
+
 ### Move and expand
 
 | Key | Action |
@@ -24,8 +51,8 @@
 | `g`/`G`, Home/End | Select first or last resource |
 | Right | Expand the subtree or select its first child |
 | Left | Collapse the subtree or select its parent |
-| `[` | Collapse every subtree below the root |
-| `]` | Expand every subtree |
+| `[` | Trace: collapse every subtree below the root. Overview: one expansion level toward the group rows |
+| `]` | Trace: expand every subtree. Overview: one expansion level toward fully expanded |
 | Mouse wheel | Scroll the tree |
 
 ### Columns
@@ -46,13 +73,15 @@
 | `/` | Filter rows, keeping matching ancestor paths |
 | `Ctrl+F` | Find text without hiding rows |
 | `n`/`N` | Next or previous find match |
-| `Esc` | Clear marks first, then find and all filters |
+| `v` | Overview and upgrade view: toggle showing only resources with an upgrade available |
+| `Esc` | Clear marks first, then find and all filters; in a trace opened from the overview, then return to the overview |
 
 ### View
 
 | Key | Action |
 | --- | --- |
 | `Enter` | Show problem details, when available |
+| `t` | Overview: open the trace of the highlighted XR |
 | `d` | Open `kubectl describe` output |
 | `y` | Open live YAML |
 | `s` | Show the resource status |
@@ -69,9 +98,11 @@ Write actions are hidden by `--readonly`.
 | `Space` | Mark or unmark the highlighted resource |
 | `p` | Pause or unpause |
 | `f` | Request an immediate reconcile |
-| `Ctrl+D` | Delete |
-| `Ctrl+X` | Remove finalizers |
-| `e` | Run `kubectl edit` |
+| `Ctrl+D` | Delete (trace only) |
+| `Ctrl+X` | Remove finalizers (trace only) |
+| `e` | Run `kubectl edit` (trace only) |
+| `a` | Overview and upgrade view: mark every visible resource that has an upgrade |
+| `u` | Overview and upgrade view: review revision upgrades |
 
 ### Palette commands
 
@@ -80,9 +111,13 @@ Write actions are hidden by `--readonly`.
 | `:clear` | Remove the kind filter |
 | `:exclude` | Choose kinds to hide |
 | `:health` | Filter by health |
+| `:upgradable` | Overview: toggle the upgrades-available-only filter |
+| `:ctx` | Overview: switch kube context |
+| `:scope` | Overview: change the API group scope |
+| `:skipped` | Overview: list the kinds the last load left out |
 | `:composition` | Inspect the Composition |
 | `:xrd` | Inspect the XRD |
-| `:upgrade` | Open the revision upgrade view |
+| `:upgrade` | Open the revision upgrade view (trace only) |
 | `:skin` | Pick a theme |
 | `:reload` | Reload the configuration |
 | `:quit` | Exit |
@@ -92,11 +127,15 @@ Write actions are hidden by `--readonly`.
 | Key | Action |
 | --- | --- |
 | `r` | Refresh now |
-| `P` | Pause or resume automatic refresh |
+| `P` | Pause or resume automatic refresh of the current screen |
 | `?` | Show help |
 | `q`/`Ctrl+C` | Quit or cancel |
 
 ## Main view
+
+This section describes the trace screen. The overview screen shares its navigation,
+filtering, viewers, and palette. See [Overview](#overview) for the
+differences.
 
 ### Moving and expanding
 
@@ -110,14 +149,24 @@ Write actions are hidden by `--readonly`.
 | `G`, End | Select last resource |
 | Right | Expand the selected subtree or select its first child |
 | Left | Collapse the subtree or select its parent |
-| `[` | Collapse every subtree below the root, leaving the root expanded |
-| `]` | Expand every subtree |
+| `[` | Trace: collapse every subtree below the root, leaving the root expanded. Overview: one expansion level toward the group rows |
+| `]` | Trace: expand every subtree. Overview: one expansion level toward fully expanded |
 
 Expandable rows reserve a fixed disclosure slot immediately before the resource
 name. `▾` marks an expanded row and `▸` a collapsed row; ASCII mode uses `-` and
 `+`. A leaf's tree branch extends through the same slot, so toggling a row never
 shifts resource names or table columns while leaf rows remain visually connected
 to the tree.
+
+In the overview, `[` and `]` step through [expansion levels](#expansion-levels) and
+keep the highlighted resource, or its nearest visible parent. In a trace `[` selects
+the first row and `]` expands everything. With a text, health, or upgradable filter
+active, collapse state is ignored, so matches stay visible.
+
+While a text, health, or upgradable filter is active, collapse state is ignored, so a
+row whose children are shown reads as expanded (`▾`), and Left and Right only move to
+the parent or the first visible child without changing which rows are collapsed. The
+kind filter keeps collapse state.
 
 Enter and Space never expand or collapse a row. Use Left/Right or `[`/`]` to
 control expansion. Space toggles a bulk-action mark on the main screen; Enter and
@@ -199,15 +248,22 @@ Problematic resources display short status labels:
 | `Forbidden`, `Unauthorized` | 403/401 trace errors where the user lacks access to read the object (shown as warnings) |
 | `Error` | Other trace or reconciliation/installation failures |
 | `Creating` | False readiness/health conditions with reason `Creating` |
+| `Resuming` | A resource that is not paused has `Synced=False` with reason `ReconcilePaused` and nothing else wrong; Crossplane keeps that condition for a moment after an unpause. Health is Unknown (neutral colour), and `SYNCED` still shows `False` |
 | `Unready` | Other false readiness/health conditions |
 | `Unknown`, `Warning` | Unknown states or those condition reasons |
 | `Deleting` | The resource is being deleted |
 
 - `Deleting` takes precedence while a resource is being deleted.
 - Reconciliation/installation failures take precedence over `Creating`.
+- `Resuming` applies only when `ReconcilePaused` is exactly the `Synced` reason, `Ready` is true or absent, no condition has reason `Warning` or `Unknown`, and the resource is not paused and is not a package. Anything else keeps its usual label, so a real failure still shows `Error`. A paused resource keeps its existing status. `Deleting` and trace-error labels win over `Resuming`.
+- The `Unhealthy` health filter lists every resource that is not healthy, so it includes `Resuming` rows along with `Unknown` and `Warning` ones. The overview panel counts them under `need attention` for the same reason. `status:resuming` finds them.
 - `Deleted` does not require that xpdelve previously observed the object.
 - Successful statuses remain unchanged, and missing conditions alone are not
-  errors. Health colors retain their existing meanings.
+  errors. A resource that reports neither `Ready` nor `Synced` shows `-`. In a trace its
+  health is `Unknown`. In the overview it counts as healthy (a ProviderConfig, an
+  EnvironmentConfig, a ConfigMap) unless it is expected to report: it is a composite, it has
+  `spec.providerConfigRef`, or another object of the same kind reports a condition. Those stay
+  `Unknown`. Health colors retain their existing meanings.
 
 ### Problem details
 
@@ -225,7 +281,18 @@ view is open, even across refreshes. Esc or `q` closes it. The footer's
 `Enter:details` slot is active only when the selected resource has details
 available, not simply when it is unhealthy, and is dimmed otherwise. The `s` key continues to show the resource's raw status YAML.
 
+### Table title and active filters
+
+The table title shows every active filter, so the footer always keeps the key hints:
+`Resources [3/8] · /query · Kind: XDb · Health: Unhealthy · Upgradable · Excluded: a, b ·
+Find: text`, then the marked count. With more than two excluded kinds it reads
+`Excluded kinds: N`. On a narrow table xpdelve drops parts in this order: excluded kinds,
+find, kind, health, `/query`, upgradable, the upgrade view's available count, and the
+marked count, ending with `…`. `Resources [n/m]` always stays.
+
 ### Footer hints
+
+This section covers the trace footer. The [overview footer](#overview-footer) differs.
 
 The left side of the main footer never depends on the selected row or the tree
 scroll position: only `--readonly` (which hides `ctrl-d`, `p`, `f`, and `e`) and
@@ -245,6 +312,305 @@ tie) and a hint is never cut in half. `?:help` is always kept in the main view a
 `Esc` in the other views; press `?` to see every key. The same fitting applies to
 the upgrade view and the YAML, Describe, Events, error, and inspector footers.
 
+## Overview
+
+Run `xpdelve` with no resource on a terminal to open the overview. It lists
+every composite resource (XR) on the cluster in one tree and needs no Crossplane
+CLI. Press `t` on an XR to open its trace, which does need the CLI. See
+[Overview scope](configuration.md#overview) to limit which API groups appear.
+
+```text
+ Overview  ctx:example-cluster [read-only]                                         xpdelve v0.0.0
+╭ Summary ─────────────────────────────────────────────────────────────────────────────────────╮
+│Scope       all groups (6 types)                Resources   4 XRs · 2 roots · 2 kinds         │
+│Upgrades    1 available · 0 marked              Health      1 need attention · 1 paused       │
+│Selected    db-orders  database-aws  rev 3 (1 behind latest 4)                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Resources [6/6] ─────────────────────────────────────────────────────────────────────────────╮
+│OBJECT                     │ NAMESPACE  UPGRADE      CURRENT  LATEST  READY  SYNCED │ STATUS   │
+│▾ Database.example.org (2) │                                                        │          │
+│╰─ ▾ Database/db-orders    │ shop       Available ↑  3        4       True   True   │ Available│
+│   ╰─── Network/db-orders  │ shop       Automatic    -        -       True   True   │ Available│
+│▾ Cache.example.org (1)    │                                                        │          │
+│╰─── Cache/cache-web       │ shop       Up to date   7        7       True   True   │ Available│
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+ ::command  /:filter  ?:help  d:describe  y:YAML   │  Enter:details  i/I:inspect  h/l:scroll
+```
+
+The sketch is abbreviated. It omits the `COMPOSITION` column and any extra
+columns, which scroll with `h`/`l`. The real screen shows as many columns as
+your terminal width allows.
+
+### Tree
+
+The tree has four kinds of rows.
+
+- A kind header, such as `Database.example.org (2)`, groups the root resources
+  of one kind and API group. Headers are synthetic. They are never a target for
+  Enter, marks, or any action. They show in a distinct group colour (the theme's
+  mauve, bold), except that a header whose roll-up health is warning or unhealthy
+  keeps that problem colour so it stays visible when everything is collapsed.
+- A root resource is an XR that no other XR references.
+- A nested XR sits under the XR that lists it in `spec.crossplane.resourceRefs`.
+- A managed resource (MR) sits under the XR that lists it there. xpdelve tells an XR
+  from an MR by the Composition the object references. `Usage` and `ClusterUsage`
+  objects are not shown.
+
+Children keep the order of the parent's `resourceRefs`, so nested XRs and managed
+resources interleave as Crossplane lists them. A resource that several parents
+reference appears once, under one parent that xpdelve picks the same way on every
+load, so every object has exactly one row. A managed resource that no listed XR
+references is not shown.
+
+Groups and root XRs start expanded. Nested XRs that have children start collapsed.
+The first load applies this, and so does a refresh to each XR that has not been
+on screen before. A nested XR you expanded stays expanded across refreshes. Text,
+health, and upgradable filters ignore collapse state, so a match stays visible.
+
+### Expansion levels
+
+`[` and `]` step the overview through three levels. Each press applies its target
+level, even at an end, so it also resets rows you opened or closed by hand with
+Left and Right. Those hand toggles change rows but not the level.
+
+| Level | What shows |
+| --- | --- |
+| Collapsed | Only the group header rows |
+| Default | Groups and root XRs open, nested XRs with children closed |
+| Expanded | Everything |
+
+`[` moves Expanded to Default to Collapsed. `]` moves Collapsed to Default to
+Expanded. The status line says the new level (`Collapsed to groups`, `Default
+expansion`, `Expanded all`), or `Already fully collapsed` or `Already fully
+expanded` when a press at an end changes nothing you can see. The level starts at
+Default, and a row that is new to a refresh follows the current level. Switching
+context with `:ctx` resets the level. The highlighted resource stays highlighted
+when it is still visible, and otherwise its nearest visible parent is, so
+expanding never moves the highlight to another row.
+
+Managed resource rows use the same columns. `UPGRADE`, `CURRENT`, `LATEST`, and
+`COMPOSITION` show `-`, and `NAMESPACE`, `READY`, `SYNCED`, and `STATUS` are
+filled. `Space`, `p`, `f`, `d`, `y`, `s`, `E`, and `c` work on them as on any
+resource. `a`, `u`, and `v` never consider them. `i` and `I` report that the row
+is not a composite resource. Rows are sorted by kind, API group,
+namespace, and name. Selection, expansion, and marks follow the resource's
+group, kind, namespace, and name, so they survive a refresh.
+
+### Summary panel
+
+The top line reads `Overview  ctx:<context>`, with `[read-only]` when mutations are
+off. The context is the `--context` value, else the kubeconfig's current context. xpdelve
+reads it once at startup, before connecting, so the badge also shows while the connect
+is slow or has failed. The badge is left out when neither is known and when the line
+is too narrow to hold it whole.
+
+The bordered `Summary` panel below shows five facts. On terminals 100 columns wide
+or more it puts them in three rows, two to a line.
+
+| Row | Content |
+| --- | --- |
+| Scope | API groups shown (`all groups` when unrestricted) and the number of XR types found |
+| Resources | `N XRs · M managed · R roots · K kinds`. `N` reads `N of T` when the scope hides some XRs, and `M managed` is left out when there are none |
+| Upgrades | Resources with an upgrade available and the marked count, or `checking...` and `unavailable` while revisions load or fail |
+| Health | `all healthy` or the number of XRs and managed resources that need attention, followed by ` · P paused` when `P` XRs are paused |
+| Selected | The highlighted row: its name, Composition, and revision, or a header's kind and child count |
+
+The wide rows are `Scope | Resources`, `Upgrades | Health`, and `Selected`. Below
+100 columns the panel drops `Scope` and shows one fact per row: `Resources`,
+`Upgrades`, `Health`, `Selected`, so it grows from three rows to four. The panel
+is hidden when the terminal has fewer than 24 rows. Before the first load
+completes, only `Scope` (wide) and a `Resources loading...` placeholder show. The
+panel always reserves its rows, so the table does not move when data arrives.
+
+### Columns
+
+The overview table shows `OBJECT`, `NAMESPACE`, `UPGRADE`, `CURRENT`, `LATEST`,
+`READY`, `SYNCED`, `COMPOSITION`, any
+[configured extra columns](configuration.md#extra-columns), and `STATUS`.
+`OBJECT` and `STATUS` stay pinned while the middle columns scroll with `h`/`l`.
+`UPGRADE`, `CURRENT`, and `LATEST` use the same values as the
+[revision upgrade view](#revision-upgrade-view). A group header adds at most 64
+cells to the width of `OBJECT`, and the usual `OBJECT` limit still applies. When a
+header does not fit, xpdelve shortens the kind from its end first and keeps
+`.group (N)` whole. If the group still does not fit, it keeps the group's first
+label and its last cells and drops the middle, so `…pieter.…dai.nn.nl (1)` still
+shows which branch it is.
+
+### Upgradable filter
+
+`v` or `:upgradable` shows only the resources that have an upgrade available, the
+same set that `a` marks, and keeps their ancestors (kind headers and parent XRs)
+so the tree still reads correctly. Other siblings are hidden. The filter combines
+with the `/` text filter, the kind filter, the health filter, and `:exclude`: a
+resource must pass all of them to show, and only its ancestors are kept
+regardless. Like the text filter, it ignores collapsed rows while it is on. The
+table title shows `Upgradable`, and the summary panel's Upgrades row does not
+change.
+
+Toggling keeps the highlighted resource when it still shows, and otherwise
+selects the first row. The filter survives refreshes and opening a trace, and
+`Esc` clears it with the other filters. While the revisions are loading the table
+says `Checking Composition revisions...`, if discovery failed it says `Revision
+discovery failed`, and if nothing has an upgrade it says `No resources with
+upgrades available`. `v` does nothing in a plain trace, and `:upgradable` is not offered
+there.
+
+### Marking and upgrades
+
+| Key | Action |
+| --- | --- |
+| `Space` | Mark or unmark the highlighted resource |
+| `a` | Mark every visible resource that has an upgrade; collapsed and filtered rows are not newly marked |
+| `u` | Review upgrades for the marked resources, or the highlighted one when none are marked |
+| `p` | Pause or unpause the marked or highlighted resources |
+| `f` | Request an immediate reconcile of the marked or highlighted resources, as in the trace |
+| `Esc` | Clear marks, then filters |
+
+`u` opens the same review as the trace's upgrade view and `Enter` applies it.
+Resources in the selection that have no upgrade are skipped and the review
+counts them. Only a `Manual` update policy is eligible, only the highest
+revision of the resource's current Composition is offered, and the patch tests
+the UID and resourceVersion and changes nothing else. Revisions are discovered
+on every refresh. `--readonly` disables `u`, `p`, and `f`, and `a` still marks.
+
+### Open a trace and return
+
+`t` on an XR opens its trace, using the XR's own namespace and
+the Crossplane CLI. On a header or a managed resource it only sets the status
+`Open the trace from an XR row`. If the CLI is not installed, the status line says so and the
+overview stays open. The trace screen is the [main view](#main-view). The overview's
+selection, expansion, filters, marks, and scroll position are kept aside. Press
+Esc in the trace to clear its marks and filters, then press it again to return.
+The overview then refreshes once.
+
+### Refresh
+
+The overview reads `[overview] scope` and `--scope` once at startup, so `:reload`
+does not re-read the scope.
+
+The overview refreshes every 30 seconds, one load at a time. If a load fails, the
+previous list stays on screen and the status line shows the error. A load gives up after 25 seconds,
+and no single request may take longer than 15, so one hung request cannot stall a
+refresh: a slow kind is skipped (`timed out after 15s`) and listing stops at the
+deadline with what it has (`load deadline reached`). The overview gives up connecting to a cluster after
+20 seconds (`timed out connecting after 20s`); a direct trace does not. `r` refreshes
+now. `P` pauses automatic refresh of the current screen, and `--no-watch` starts
+with it off. `--watch-interval` sets the trace interval only. After a successful pause, unpause, reconcile, or upgrade the overview also refreshes
+3 and 8 seconds after the action finished, so a row does not show a transitional
+status until the next 30 second refresh. These extra refreshes run only while the
+overview is on screen and automatic refresh is on. While a trace is open the overview
+does not refresh.
+
+Each load finds the XR types and a catalog of every served kind through one
+aggregated API discovery request. It lists every XR type across all namespaces,
+then every kind of managed resource that those XRs reference, with at most 8
+requests in flight, filtered by the `crossplane.io/composite` label that
+Crossplane puts on composed resources. Each refresh therefore reads every
+referenced managed resource kind. On a large cluster that is a few seconds of
+list calls and tens of megabytes. A kind that cannot be listed, for example because
+RBAC denies it, is skipped, and so is a referenced kind the cluster does not
+serve. Core group kinds that XRs reference, such as `ServiceAccount` and `ConfigMap`, are
+listed like any other. A `Secret` is listed by metadata only, so its `data` never reaches
+xpdelve, and a kind that RBAC forbids is skipped as `not readable`.
+
+### Skipped kinds
+
+A load that leaves kinds out never writes to the status line. The Resources row of the
+summary panel carries a marker instead, and it stays until a load lists everything:
+`⚠ N kinds skipped` (warning color) for kinds with nothing to show, `⚠ N kinds stale` for kinds
+whose objects come from an earlier load because this one failed or timed out, and
+`M not readable` (subtle) for kinds RBAC forbids. A kind that is skipped for a reason that can
+heal (a timeout, the deadline, a server error, a failed core discovery) keeps the objects of
+its last successful listing for up to 10 loads in a row, so one flapping kind does not empty
+the screen. A kind that is gone (404 or 410), unauthorized, or forbidden never shows old objects. Each page of
+a long list gets the 15 second request timeout, and the whole load keeps its 25 second
+deadline. Rows you expanded or collapsed stay as you left them across a load that skipped
+a kind, and are tidied up after a clean one.
+
+`:skipped` opens a text report of every skipped, stale, and unreadable kind with its reason.
+
+### Overview footer
+
+The footer's left side holds `Left/Right:collapse/expand`, `Space:mark`,
+`::command`, `/:filter`, `v:upgradable`, `?:help`, `d:describe`, `y:YAML`,
+`s:status`, and `E:events`. Without `--readonly` it also holds `a:mark upgradable`, `u:upgrade`,
+`p:pause`, and `f:reconcile`. As the line narrows, hints drop in this order: `v:upgradable`,
+`t:trace`, `Left/Right`, `E:events` and `s:status`, `f:reconcile`, `a:mark upgradable`,
+`u:upgrade`, `p:pause`, and `Space:mark`. `::command`, `/:filter`, `d:describe`,
+`y:YAML`, and `?:help` stay. The three fixed slots follow
+the dim `│` and the first is `Enter:details`. It is active when the highlighted row
+has problem details and dimmed on a header or a row without them.
+`i/I:inspect` and `h/l:scroll` behave as in the [main view](#footer-hints), and
+the slots are dropped below 92 columns.
+
+### Changing the scope
+
+`:scope` opens a checklist of the API groups that have composite resources on the
+cluster, with the XR type count of each from discovery, whatever the current scope, and
+the XR count (`N types · M XRs`) for the groups whose types the last load listed in full. A group outside the
+scope shows `N types` only, because xpdelve does not list its XRs. It lists
+the groups from the last load, or says `Loading API groups...` until the first load
+lands. The first row, `All groups (no limit)`, is checked when the scope is unlimited.
+Otherwise the groups the current scope covers are checked. Every scope entry also
+covers its subgroups, so checking `databricks.azure.dai.nn.nl` includes
+`allan.databricks.azure.dai.nn.nl`.
+
+| Key | Action |
+| --- | --- |
+| Type | Filter the groups by a case-insensitive substring |
+| `Backspace` | Delete a filter character |
+| `Up`, `Down`, `Ctrl+K`, `Ctrl+J`, `PageUp`, `PageDown` | Move |
+| `Space` | Check or uncheck the highlighted row. Checking a group clears `All groups`, and `All groups` clears the others |
+| `Enter` | Apply. With nothing checked, the highlighted row alone |
+| `Esc` | Cancel |
+
+While the filter text is a valid scope entry that is not already a group, a row
+`+ use "<text>" (and subgroups)` appears so you can scope to a parent group that has no
+composites of its own. The footer previews `N groups selected · M XR types`.
+
+Applying keeps only the entries not covered by another, sets the scope for this session,
+and refreshes at once. The previous list stays on screen until the new one lands, and a
+load already running for the old scope is cancelled. Marks, filters, and expansion
+stay. Nothing is written to the configuration file, `:reload` does not re-read the
+scope, and `:ctx` keeps the session scope.
+
+### Switching contexts
+
+`:ctx` lists the contexts of the active kubeconfig (`--kubeconfig`, else the default
+loading rules), sorted by name, each with its cluster. The context in use is marked
+`●` (`*` in ASCII mode). Plain characters filter by a case-insensitive substring of the
+name or cluster, so `q`, `j`, and `k` are typed text here, unlike in the other pickers.
+Backspace deletes, Up and Down or Ctrl+K and Ctrl+J move, Enter switches, and Esc
+cancels. Choosing the context already in use closes the picker. While a switch is still
+connecting it cancels that switch (`Switch cancelled`), and when no client exists because
+the startup connect failed it connects again.
+
+The switch is only available on the overview, so `:ctx` is not offered in the palette
+anywhere else. It is refused while a change such as a pause is still running, and
+before the first connection attempt has finished.
+
+While a switch is connecting, `t`, pause, reconcile, upgrade, delete, finalizer removal,
+and edit are refused with `Switching context; wait for it to finish`, because their
+result would land on the wrong cluster. Describe, YAML, events, and the inspector still
+work, and their results are dropped if the switch commits first. If the startup connect
+fails, the overview shows `Not connected: <reason>. Press r to retry.`; `r`, or `:ctx`
+on the context in use, starts a new connect.
+
+xpdelve keeps the current view and client usable while it connects, with the status
+`Connecting to <context>...`. On success it starts over on the new cluster: the
+snapshot, selection, scroll, expansion, marks, filters, excluded kinds, and revision
+inventory reset, and describe, edit, and traces use the new context. The theme, the
+column toggles, ASCII mode, `--readonly`, and the refresh pause stay. On failure the
+status reads `Could not connect to <context>: <reason>` and nothing else changes. The
+switch is never written to the configuration file.
+
+### Not available in the overview
+
+`Ctrl+D`, `Ctrl+X`, `e`, `:upgrade`, and the context menu's Edit item show
+`Not available in the overview; press t on an XR to open the trace`. Open the trace
+for delete, finalizer removal, and edit. The overview has no `:upgrade` view
+because its table already carries the upgrade columns.
+
 ## Finding things
 
 | Key | Action |
@@ -252,7 +618,8 @@ the upgrade view and the YAML, Describe, Events, error, and inspector footers.
 | `/` | Filter rows while retaining matching ancestor paths; applies as you type, Enter keeps it, Esc restores the previous filter |
 | `Ctrl+F` | Find text without hiding rows; applies as you type |
 | `n`, `N` | Select the next or previous find match |
-| `Esc` | Clear find, text filter, kind filter, and health filter |
+| `v` | Overview only: toggle the upgrades-available-only filter |
+| `Esc` | Clear find, text filter, kind filter, health filter, and the upgradable filter |
 
 The `/` text filter supports plain text and field-qualified queries. Plain text
 matches the resource identifier, status label, or problem details. `status:` also
@@ -274,7 +641,7 @@ is a separate exact-match filter and does not retain non-matching ancestors.
 
 Typing in the `/` prompt (and in the `Ctrl+F` find prompt) applies immediately:
 rows filter and matching text is highlighted as you type, and the active filter
-appears in the table title (`Resources [3/8] /query`). Enter keeps the text and
+appears in the table title (`Resources [3/8] · /query`). Enter keeps the text and
 Esc restores whatever was active before the prompt opened. Matched characters in
 the table are bold yellow (bold and underlined on the selected row); a field
 filter such as `status:error` marks only that column. The `/` find inside the
@@ -297,7 +664,7 @@ whose kind exactly matches the selection. Non-matching resources, including
 ancestor rows, are hidden. If the same kind occurs in more than one API group,
 each entry is qualified as `Kind.group` and filters only that group.
 
-The selected kind is shown as `Kind: <name>` below the tree and remains active
+The selected kind is shown as `Kind: <name>` in the table title and remains active
 across trace refreshes.
 
 ### Palette commands
@@ -306,13 +673,21 @@ across trace refreshes.
 | --- | --- |
 | `:clear` | Remove the active kind filter; an independent `/` text filter remains active |
 | `:exclude` | Choose resource kinds to hide for the current session |
-| `:upgrade` | Open the [revision upgrade view](#revision-upgrade-view) |
+| `:upgrade` | Trace only: open the [revision upgrade view](#revision-upgrade-view) |
 | `:composition` | Open the inspector on the Composition tab for the selected composite or claim |
 | `:xrd` | Open the inspector on the XRD tab for the selected composite or claim |
 | `:health` | Show all resources, only healthy resources, or resources requiring attention |
+| `:upgradable` | Overview and upgrade view: toggle the upgrades-available-only filter, like `v` |
+| `:ctx` | Overview only: open the [context picker](#switching-contexts) |
+| `:scope` | Overview only: open the [scope picker](#changing-the-scope) |
+| `:skipped` | Overview only: open the [skipped kinds report](#skipped-kinds) |
 | `:skin` | Open the built-in theme picker; applying a theme also saves it to the active configuration file |
 | `:reload` | Reload the active configuration file, preserving command-line overrides and session state |
 | `:quit` | Exit xpdelve through the normal shutdown path |
+
+The palette offers only the commands that work on the current screen: `:upgrade` on a
+trace, `:upgradable` on the overview and in the upgrade view, `:ctx`, `:scope`, and `:skipped` on the
+overview, and every other command everywhere. Commands appear once you type.
 
 Esc while the palette is open closes it without changing the current kind.
 
@@ -329,7 +704,10 @@ xpdelve session.
 ### Health picker
 
 The health picker offers `All`, `Unhealthy`, and `Healthy`. `Unhealthy` includes
-warning and unknown states so resources requiring attention are not omitted.
+warning and unknown states so resources requiring attention are not omitted. In the
+overview a resource that reports neither `Ready` nor `Synced` counts as healthy unless it is
+expected to report (see [Problem statuses](#status-labels)), so `Healthy` lists it and
+`Unhealthy` does not.
 Matching resources retain their ancestor paths for tree context. Health filters
 combine with text and kind filters, remain active across trace refreshes, and
 are cleared with the other filters by Esc from the main view.
@@ -387,10 +765,11 @@ carry the versions. Labels are dimmed and padded to a fixed column; long values,
 a long resource name, are cut with `…`.
 
 Values are coloured by field, from the active skin's palette (as in the Sofka header):
-`Resource` peach; Composition `Name` green; XRD `Kind` maroon; `Mode` and `Claim kind`
-mauve; XRD `Group` sapphire; function names sky; the revision number in the normal text
+`Resource` peach; Composition `Name` green; XRD `Kind` in the group colour (bold mauve,
+the same as the group rows in the overview); `Mode` and `Claim kind` plain mauve; XRD
+`Group` sapphire; function names sky; the revision number in the normal text
 colour, its lag in the warning (yellow) colour and `(current)` green. Without colours,
-`Resource`, `Name` and the lag marker are bold instead.
+`Resource`, `Name`, the XRD `Kind` and the lag marker are bold instead.
 
 The summary takes only the rows it needs, at most a third of the screen. Both panels are
 shown in every state from the first frame, so the layout does not change as data arrives:
@@ -455,6 +834,10 @@ the normal view. The main footer shows `:upgrade` beside the command hint.
 | `Unavailable` | Revision discovery failed | red |
 | `-` | No Composition reference (not a composite resource) | subtle |
 
+Upgrade keys are the same in both screens: `Space` marks, `a` marks every visible
+upgradable resource, `u` reviews, and `v` filters. The upgrade view also accepts
+`Enter` to review. Outside the overview and the upgrade view, `u` and `v` are unused.
+
 The only upgrade offered is to the highest `spec.revision` of the Composition the
 resource already uses, among revisions of the same composite type. Only resources
 on the `Manual` update policy are eligible; xpdelve never changes update policies.
@@ -465,8 +848,12 @@ Both `spec.compositionRevisionRef` and the Crossplane v2 layout under
 upgrade available; `a` marks every visible resource with an upgrade, so collapsed
 or filtered-out rows are not newly marked. Marks here are separate from the marks
 used for delete and pause, and the title shows the available and marked counts.
-`Enter` opens a review of the marked resources, or of the highlighted one when
-nothing is marked, and `Enter` again applies it. Each resource takes two lines: its
+`Enter` or `u` opens a review of the marked resources, or of the highlighted one when
+nothing is marked, and `Enter` again applies it. `v` toggles the same
+upgrades-available-only filter as the overview (retaining ancestors, and shown as
+`upgradable` in the title). Esc clears marks first, then the filter, then leaves the
+view, and leaving also clears the filter. The filter exists only while the upgrade
+view is open. Each resource takes two lines: its
 name (shortened in the middle when long) and then `current -> latest` with the
 Composition, so the revision change is always visible. Each resource's
 `compositionRevisionRef` is replaced, nothing else; a paused resource stays paused.
@@ -487,6 +874,13 @@ read-only mode disables applying. The upgrade view has its own right-click menu;
 unpausing removes it. When every target is unpaused it pauses them, when every
 target is paused it unpauses them, and for a mix it asks whether to pause all or
 unpause all. Resources already in the requested state are skipped.
+
+When `p` or `f` would act on marked resources and some of them are not visible, because a
+filter hides them or they sit under a collapsed row, xpdelve first asks
+`N of M marked resources are hidden. Apply to all M?`. `Enter` applies, and `Esc` cancels.
+A highlighted resource with no marks never asks. Delete, finalizer removal, and upgrade
+already list their targets in their own review, so they do not need this step. This
+applies in the trace and the overview.
 
 Bulk delete and pause run one resource at a time, each with its own UID and
 resourceVersion checks. A failure does not stop the others; the error view lists

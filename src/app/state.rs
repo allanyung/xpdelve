@@ -24,10 +24,36 @@ fn maybe_add_command(
 }
 
 impl ProjectedNode {
-    pub(super) fn target(&self) -> Target {
-        Target {
+    /// `None` for synthetic header rows, which are never actionable.
+    pub(super) fn target(&self) -> Option<Target> {
+        (self.role == NodeRole::Resource).then(|| Target {
             identity: self.identity.clone(),
             expected_uid: self.uid.clone(),
+        })
+    }
+}
+
+/// A change xpdelve can make, named for the read-only refusal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Change {
+    Delete,
+    Edit,
+    Pause,
+    Reconcile,
+    RemoveFinalizers,
+    Upgrade,
+}
+
+impl Change {
+    /// A noun phrase that reads right before `is disabled in read-only mode`.
+    pub(super) const fn phrase(self) -> &'static str {
+        match self {
+            Self::Delete => "Deleting",
+            Self::Edit => "Editing",
+            Self::Pause => "Pausing",
+            Self::Reconcile => "Requesting a reconcile",
+            Self::RemoveFinalizers => "Removing finalizers",
+            Self::Upgrade => "Upgrading",
         }
     }
 }
@@ -119,6 +145,11 @@ impl App {
         theme: Theme,
     ) -> Self {
         Self {
+            screen: Screen::Trace,
+            overview: None,
+            revision_task: None,
+            connection: contexts::Connection::default(),
+            trace_namespace: cli.namespace.clone(),
             resource,
             snapshot: None,
             selection: Selection::empty(),
@@ -135,6 +166,7 @@ impl App {
             filter: String::new(),
             kind_filter: None,
             health_filter: HealthFilter::All,
+            upgradable_only: false,
             palette_selected: 0,
             find: String::new(),
             prompt_before: String::new(),
@@ -152,6 +184,10 @@ impl App {
             theme,
             kubernetes: None,
             kubernetes_status: "Kubernetes client initializing".into(),
+            kube_context: cli
+                .context
+                .clone()
+                .unwrap_or_else(|| super::screen::UNKNOWN_CONTEXT.into()),
             modal: None,
             active_mutations: HashSet::new(),
             marked: HashMap::new(),
@@ -235,6 +271,15 @@ impl App {
             "health",
             PaletteAction::OpenHealthPicker,
         );
+        maybe_add_command(&mut entries, query, "ctx", PaletteAction::SwitchContext);
+        maybe_add_command(&mut entries, query, "scope", PaletteAction::ChangeScope);
+        maybe_add_command(&mut entries, query, "skipped", PaletteAction::ShowSkipped);
+        maybe_add_command(
+            &mut entries,
+            query,
+            "upgradable",
+            PaletteAction::ToggleUpgradable,
+        );
         maybe_add_command(&mut entries, query, "skin", PaletteAction::OpenSkinPicker);
         maybe_add_command(
             &mut entries,
@@ -251,6 +296,8 @@ impl App {
         maybe_add_command(&mut entries, query, "xrd", PaletteAction::OpenXrd);
         maybe_add_command(&mut entries, query, "reload", PaletteAction::ReloadConfig);
         maybe_add_command(&mut entries, query, "quit", PaletteAction::Quit);
+        let screen = self.help_screen();
+        entries.retain(|(_, entry)| entry.action.available_on(screen));
         entries.sort_by(|(left_score, left), (right_score, right)| {
             right_score
                 .cmp(left_score)
@@ -266,6 +313,27 @@ impl App {
             .map(|node| node.resource_kind.group.as_str())
             .collect::<HashSet<_>>();
         resource_kind_label(kind, groups.len() > 1)
+    }
+
+    /// Which screen the `?` help describes.
+    pub(super) fn help_screen(&self) -> HelpScreen {
+        if self.screen == Screen::Overview {
+            HelpScreen::Overview
+        } else if self.upgrade_view {
+            HelpScreen::UpgradeView
+        } else {
+            HelpScreen::Trace
+        }
+    }
+
+    /// Whether a finished action should be shown. A read-only content result (describe, YAML,
+    /// events) belongs to the connection it was issued on; a mutation always reports.
+    pub(super) fn accepts_action_result(
+        &self,
+        kind: &ActionKind,
+        content: contexts::ContentEpoch,
+    ) -> bool {
+        kind.view().is_none() || content == self.connection.content
     }
 
     pub(super) fn open_palette(&mut self) {
@@ -287,6 +355,148 @@ impl App {
         kinds
     }
 
+    /// Opens the scope picker on the overview. It starts from the session's current scope
+    /// and shows `Loading API groups...` until the first load has delivered the groups.
+    pub(super) fn open_scope_picker(&mut self) {
+        let Some(overview) = &self.overview else {
+            return;
+        };
+        self.modal = Some(Modal::ScopePicker {
+            groups: overview.groups.clone(),
+            loaded: overview.groups_loaded,
+            selection: scope_picker::ScopeSelection::from_scope(&overview.scope),
+            filter: String::new(),
+            cursor: 0,
+            scroll: 0,
+        });
+    }
+
+    /// Makes `scope` the session's scope and starts a load for it. The load running for the
+    /// old scope is cancelled and its result goes stale, so the next load uses the new one.
+    /// The previous snapshot stays on screen until that load lands, and nothing is saved.
+    pub(super) fn apply_scope(&mut self, scope: crate::overview::Scope) -> UiAction {
+        let Some(overview) = self.overview.as_mut() else {
+            return UiAction::None;
+        };
+        let text = if scope.is_unlimited() {
+            "all groups".to_owned()
+        } else {
+            scope.groups.join(", ")
+        };
+        overview.restart_for_scope(scope);
+        self.status = text::sanitize(&format!("Scope: {text}"));
+        UiAction::Refresh
+    }
+
+    /// Opens the context picker on the overview, or says why it cannot open.
+    pub(super) fn open_context_picker(&mut self) {
+        if let Some(reason) = self.context_switch_refusal() {
+            self.status = reason.into();
+            return;
+        }
+        let kubeconfig = contexts::load(self.cli.kubeconfig.as_deref());
+        let entries = kubeconfig
+            .as_ref()
+            .map(contexts::entries)
+            .unwrap_or_default();
+        let current = self
+            .overview_context()
+            .or_else(|| kubeconfig.and_then(|config| config.current_context));
+        self.open_context_picker_with(entries, current);
+    }
+
+    pub(super) fn open_context_picker_with(
+        &mut self,
+        entries: Vec<contexts::ContextEntry>,
+        current: Option<String>,
+    ) {
+        if entries.is_empty() {
+            self.status = "No contexts in the kubeconfig".into();
+            return;
+        }
+        self.modal = Some(Modal::ContextPicker {
+            entries,
+            current,
+            filter: String::new(),
+            cursor: 0,
+            scroll: 0,
+        });
+    }
+
+    fn context_switch_refusal(&self) -> Option<&'static str> {
+        contexts::switch_refusal(
+            !self.active_mutations.is_empty(),
+            self.connection.initial_done,
+        )
+    }
+
+    /// Starts connecting to `context` unless it is the one in use or a guard refuses. The
+    /// current view and client stay fully usable until the new connection commits.
+    pub(super) fn begin_context_switch(
+        &mut self,
+        context: &str,
+        current: Option<&str>,
+    ) -> UiAction {
+        if let Some(reason) = self.context_switch_refusal() {
+            self.status = reason.into();
+            return UiAction::None;
+        }
+        if current == Some(context) {
+            if self.connection.cancel_switch_if_pending() {
+                self.status = "Switch cancelled".into();
+                return UiAction::None;
+            }
+            if self.kubernetes.is_none() {
+                return self.begin_reconnect(Some(context.to_owned()));
+            }
+            return UiAction::None;
+        }
+        let epoch = self.connection.begin_switch(context.to_owned());
+        self.status = text::sanitize(&format!("Connecting to {context}..."));
+        UiAction::ConnectContext {
+            epoch,
+            context: context.to_owned(),
+        }
+    }
+
+    /// `r` and `:ctx` on the current context when no client exists: connect again under a
+    /// new epoch, so the failed attempt can no longer land.
+    pub(super) fn begin_reconnect(&mut self, context: Option<String>) -> UiAction {
+        let epoch = self.connection.begin_reconnect();
+        let label = context
+            .clone()
+            .or_else(|| self.overview_context())
+            .unwrap_or_else(|| "the cluster".to_owned());
+        self.status = text::sanitize(&format!("Connecting to {label}..."));
+        self.kubernetes_status = "Connecting to Kubernetes".into();
+        if let Some(overview) = self.overview.as_mut() {
+            overview.pending = true;
+        }
+        self.loading = self.screen == Screen::Overview;
+        UiAction::Reconnect { epoch, context }
+    }
+
+    /// `r`: refresh, or reconnect when the overview has no client to refresh with.
+    pub(super) fn refresh_or_reconnect(&mut self) -> UiAction {
+        if self.screen == Screen::Overview
+            && self.kubernetes.is_none()
+            && self.connection.initial_done
+            && !self.connection.is_switching()
+        {
+            return self.begin_reconnect(None);
+        }
+        UiAction::Refresh
+    }
+
+    /// `:skipped`: lists the kinds the last overview load left out, with the reasons.
+    pub(super) fn show_skipped(&mut self) {
+        let Some(overview) = &self.overview else {
+            return;
+        };
+        let report = text::sanitize(&overview.skipped_report());
+        self.modal = Some(Modal::text("Skipped kinds", report, ContentKind::Describe));
+    }
+
     pub(super) fn open_exclude_picker(&mut self) {
         self.leave_prompt();
         self.modal = Some(Modal::ExcludePicker {
@@ -298,6 +508,10 @@ impl App {
     }
 
     pub(super) fn execute_palette_action(&mut self, action: PaletteAction) -> UiAction {
+        if !action.available_on(self.help_screen()) {
+            self.leave_prompt();
+            return UiAction::None;
+        }
         match action {
             PaletteAction::FilterKind(kind) => self.kind_filter = Some(kind),
             PaletteAction::ClearKindFilter => self.kind_filter = None,
@@ -312,6 +526,26 @@ impl App {
                     .position(|filter| *filter == self.health_filter)
                     .unwrap_or_default();
                 self.modal = Some(Modal::HealthPicker { selected });
+                return UiAction::None;
+            }
+            PaletteAction::ChangeScope => {
+                self.leave_prompt();
+                self.open_scope_picker();
+                return UiAction::None;
+            }
+            PaletteAction::SwitchContext => {
+                self.leave_prompt();
+                self.open_context_picker();
+                return UiAction::None;
+            }
+            PaletteAction::ShowSkipped => {
+                self.leave_prompt();
+                self.show_skipped();
+                return UiAction::None;
+            }
+            PaletteAction::ToggleUpgradable => {
+                self.leave_prompt();
+                self.toggle_upgradable_only();
                 return UiAction::None;
             }
             PaletteAction::OpenSkinPicker => {
@@ -333,12 +567,7 @@ impl App {
             }
             PaletteAction::OpenUpgradeView => {
                 self.leave_prompt();
-                // Opens the view; running it while already there leaves it untouched.
-                return if self.upgrade_view {
-                    UiAction::None
-                } else {
-                    self.enter_upgrade_view()
-                };
+                return self.enter_upgrade_view();
             }
             PaletteAction::OpenComposition => {
                 self.leave_prompt();
@@ -419,7 +648,7 @@ impl App {
     }
 
     pub(super) fn auto_refresh_enabled(&self) -> bool {
-        !self.cli.no_watch && !self.paused && !self.resource_missing
+        self.screen == Screen::Trace && !self.cli.no_watch && !self.paused && !self.resource_missing
     }
 
     pub(super) fn retry_backoff_max(&self) -> Duration {
@@ -437,7 +666,7 @@ impl App {
     }
 
     pub(super) fn selected_target(&self) -> Option<Target> {
-        self.selected_node().map(ProjectedNode::target)
+        self.selected_node().and_then(ProjectedNode::target)
     }
 
     pub(super) fn toggle_mark(&mut self) {
@@ -452,6 +681,9 @@ impl App {
         else {
             return;
         };
+        if node.role == NodeRole::Header {
+            return;
+        }
         let identity = node.identity.clone();
         let uid = node.uid.clone();
         let eligible = !self.upgrade_view
@@ -492,7 +724,11 @@ impl App {
     /// Marked resources in tree order, or the highlighted resource when none are marked.
     pub(super) fn action_nodes(&self) -> Vec<&ProjectedNode> {
         if self.marked.is_empty() {
-            return self.selected_node().into_iter().collect();
+            return self
+                .selected_node()
+                .filter(|node| node.role == NodeRole::Resource)
+                .into_iter()
+                .collect();
         }
         self.marked_nodes(&self.marked)
             .map(|(_, node)| node)
@@ -518,26 +754,32 @@ impl App {
     pub(super) fn action_targets(&self) -> Vec<(Target, bool)> {
         self.action_nodes()
             .into_iter()
-            .map(|node| (node.target(), node.paused))
+            .filter_map(|node| Some((node.target()?, node.paused)))
             .collect()
     }
 
-    pub(super) fn ensure_writable(&mut self, action: &str) -> bool {
+    pub(super) fn ensure_writable(&mut self, change: Change) -> bool {
         if self.config.read_only {
-            self.status = format!("{action} is disabled in read-only mode");
+            self.status = format!("{} is disabled in read-only mode", change.phrase());
+            return false;
         }
-        !self.config.read_only
+        if self.connection.is_switching() {
+            self.status = contexts::SWITCHING_STATUS.into();
+            return false;
+        }
+        true
     }
 
     pub(super) fn request_finalizers(&mut self) {
-        if !self.ensure_writable("Finalizer removal") {
+        if !self.ensure_writable(Change::RemoveFinalizers) {
             return;
         }
         let targets: Vec<FinalizerTarget> = self
             .action_nodes()
             .into_iter()
-            .map(|node| FinalizerTarget {
-                target: node.target(),
+            .filter_map(|node| Some((node.target()?, node)))
+            .map(|(target, node)| FinalizerTarget {
+                target,
                 finalizers: node
                     .object
                     .pointer("/metadata/finalizers")
@@ -574,7 +816,7 @@ impl App {
     }
 
     pub(super) fn request_delete(&mut self) {
-        if !self.ensure_writable("Delete") {
+        if !self.ensure_writable(Change::Delete) {
             return;
         }
         let targets: Vec<_> = self
@@ -591,7 +833,7 @@ impl App {
     }
 
     pub(super) fn request_reconcile(&mut self) -> UiAction {
-        if !self.ensure_writable("Reconcile") {
+        if !self.ensure_writable(Change::Reconcile) {
             return UiAction::None;
         }
         let targets: Vec<_> = self
@@ -600,34 +842,60 @@ impl App {
             .map(|(target, _)| target)
             .collect();
         if targets.is_empty() {
-            UiAction::None
+            return UiAction::None;
+        }
+        self.confirm_hidden_or(BulkChange::Reconcile(targets))
+    }
+
+    /// Asks first when the marked resources include ones the view hides, because the user
+    /// cannot see everything that is about to change. A highlighted resource with no marks
+    /// never asks.
+    fn confirm_hidden_or(&mut self, bulk: BulkChange) -> UiAction {
+        let hidden = if self.marked.is_empty() {
+            0
         } else {
-            UiAction::Reconcile(targets)
+            self.hidden_marked_count(&self.visible_shared())
+        };
+        if hidden == 0 {
+            return self.apply_bulk(bulk);
+        }
+        self.modal = Some(Modal::HiddenMarks { bulk, hidden });
+        UiAction::None
+    }
+
+    /// Runs a bulk change that is confirmed or needs no confirmation. A pause over a mix of
+    /// paused and unpaused resources still asks which way to go.
+    pub(super) fn apply_bulk(&mut self, bulk: BulkChange) -> UiAction {
+        match bulk {
+            BulkChange::Reconcile(targets) => UiAction::Reconcile(targets),
+            BulkChange::Pause(targets, paused) => {
+                if paused == 0 {
+                    UiAction::SetPaused(targets, true)
+                } else if paused == targets.len() {
+                    UiAction::SetPaused(targets, false)
+                } else {
+                    self.modal = Some(Modal::PauseChoice {
+                        targets,
+                        paused,
+                        pause: true,
+                    });
+                    UiAction::None
+                }
+            }
         }
     }
 
     pub(super) fn request_pause_toggle(&mut self) -> UiAction {
-        if !self.ensure_writable("Pause") {
+        if !self.ensure_writable(Change::Pause) {
             return UiAction::None;
         }
         let entries = self.action_targets();
         let paused = entries.iter().filter(|(_, paused)| *paused).count();
-        let total = entries.len();
         let targets: Vec<_> = entries.into_iter().map(|(target, _)| target).collect();
-        if total == 0 {
-            UiAction::None
-        } else if paused == 0 {
-            UiAction::SetPaused(targets, true)
-        } else if paused == total {
-            UiAction::SetPaused(targets, false)
-        } else {
-            self.modal = Some(Modal::PauseChoice {
-                targets,
-                paused,
-                pause: true,
-            });
-            UiAction::None
+        if targets.is_empty() {
+            return UiAction::None;
         }
+        self.confirm_hidden_or(BulkChange::Pause(targets, paused))
     }
 
     pub(super) fn show_status(&mut self, identity: &Identity) {
@@ -639,6 +907,9 @@ impl App {
         }) else {
             return;
         };
+        if node.role == NodeRole::Header {
+            return;
+        }
         let title = format!("{} — status", node.identity);
         let content = node.object.get("status").map_or_else(
             || "No status reported.\n".to_owned(),
@@ -910,7 +1181,46 @@ impl App {
             .offset()
     }
 
+    /// `[` in a trace: collapse every subtree below the root and select the first row. The
+    /// overview steps through expansion levels instead, see `step_expansion`.
+    pub(super) fn collapse_all(&mut self) {
+        if self.screen == Screen::Overview {
+            self.step_expansion(-1);
+            return;
+        }
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        self.collapsed = snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.child_count > 0 && node.parent.is_some())
+            .map(|node| node.identity.clone())
+            .collect();
+        self.set_selection(0);
+    }
+
+    /// `]`: the overview steps toward fully expanded, a trace expands everything.
+    pub(super) fn expand_all(&mut self) {
+        if self.screen == Screen::Overview {
+            self.step_expansion(1);
+        } else {
+            self.collapsed.clear();
+        }
+    }
+
+    /// Whether collapsed rows hide their children right now, by the same rule as
+    /// `visible_shared`.
+    pub(super) fn collapse_applies(&self) -> bool {
+        crate::model::collapse_applies(
+            !self.filter.trim().is_empty(),
+            self.health_filter,
+            self.upgradable_only,
+        )
+    }
+
     pub(super) fn expand_or_child(&mut self) {
+        let applies = self.collapse_applies();
         let visible = self.visible_shared();
         let Some(snapshot) = &self.snapshot else {
             return;
@@ -922,7 +1232,7 @@ impl App {
         if node.child_count == 0 {
             return;
         }
-        if self.collapsed.remove(&node.identity) {
+        if applies && self.collapsed.remove(&node.identity) {
             return;
         }
         if let Some(position) = visible
@@ -933,7 +1243,10 @@ impl App {
         }
     }
 
+    /// While a filter ignores collapse state a row cannot be collapsed, so Left only moves to
+    /// the parent and Right only to the first visible child, leaving hidden state alone.
     pub(super) fn collapse_or_parent(&mut self) {
+        let applies = self.collapse_applies();
         let Some(snapshot) = &self.snapshot else {
             return;
         };
@@ -942,7 +1255,7 @@ impl App {
             return;
         };
         let node = &snapshot.nodes[index];
-        if node.child_count > 0 && !self.collapsed.contains(&node.identity) {
+        if applies && node.child_count > 0 && !self.collapsed.contains(&node.identity) {
             self.collapsed.insert(node.identity.clone());
             return;
         }
@@ -1032,8 +1345,20 @@ impl App {
         self.set_prompt_value(before);
     }
 
+    /// Toggles the overview's upgrades-available-only filter, keeping the selection when it
+    /// survives.
+    pub(super) fn toggle_upgradable_only(&mut self) {
+        self.upgradable_only = !self.upgradable_only;
+        self.status = if self.upgradable_only {
+            "Showing only resources with upgrades available".into()
+        } else {
+            "Showing all resources".into()
+        };
+        self.reselect_after_filter();
+    }
+
     /// Keeps the selected resource when it survives the filter, else selects the first row.
-    fn reselect_after_filter(&mut self) {
+    pub(super) fn reselect_after_filter(&mut self) {
         let visible = self.visible_shared();
         let position = self.snapshot.as_ref().and_then(|snapshot| {
             let identity = self.selection.identity.as_ref()?;

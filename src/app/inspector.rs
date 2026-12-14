@@ -78,7 +78,9 @@ pub(super) enum Tone {
     Healthy,
     Unhealthy,
     Group,
-    Kind,
+    /// The group colour: an overview group header's name and the XRD `Kind`. Mauve and bold,
+    /// so it reads apart from the plain mauve `Mode` and `Claim kind`.
+    GroupRow,
     ClaimKind,
     Subtle,
     Plain,
@@ -104,7 +106,7 @@ impl Tone {
             Self::Function => theme.fg(palette.sky()),
             Self::Unhealthy => theme.health(Health::Unhealthy),
             Self::Group => theme.fg(palette.sapphire()),
-            Self::Kind => theme.fg(palette.maroon()),
+            Self::GroupRow => theme.group_row(),
             Self::ClaimKind => theme.fg(palette.mauve()),
             Self::Subtle => theme.subtle(),
             Self::Plain => Style::default(),
@@ -121,7 +123,7 @@ pub(super) struct HeaderRow {
 }
 
 impl HeaderRow {
-    fn new(label: &'static str, value: impl Into<String>, tone: Tone) -> Self {
+    pub(super) fn new(label: &'static str, value: impl Into<String>, tone: Tone) -> Self {
         Self {
             label,
             spans: vec![(value.into(), tone)],
@@ -241,7 +243,7 @@ fn health_label(step: &PipelineStep) -> (String, Tone) {
 fn definition_header(view: &DefinitionView) -> Vec<HeaderRow> {
     let mut rows = vec![
         HeaderRow::new("Group", view.group.as_str(), Tone::Group),
-        HeaderRow::new("Kind", view.kind.as_str(), Tone::Kind),
+        HeaderRow::new("Kind", view.kind.as_str(), Tone::GroupRow),
     ];
     if let Some(claim) = &view.claim_kind {
         rows.push(HeaderRow::new(
@@ -319,14 +321,16 @@ impl Modal {
 
 impl App {
     pub(super) fn request_inspector(&mut self, tab: InspectorTab) -> UiAction {
-        let Some(node) = self.selected_node() else {
+        let Some((node, target)) = self
+            .selected_node()
+            .and_then(|node| Some((node, node.target()?)))
+        else {
             return UiAction::None;
         };
         if inspect::classify(&node.object).is_none() {
             self.status = "Selected resource is not a composite or claim".into();
             return UiAction::None;
         }
-        let target = node.target();
         self.begin_inspector(target, tab)
     }
 

@@ -147,6 +147,12 @@ impl Theme {
         self.fg(self.palette.lavender())
     }
 
+    /// Overview group header rows, so they read apart from resource rows. Mauve is in every
+    /// palette; without colours the row is bold only.
+    pub fn group_row(&self) -> Style {
+        self.fg(self.palette.mauve()).bold()
+    }
+
     /// Border of the revision upgrade view, to show it is a different mode.
     pub fn upgrade_border(&self) -> Style {
         self.fg(self.palette.peach())

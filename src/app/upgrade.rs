@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
+use super::state::Change;
 use super::*;
 use crate::inspect::{spec_field, spec_name};
 use crate::kubernetes::CompositionRevisionInfo;
@@ -89,6 +90,25 @@ impl RevisionDiscovery {
             error: Some("discovery failed".into()),
             ..Self::default()
         }
+    }
+
+    /// Forgets the inventory of another cluster. The generation moves on so a discovery that
+    /// is still running against the old cluster is ignored when it lands.
+    pub(super) fn reset(&mut self) {
+        let Self {
+            index,
+            refreshing,
+            error,
+            generation,
+            pending,
+            stamp,
+        } = self;
+        *index = None;
+        *refreshing = false;
+        *error = None;
+        *generation += 1;
+        pending.clear();
+        *stamp = Stamp::next();
     }
 
     pub(super) fn mark_pending(&mut self, identity: Identity, revision: String) {
@@ -236,6 +256,9 @@ pub(super) fn upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) 
 }
 
 fn projected_upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) -> UpgradeInfo {
+    if node.role == NodeRole::Header {
+        return UpgradeInfo::of(UpgradeState::NotApplicable);
+    }
     let object = node.object.as_ref();
     let Some(composition) = spec_name(object, "compositionRef") else {
         return UpgradeInfo::of(UpgradeState::NotApplicable);
@@ -281,8 +304,8 @@ fn projected_upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) -
     };
     if latest.number > current.number {
         info.state = UpgradeState::Available;
-        info.plan = Some(UpgradePlan {
-            target: node.target(),
+        info.plan = node.target().map(|target| UpgradePlan {
+            target,
             composition: composition.to_owned(),
             from_name: current.name.clone(),
             from_number: current.number,
@@ -315,6 +338,14 @@ impl App {
             &self.upgrade_marked
         } else {
             &self.marked
+        }
+    }
+
+    pub(super) fn active_marks_mut(&mut self) -> &mut HashMap<Identity, Option<String>> {
+        if self.upgrade_view {
+            &mut self.upgrade_marked
+        } else {
+            &mut self.marked
         }
     }
 
@@ -355,12 +386,29 @@ impl App {
         self.upgrade_infos()?.by_node.get(index).cloned()
     }
 
+    /// Why the table is empty while the upgradable filter is on, when the filter itself is
+    /// the reason: revisions still loading, discovery failed, or nothing to upgrade.
+    pub(super) fn upgradable_empty_message(&self) -> Option<&'static str> {
+        if !self.upgradable_only {
+            return None;
+        }
+        if !self.revisions.has_cache() {
+            return Some(if self.revisions.error().is_some() {
+                "Revision discovery failed"
+            } else {
+                "Checking Composition revisions..."
+            });
+        }
+        (self.upgrade_available_count() == 0).then_some("No resources with upgrades available")
+    }
+
     pub(super) fn upgrade_available_count(&self) -> usize {
         self.upgrade_infos().map_or(0, |infos| infos.available)
     }
 
     pub(super) fn enter_upgrade_view(&mut self) -> UiAction {
         self.upgrade_view = true;
+        self.upgradable_only = false;
         self.upgrade_marked.clear();
         self.clear_tree_interaction();
         // Cached results stay visible while the refresh runs.
@@ -374,6 +422,7 @@ impl App {
 
     pub(super) fn leave_upgrade_view(&mut self) {
         self.upgrade_view = false;
+        self.upgradable_only = false;
         self.upgrade_marked.clear();
         self.clear_tree_interaction();
         self.resource_horizontal_scroll = 0;
@@ -392,8 +441,8 @@ impl App {
         match error {
             None if self.upgrade_view => {
                 self.status = format!(
-                    "{} revision upgrades available",
-                    self.upgrade_available_count()
+                    "{} available",
+                    crate::text::counted(self.upgrade_available_count(), "revision upgrade")
                 );
             }
             None => {}
@@ -421,14 +470,17 @@ impl App {
             let node = &snapshot.nodes[index];
             if infos.by_node[index].plan.is_some()
                 && self
-                    .upgrade_marked
+                    .active_marks_mut()
                     .insert(node.identity.clone(), node.uid.clone())
                     .is_none()
             {
                 added += 1;
             }
         }
-        self.status = format!("Marked {added} visible upgrade(s)");
+        self.status = format!(
+            "Marked {added} visible {}",
+            crate::text::plural(added, "upgrade")
+        );
     }
 
     fn upgrade_plan_for(&self, target: &Target) -> Option<UpgradePlan> {
@@ -461,10 +513,10 @@ impl App {
     }
 
     pub(super) fn request_upgrade_review(&mut self) {
-        let indices = if self.upgrade_marked.is_empty() {
+        let indices = if self.active_marks().is_empty() {
             self.selected_index().into_iter().collect()
         } else {
-            self.marked_nodes(&self.upgrade_marked)
+            self.marked_nodes(self.active_marks())
                 .map(|(index, _)| index)
                 .collect()
         };
@@ -475,9 +527,10 @@ impl App {
     }
 
     fn review_upgrades(&mut self, indices: Vec<usize>, none_available: &str) {
-        if !self.ensure_writable("Upgrades") {
+        if !self.ensure_writable(Change::Upgrade) {
             return;
         }
+        let selected = indices.len();
         let plans: Vec<_> = indices
             .into_iter()
             .filter_map(|index| self.upgrade_info_at(index)?.plan)
@@ -485,7 +538,8 @@ impl App {
         if plans.is_empty() {
             self.status = none_available.into();
         } else {
-            self.modal = Some(Modal::UpgradeReview { plans });
+            let skipped = selected - plans.len();
+            self.modal = Some(Modal::UpgradeReview { plans, skipped });
         }
     }
 
@@ -494,15 +548,22 @@ impl App {
     pub(super) fn handle_upgrade_key(&mut self, key: KeyEvent) -> bool {
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => {
-                if self.upgrade_marked.is_empty() {
-                    self.leave_upgrade_view();
-                } else {
+                if !self.upgrade_marked.is_empty() {
                     self.upgrade_marked.clear();
+                } else if self.upgradable_only {
+                    self.upgradable_only = false;
+                    self.status = "Showing all resources".into();
+                    self.reselect_after_filter();
+                } else {
+                    self.leave_upgrade_view();
                 }
             }
             (KeyCode::Char(' '), KeyModifiers::NONE) => self.toggle_mark(),
             (KeyCode::Char('a'), KeyModifiers::NONE) => self.mark_available_upgrades(),
-            (KeyCode::Enter, _) => self.request_upgrade_review(),
+            (KeyCode::Enter, _) | (KeyCode::Char('u'), KeyModifiers::NONE) => {
+                self.request_upgrade_review();
+            }
+            (KeyCode::Char('v'), KeyModifiers::NONE) => self.toggle_upgradable_only(),
             (KeyCode::Char('d' | 'x'), KeyModifiers::CONTROL)
             | (KeyCode::Char('p' | 'e' | 'f'), KeyModifiers::NONE) => {
                 self.status = "Not available in the upgrade view; press Esc to go back".into();

@@ -39,11 +39,13 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::cli::Cli;
 use crate::config::{self, Config};
 use crate::kubernetes::{CompositionRevisionInfo, DeletePropagation, Kubernetes, Target};
-use crate::model::{HealthFilter, Identity, ProjectedNode, ResourceKind, Snapshot};
+use crate::model::{HealthFilter, Identity, NodeRole, ProjectedNode, ResourceKind, Snapshot};
 use crate::text;
 use crate::theme::Theme;
 use crate::trace::{self, TraceRequest};
+use help::HelpScreen;
 use inspector::{InspectorLoad, InspectorTab};
+use screen::{OverviewLoad, OverviewSession, Screen};
 use upgrade::{RevisionDiscovery, UpgradePlan};
 
 #[derive(Clone, Debug)]
@@ -179,71 +181,29 @@ const HEALTH_FILTERS: [HealthFilter; 3] = [
     HealthFilter::Unhealthy,
     HealthFilter::Healthy,
 ];
-const HELP_LINES: &[&str] = &[
-    "Move and expand",
-    "  j/k, Up/Down      move selection",
-    "  PgUp/PgDn         move one page (also Ctrl+K / Ctrl+J)",
-    "  g/G, Home/End     first / last resource",
-    "  Right             expand or select first child",
-    "  Left              collapse or select parent",
-    "  [                 collapse all below root",
-    "  ]                 expand all",
-    "  Mouse wheel       scroll vertically",
-    "",
-    "Columns",
-    "  h/l               scroll columns",
-    "  Shift+Left/Right  scroll columns",
-    "  Thumbwheel        scroll columns over tree",
-    "  Shift+wheel       scroll columns over tree",
-    "  L (Shift+L)       toggle logical name column",
-    "  X (Shift+X)       toggle external name column",
-    "  M (Shift+M)       toggle management policies column",
-    "",
-    "Find and filter",
-    "  :                 open command palette",
-    "  /                 filter tree (live; Enter keeps, Esc restores)",
-    "  Ctrl+F            find text (live)",
-    "  n / N             next / previous match",
-    "  Esc               clear marks, or find, text filter, kind, and health",
-    "",
-    "View",
-    "  Enter             show resource problem details",
-    "  d / y / s / E     describe / live YAML / status / events",
-    "  i / I             inspect Composition / XRD (Tab or Shift+Tab switches)",
-    "  c                 copy resource identifier",
-    "",
-    "Mark and change",
-    "  Space             mark / unmark resource for bulk actions",
-    "  p                 pause / unpause resource (or marked resources)",
-    "  f                 request immediate reconcile (or marked resources)",
-    "  Ctrl+D            delete resource (or marked resources)",
-    "  Ctrl+X            select finalizers to remove (from marked resources)",
-    "  e                 kubectl edit",
-    "",
-    "Palette commands",
-    "  :clear            clear kind filter",
-    "  :exclude          exclude resource kinds",
-    "  :health           filter by resource health",
-    "  :composition      inspect the Composition (also i)",
-    "  :xrd              inspect the XRD (also I)",
-    "  :upgrade          upgrade view (Space/a mark, Enter review)",
-    "  :skin             choose theme",
-    "  :reload           reload configuration",
-    "  :quit             exit xpdelve",
-    "",
-    "Session",
-    "  r                 refresh now",
-    "  P                 pause automatic refresh",
-    "  ?                 show help",
-    "  q / Ctrl+C        quit",
-];
 
 enum AppEvent {
     TraceFinished {
         generation: u64,
         result: TraceResult,
     },
-    KubernetesReady(Result<Arc<Kubernetes>, String>),
+    /// The context the startup connect will use, known before it connects.
+    ContextResolved {
+        epoch: u64,
+        name: Option<String>,
+    },
+    KubernetesReady {
+        epoch: u64,
+        result: Result<Arc<Kubernetes>, String>,
+    },
+    /// A follow-up overview refresh after an action. Ignored unless `epoch` is the latest.
+    OverviewSettle {
+        epoch: u64,
+    },
+    OverviewLoaded {
+        generation: u64,
+        result: Result<OverviewLoad, String>,
+    },
     RevisionsLoaded {
         generation: u64,
         result: Result<Vec<CompositionRevisionInfo>, String>,
@@ -254,6 +214,9 @@ enum AppEvent {
         failed: Vec<Identity>,
         result: Result<Option<String>, String>,
         refresh: bool,
+        /// Only compared for read-only content actions. Mutations hold their own client
+        /// and always report.
+        content: contexts::ContentEpoch,
     },
     Retry {
         generation: u64,
@@ -261,6 +224,7 @@ enum AppEvent {
     UpdateChecked(Result<crate::update::Release, String>),
     InspectorLoaded {
         generation: u64,
+        content: contexts::ContentEpoch,
         result: Result<crate::inspect::Inspection, String>,
     },
 }
@@ -286,12 +250,41 @@ enum PaletteAction {
     ClearKindFilter,
     OpenExcludePicker,
     OpenHealthPicker,
+    SwitchContext,
+    ChangeScope,
+    ToggleUpgradable,
+    ShowSkipped,
     OpenSkinPicker,
     OpenUpgradeView,
     OpenComposition,
     OpenXrd,
     ReloadConfig,
     Quit,
+}
+
+impl PaletteAction {
+    /// The screens that offer this command. The match is exhaustive on purpose: a new
+    /// command cannot be added without deciding where it applies.
+    fn available_on(&self, screen: HelpScreen) -> bool {
+        match self {
+            Self::FilterKind(_)
+            | Self::ClearKindFilter
+            | Self::OpenExcludePicker
+            | Self::OpenHealthPicker
+            | Self::OpenSkinPicker
+            | Self::OpenComposition
+            | Self::OpenXrd
+            | Self::ReloadConfig
+            | Self::Quit => true,
+            Self::SwitchContext | Self::ChangeScope | Self::ShowSkipped => {
+                screen == HelpScreen::Overview
+            }
+            Self::ToggleUpgradable => {
+                matches!(screen, HelpScreen::Overview | HelpScreen::UpgradeView)
+            }
+            Self::OpenUpgradeView => screen == HelpScreen::Trace,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -441,11 +434,18 @@ enum Modal {
     },
     UpgradeReview {
         plans: Vec<UpgradePlan>,
+        /// Selected resources that have no upgrade and are left out.
+        skipped: usize,
     },
     PauseChoice {
         targets: Vec<Target>,
         paused: usize,
         pause: bool,
+    },
+    /// Marked resources the current view hides are about to be changed too.
+    HiddenMarks {
+        bulk: BulkChange,
+        hidden: usize,
     },
     Finalizers {
         targets: Vec<FinalizerTarget>,
@@ -479,6 +479,27 @@ enum Modal {
     ExcludePicker {
         kinds: Vec<ResourceKind>,
         excluded: HashSet<ResourceKind>,
+        cursor: usize,
+        scroll: usize,
+    },
+    /// Checklist of API groups for the overview scope. Plain characters edit `filter`, and
+    /// Space toggles the highlighted row.
+    ScopePicker {
+        groups: Vec<crate::overview::GroupSummary>,
+        /// A load has delivered `groups`; before that the picker says it is loading.
+        loaded: bool,
+        selection: scope_picker::ScopeSelection,
+        filter: String,
+        cursor: usize,
+        scroll: usize,
+    },
+    /// Type-to-filter list of kubeconfig contexts. Plain characters edit `filter`.
+    ContextPicker {
+        entries: Vec<contexts::ContextEntry>,
+        /// The context in use, marked in the list.
+        current: Option<String>,
+        filter: String,
+        /// Position within the filtered rows.
         cursor: usize,
         scroll: usize,
     },
@@ -641,7 +662,16 @@ impl ContentKind {
 }
 
 struct App {
+    screen: Screen,
+    overview: Option<OverviewSession>,
+    /// The running composition-revision discovery, so a context switch can cancel it.
+    revision_task: Option<tokio::task::AbortHandle>,
+    /// Connect epoch and any context switch in progress.
+    connection: contexts::Connection,
     resource: String,
+    /// Namespace passed to the trace command: `--namespace` for a direct trace, the
+    /// resource's own namespace for one opened from the overview.
+    trace_namespace: Option<String>,
     snapshot: Option<Arc<Snapshot>>,
     selection: Selection,
     resource_scroll: usize,
@@ -657,6 +687,8 @@ struct App {
     filter: String,
     kind_filter: Option<ResourceKind>,
     health_filter: HealthFilter,
+    /// Overview only: show just the resources with an upgrade available, plus their ancestors.
+    upgradable_only: bool,
     palette_selected: usize,
     find: String,
     prompt_before: String,
@@ -674,6 +706,7 @@ struct App {
     theme: Theme,
     kubernetes: Option<Arc<Kubernetes>>,
     kubernetes_status: String,
+    kube_context: String,
     modal: Option<Modal>,
     active_mutations: HashSet<Identity>,
     marked: HashMap<Identity, Option<String>>,
@@ -695,17 +728,38 @@ struct App {
 
 mod cache;
 mod content;
+mod contexts;
 mod events;
 mod footer;
+mod help;
 mod input;
 mod inspector;
 mod nav;
+mod overview_render;
+mod panel;
 mod render;
 mod runtime;
+mod scope_picker;
+mod screen;
 mod selection;
 mod state;
 mod terminal;
 mod upgrade;
+
+/// A change to every marked resource that has no review modal of its own.
+#[derive(Clone, Debug)]
+enum BulkChange {
+    Pause(Vec<Target>, usize),
+    Reconcile(Vec<Target>),
+}
+
+impl BulkChange {
+    fn total(&self) -> usize {
+        match self {
+            Self::Pause(targets, _) | Self::Reconcile(targets) => targets.len(),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 enum UiAction {
@@ -724,6 +778,17 @@ enum UiAction {
     DiscoverRevisions,
     UpgradeRevisions(Vec<UpgradePlan>),
     Inspect(Target),
+    LeaveTrace,
+    /// Connect to `context` in the background. The result carries `epoch`.
+    ConnectContext {
+        epoch: u64,
+        context: String,
+    },
+    /// Connect again after the startup connect failed; `None` is the `--context` default.
+    Reconnect {
+        epoch: u64,
+        context: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -740,6 +805,22 @@ enum ActionKind {
 
 pub use runtime::run;
 
+/// What the app opens on: the overview of composite resources, or one resource's trace.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Mode {
+    Overview,
+    Trace(String),
+}
+
+impl Mode {
+    /// `None` means print help: no resource was given and there is no terminal to browse in.
+    pub fn select(resource: Option<String>, interactive: bool) -> Option<Self> {
+        match resource {
+            Some(resource) => Some(Self::Trace(resource)),
+            None => interactive.then_some(Self::Overview),
+        }
+    }
+}
+
 #[cfg(test)]
-#[path = "app/tests.rs"]
 mod tests;

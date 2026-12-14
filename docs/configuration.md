@@ -31,6 +31,10 @@ stdout_limit_bytes = 268435456
 stderr_limit_bytes = 1048576
 retry_backoff_max_seconds = 60
 
+[overview]
+# Limit the overview to these API groups and their subgroups. Empty shows every group.
+scope = []
+
 [ui]
 color = "auto"
 ascii = false
@@ -68,6 +72,7 @@ name = "catppuccin-mocha"
 | `trace.stdout_limit_bytes` | Maximum captured trace stdout size |
 | `trace.stderr_limit_bytes` | Maximum captured trace stderr size |
 | `trace.retry_backoff_max_seconds` | Maximum delay between retries after repeated failures |
+| `overview.scope` | API groups, and their subgroups, whose root resources the overview shows; empty (the default) or `["*"]` shows every group. `--scope` replaces it. Read at startup; `:reload` does not re-read it. See [Overview](#overview) |
 | `ui.color` | Color policy: `auto`, `always`, or `never` |
 | `ui.ascii` | Use ASCII rather than Unicode tree lines when `true` |
 | `ui.short` | Hide condition transition-time columns when `true` |
@@ -98,9 +103,48 @@ current session without changing the config file. Trace refreshes retain the
 toggles. Changing a setting and running `:reload` applies its new value
 immediately; reloading an unchanged value preserves that column's session toggle.
 
+## Overview
+
+`[overview] scope` limits which composite resources the
+[overview](keys.md#overview) shows as roots. It has no effect on a trace
+opened with `xpdelve Kind/name`.
+
+```toml
+[overview]
+scope = ["databricks.azure.dai.nn.nl", "example.org"]
+```
+
+Every entry is an API group and also matches all of its subgroups, on a dot
+boundary. `databricks.azure.dai.nn.nl` matches itself, `allan.databricks.azure.dai.nn.nl`,
+and `x.y.databricks.azure.dai.nn.nl`, but not `notdatabricks.azure.dai.nn.nl`. Matching
+ignores case, and xpdelve stores entries in lowercase. Several entries combine: a group
+is in scope when any entry matches.
+
+A single `*` means no limit. An empty list does too. xpdelve rejects an empty entry,
+an entry containing whitespace or `/`, an entry such as `*.example.org` (entries
+already match subgroups, so drop the `*.`), any other use of `*`, and `*` combined
+with other entries. It checks entries when it loads the configuration, so a mistake
+fails at startup, and the error says where the value came from, for example
+`invalid --scope: entry "*.x" already matches subgroups; drop the "*."` or
+`invalid [overview] scope in <path>: ...`.
+
+The `--scope API-GROUP` flag takes a group or a comma separated list, and you can
+repeat it. When you pass the flag at all, its list replaces `scope` from the file,
+and `--scope '*'` or `--scope=` clears a configured scope. The flag is an error with
+a resource or with `version`, `info`, or `completion`.
+
+The overview reads its scope once at startup. `:reload` does not re-read it, so
+restart xpdelve after you edit `scope`.
+
+The scope limits what each load fetches: only the XR types of the covered groups are
+listed, plus the XR types that those XRs reference, so a nested XR from another group still
+appears under an included root. An in-scope XR whose parent is outside the scope appears as
+a root, because the parent is not fetched. The summary panel's Resources row shows
+`N of M XRs`, where M counts the XRs that were fetched.
+
 ## Extra columns
 
-Add columns to the existing main resource tree with `[[extra_columns."Kind.group"]]`.
+Add columns to the existing main resource tree, in the trace and in the overview, with `[[extra_columns."Kind.group"]]`.
 These definitions do not create new views or replace built-in columns. Every
 extra column appears immediately before STATUS, including with `--short` and in
 package traces.

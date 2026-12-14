@@ -10,6 +10,7 @@ use serde::Deserialize;
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::cli::Cli;
+use crate::overview::Scope;
 
 const DEFAULT_STDOUT_LIMIT: usize = 256 * 1024 * 1024;
 const DEFAULT_STDERR_LIMIT: usize = 1024 * 1024;
@@ -22,6 +23,7 @@ pub struct Config {
     pub update_check: bool,
     pub trace: TraceConfig,
     pub ui: UiConfig,
+    pub overview: OverviewConfig,
     pub skin: SkinConfig,
     pub extra_columns: BTreeMap<String, Vec<ExtraColumnConfig>>,
 }
@@ -47,6 +49,13 @@ pub struct TraceConfig {
     pub stdout_limit_bytes: usize,
     pub stderr_limit_bytes: usize,
     pub retry_backoff_max_seconds: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OverviewConfig {
+    /// API groups, and their subgroups, whose roots the overview shows.
+    pub scope: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -87,6 +96,7 @@ impl Default for Config {
             update_check: true,
             trace: TraceConfig::default(),
             ui: UiConfig::default(),
+            overview: OverviewConfig::default(),
             skin: SkinConfig::default(),
             extra_columns: BTreeMap::new(),
         }
@@ -146,6 +156,8 @@ impl Config {
             Self::default()
         };
 
+        Scope::parse(&config.overview.scope)
+            .with_context(|| format!("invalid [overview] scope in {}", path.display()))?;
         config.validate()?;
         config.apply_cli(cli)?;
         config.validate()?;
@@ -158,6 +170,12 @@ impl Config {
 
     pub fn timeout(&self) -> Option<Duration> {
         self.trace.timeout_seconds.map(Duration::from_secs)
+    }
+
+    /// The scope the overview starts with, after CLI overrides. `validate` has already
+    /// accepted the entries.
+    pub fn overview_scope(&self) -> Scope {
+        Scope::parse(&self.overview.scope).unwrap_or_default()
     }
 
     fn apply_cli(&mut self, cli: &Cli) -> Result<()> {
@@ -180,6 +198,10 @@ impl Config {
         }
         if let Some(interval) = cli.watch_interval {
             self.trace.interval_seconds = interval.as_secs();
+        }
+        if !cli.scope.is_empty() {
+            Scope::parse(&cli.scope).context("invalid --scope")?;
+            self.overview.scope = cli.scope.clone();
         }
         Ok(())
     }
@@ -206,6 +228,7 @@ impl Config {
         validate_placeholder(&self.trace.resource_args, "{resource}", true)?;
         validate_placeholder(&self.trace.context_args, "{context}", false)?;
         validate_placeholder(&self.trace.namespace_args, "{namespace}", false)?;
+        Scope::parse(&self.overview.scope).context("invalid [overview] scope")?;
         crate::theme::validate_skin(&self.skin)?;
         crate::columns::validate(&self.extra_columns)?;
         Ok(())
@@ -363,6 +386,87 @@ mod tests {
             "Root/root",
         ]);
         assert!(!Config::load(&cli).unwrap().update_check);
+    }
+
+    #[test]
+    fn overview_scope_defaults_to_unlimited_and_loads_from_toml() {
+        assert!(Config::default().overview_scope().is_unlimited());
+        let config: Config =
+            toml::from_str("[overview]\nscope = ['a.io', 'B.example.org']").unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.overview_scope().groups, ["a.io", "b.example.org"]);
+        assert!(toml::from_str::<Config>("[overview]\nunknown = 1").is_err());
+    }
+
+    #[test]
+    fn the_cli_scope_replaces_the_configured_one_and_star_clears_it() {
+        use clap::Parser;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[overview]\nscope = ['a.io']\n").unwrap();
+        let config_arg = path.to_str().unwrap();
+        let load = |extra: &[&str]| {
+            let mut args = vec!["xpdelve", "--config", config_arg];
+            args.extend(extra);
+            Config::load(&Cli::parse_from(args))
+                .unwrap()
+                .overview_scope()
+        };
+        assert_eq!(load(&[]).groups, ["a.io"]);
+        assert_eq!(load(&["--scope", "b.io"]).groups, ["b.io"]);
+        assert!(load(&["--scope", "*"]).is_unlimited());
+        assert!(load(&["--scope="]).is_unlimited());
+        let bad = Cli::parse_from(["xpdelve", "--config", config_arg, "--scope", "*.b.io"]);
+        assert!(Config::load(&bad).is_err());
+    }
+
+    #[test]
+    fn scope_errors_name_where_the_value_came_from() {
+        use clap::Parser;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[overview]\nscope = ['*.from.file']\n").unwrap();
+        let config_arg = path.to_str().unwrap();
+        let from_file =
+            Config::load(&Cli::parse_from(["xpdelve", "--config", config_arg])).unwrap_err();
+        assert_eq!(
+            format!("{from_file:#}"),
+            format!(
+                "invalid [overview] scope in {}: entry \"*.from.file\" already matches subgroups; drop the \"*.\"",
+                path.display()
+            )
+        );
+        let good = directory.path().join("good.toml");
+        fs::write(&good, "[overview]\nscope = ['a.io']\n").unwrap();
+        let from_flag = Config::load(&Cli::parse_from([
+            "xpdelve",
+            "--config",
+            good.to_str().unwrap(),
+            "--scope",
+            "*.x",
+        ]))
+        .unwrap_err();
+        assert_eq!(
+            format!("{from_flag:#}"),
+            "invalid --scope: entry \"*.x\" already matches subgroups; drop the \"*.\""
+        );
+        let combined =
+            Config::load(&Cli::parse_from(["xpdelve", "--scope", "*,a.io"])).unwrap_err();
+        assert_eq!(
+            format!("{combined:#}"),
+            "invalid --scope: \"*\" means no limit and cannot be combined with other entries"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_an_invalid_overview_scope() {
+        let mut config = Config::default();
+        config.overview.scope = vec!["*.example.org".into()];
+        assert!(config.validate().is_err());
+        config.overview.scope = vec!["example.org".into(), "other.org".into()];
+        config.validate().unwrap();
     }
 
     #[test]

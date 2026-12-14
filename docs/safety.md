@@ -38,6 +38,15 @@ resourceVersion, and the old reference, so a concurrent change fails instead of
 being overwritten. Automatic resources are never modified. Applying the reference
 does not guarantee that reconciliation succeeds, and there is no automatic rollback.
 
+## Overview
+
+Overview discovery and listing are read-only API requests, so they run with
+`--readonly`. In the overview, `p`, `f`, and `u` change resources, and each uses the
+checks above unchanged, and `--readonly` disables all three. Delete, finalizer
+removal, and edit are not available there. The tree's kind header rows are
+synthetic and are never a target for any mutation. The overview needs the
+Crossplane CLI only to open a trace. See [Overview](keys.md#overview).
+
 ## Sensitive Data
 
 Secret values are displayed unredacted, in the live YAML modal, Describe output,
@@ -47,6 +56,13 @@ YAML modal omits `managedFields`. Text from the cluster and external commands is
 sanitized to prevent terminal control sequences from executing. The trace
 command and kubectl still run with the user's normal environment and
 credentials; avoid placing credentials directly in custom command arguments.
+
+The overview does not list Secret values. A Secret that an XR references is listed by
+metadata only (`PartialObjectMetadataList`), so `data` and `stringData` never reach the
+process, and its metadata is rebuilt from a whitelist that drops every annotation except
+`crossplane.io/*`. That removes `kubectl.kubernetes.io/last-applied-configuration`, which can
+carry the applied manifest. Opening a Secret row's YAML or Describe still reads the live
+object, under the same RBAC rule as above.
 
 ## Network and Files
 

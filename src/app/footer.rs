@@ -52,6 +52,34 @@ pub(super) fn fit_hints(groups: &[Vec<Hint>], width: usize) -> String {
     format!(" {}", texts.join("  "))
 }
 
+/// The overview screen's footer. Like the trace footer, it never depends on the selection.
+pub(super) fn overview_footer_groups(read_only: bool) -> HintGroups {
+    let navigation = vec![hint("Left/Right:collapse/expand", 3), hint("Space:mark", 9)];
+    let discovery = vec![
+        hint("::command", 10),
+        hint("/:filter", 10),
+        hint("v:upgradable", 1),
+        hint("t:trace", 2),
+        hint("?:help", ESSENTIAL),
+    ];
+    let display = vec![
+        hint("d:describe", 10),
+        hint("y:YAML", 10),
+        hint("s:status", 4),
+        hint("E:events", 4),
+    ];
+    let mut groups = vec![navigation, discovery, display];
+    if !read_only {
+        groups.push(vec![
+            hint("a:mark upgradable", 6),
+            hint("u:upgrade", 7),
+            hint("p:pause", 8),
+            hint("f:reconcile", 5),
+        ]);
+    }
+    groups
+}
+
 pub(super) fn main_footer_groups(read_only: bool) -> HintGroups {
     let writable = !read_only;
     let navigation = vec![hint("Left/Right:collapse/expand", 6), hint("Space:mark", 6)];
@@ -128,14 +156,16 @@ pub(super) fn upgrade_footer_groups() -> HintGroups {
     vec![
         vec![
             hint("Space:mark", 9),
-            hint("a:mark-available", 6),
+            hint("a:mark upgradable", 8),
             hint("Enter:review", 9),
+            hint("u:review", 7),
             hint("Left/Right:collapse/expand", 3),
         ],
         vec![
-            hint("::command", 5),
-            hint("/:filter", 5),
-            hint("r:refresh", 4),
+            hint("::command", 6),
+            hint("/:filter", 6),
+            hint("v:upgradable", 1),
+            hint("r:refresh", 5),
             hint("?:help", ESSENTIAL),
             hint("Esc:back", ESSENTIAL),
         ],

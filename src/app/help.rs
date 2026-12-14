@@ -1,0 +1,187 @@
+/// Which screen the `?` help is for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HelpScreen {
+    Trace,
+    Overview,
+    UpgradeView,
+}
+
+impl HelpScreen {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Trace => TRACE,
+            Self::Overview => OVERVIEW,
+            Self::UpgradeView => UPGRADE,
+        }
+    }
+}
+
+const TRACE: u8 = 1;
+const OVERVIEW: u8 = 2;
+const UPGRADE: u8 = 4;
+const ALL: u8 = TRACE | OVERVIEW | UPGRADE;
+
+/// One help line and the screens it belongs on. A key whose meaning differs between
+/// screens has one entry per wording. Group headings and blank lines apply everywhere, so
+/// every screen keeps the same seven groups.
+struct HelpEntry {
+    on: u8,
+    line: &'static str,
+}
+
+const fn entry(on: u8, line: &'static str) -> HelpEntry {
+    HelpEntry { on, line }
+}
+
+const HELP: &[HelpEntry] = &[
+    entry(ALL, "Move and expand"),
+    entry(ALL, "  j/k, Up/Down      move selection"),
+    entry(
+        ALL,
+        "  PgUp/PgDn         move one page (also Ctrl+K / Ctrl+J)",
+    ),
+    entry(ALL, "  g/G, Home/End     first / last resource"),
+    entry(ALL, "  Right             expand or select first child"),
+    entry(ALL, "  Left              collapse or select parent"),
+    entry(
+        TRACE | UPGRADE,
+        "  [                 collapse all below the root",
+    ),
+    entry(TRACE | UPGRADE, "  ]                 expand all"),
+    entry(
+        OVERVIEW,
+        "  [                 less expanded (all, default, groups)",
+    ),
+    entry(
+        OVERVIEW,
+        "  ]                 more expanded (groups, default, all)",
+    ),
+    entry(ALL, "  Mouse wheel       scroll vertically"),
+    entry(ALL, ""),
+    entry(ALL, "Columns"),
+    entry(ALL, "  h/l               scroll columns"),
+    entry(ALL, "  Shift+Left/Right  scroll columns"),
+    entry(ALL, "  Thumbwheel        scroll columns over tree"),
+    entry(ALL, "  Shift+wheel       scroll columns over tree"),
+    entry(ALL, "  L (Shift+L)       toggle logical name column"),
+    entry(ALL, "  X (Shift+X)       toggle external name column"),
+    entry(ALL, "  M (Shift+M)       toggle management policies column"),
+    entry(ALL, ""),
+    entry(ALL, "Find and filter"),
+    entry(ALL, "  :                 open command palette"),
+    entry(
+        ALL,
+        "  /                 filter tree (live; Enter keeps, Esc restores)",
+    ),
+    entry(ALL, "  Ctrl+F            find text (live)"),
+    entry(ALL, "  n / N             next / previous match"),
+    entry(
+        OVERVIEW | UPGRADE,
+        "  v                 show only resources with upgrades",
+    ),
+    entry(
+        TRACE,
+        "  Esc               clear marks, then find, text filter, kind, and health; in a trace opened from the overview, then go back to it",
+    ),
+    entry(
+        OVERVIEW,
+        "  Esc               clear marks, then find, text filter, kind, health, and upgradable filters",
+    ),
+    entry(
+        UPGRADE,
+        "  Esc               clear marks, then the upgradable filter, then leave the upgrade view",
+    ),
+    entry(ALL, ""),
+    entry(ALL, "View"),
+    entry(
+        TRACE | OVERVIEW,
+        "  Enter             problem details (full status when deleting)",
+    ),
+    entry(
+        UPGRADE,
+        "  Enter             review upgrades for the marked or highlighted rows",
+    ),
+    entry(
+        OVERVIEW,
+        "  t                 open the trace of the highlighted XR",
+    ),
+    entry(
+        ALL,
+        "  d / y / s / E     describe / live YAML / status / events",
+    ),
+    entry(
+        ALL,
+        "  i / I             inspect Composition / XRD (Tab or Shift+Tab switches)",
+    ),
+    entry(ALL, "  c                 copy resource identifier"),
+    entry(ALL, ""),
+    entry(ALL, "Mark and change"),
+    entry(
+        TRACE | OVERVIEW,
+        "  Space             mark / unmark resource for bulk actions",
+    ),
+    entry(
+        UPGRADE,
+        "  Space             mark / unmark a resource that has an upgrade",
+    ),
+    entry(
+        OVERVIEW | UPGRADE,
+        "  a                 mark every visible upgradable resource",
+    ),
+    entry(
+        OVERVIEW | UPGRADE,
+        "  u                 review upgrades for the marked or highlighted rows",
+    ),
+    entry(
+        TRACE | OVERVIEW,
+        "  p                 pause / unpause resource (or marked resources)",
+    ),
+    entry(
+        TRACE | OVERVIEW,
+        "  f                 request immediate reconcile (or marked)",
+    ),
+    entry(
+        TRACE,
+        "  Ctrl+D            delete resource (or marked resources)",
+    ),
+    entry(
+        TRACE,
+        "  Ctrl+X            select finalizers to remove (from marked)",
+    ),
+    entry(TRACE, "  e                 kubectl edit"),
+    entry(ALL, ""),
+    entry(ALL, "Palette commands"),
+    entry(ALL, "  :clear            clear kind filter"),
+    entry(ALL, "  :exclude          exclude resource kinds"),
+    entry(ALL, "  :health           filter by resource health"),
+    entry(OVERVIEW, "  :ctx              switch kube context"),
+    entry(OVERVIEW, "  :scope            change the API group scope"),
+    entry(
+        OVERVIEW,
+        "  :skipped          list kinds the last load left out",
+    ),
+    entry(
+        OVERVIEW | UPGRADE,
+        "  :upgradable       toggle upgradable filter (v)",
+    ),
+    entry(ALL, "  :composition      inspect the Composition (also i)"),
+    entry(ALL, "  :xrd              inspect the XRD (also I)"),
+    entry(TRACE, "  :upgrade          open the revision upgrade view"),
+    entry(ALL, "  :skin             choose theme"),
+    entry(ALL, "  :reload           reload configuration"),
+    entry(ALL, "  :quit             exit xpdelve"),
+    entry(ALL, ""),
+    entry(ALL, "Session"),
+    entry(ALL, "  r                 refresh now"),
+    entry(ALL, "  P                 pause automatic refresh"),
+    entry(ALL, "  ?                 show help"),
+    entry(ALL, "  q / Ctrl+C        quit"),
+];
+
+/// The help lines for `screen`, in order.
+pub(super) fn help_lines(screen: HelpScreen) -> Vec<&'static str> {
+    HELP.iter()
+        .filter(|entry| entry.on & screen.bit() != 0)
+        .map(|entry| entry.line)
+        .collect()
+}

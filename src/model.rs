@@ -21,6 +21,11 @@ pub struct TraceNode {
     pub error: Option<Value>,
     #[serde(default)]
     pub children: Vec<TraceNode>,
+    /// Whether this is a composite resource, when the producer knows. The overview forest
+    /// does, from which list each object came. Trace JSON does not carry it, so `None`
+    /// falls back to `spec.compositionRef`.
+    #[serde(skip)]
+    pub composite: Option<bool>,
 }
 
 #[derive(Clone, Debug, Eq)]
@@ -72,6 +77,13 @@ pub enum HealthFilter {
     Healthy,
 }
 
+/// Whether collapsed rows hide their children. A text, health, or upgradable filter keeps
+/// matches with their ancestors and ignores collapse state, so then it does not. The kind
+/// filter does not count.
+pub fn collapse_applies(text_filter: bool, health: HealthFilter, upgradable: bool) -> bool {
+    !text_filter && health == HealthFilter::All && !upgradable
+}
+
 impl HealthFilter {
     pub fn matches(self, health: Health) -> bool {
         match self {
@@ -98,11 +110,22 @@ struct ConditionProjection<'a> {
     synced_condition: ConditionView<'a>,
     package: bool,
     package_revision: bool,
+    /// Crossplane keeps `Synced=False` with reason `ReconcilePaused` until its next
+    /// reconcile after an unpause. That is a transition, not a failure.
+    resuming: bool,
+}
+
+/// Header rows are synthetic: they have no object or UID and are never actionable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NodeRole {
+    Resource,
+    Header,
 }
 
 #[derive(Clone, Debug)]
 pub struct ProjectedNode {
     pub identity: Identity,
+    pub role: NodeRole,
     pub resource_kind: ResourceKind,
     pub uid: Option<String>,
     pub depth: usize,
@@ -118,6 +141,9 @@ pub struct ProjectedNode {
     pub synced_last: Option<String>,
     pub paused: bool,
     pub is_package: bool,
+    composite: bool,
+    /// The object has a Ready or Synced condition, true or not.
+    reports_conditions: bool,
     pub package: Option<String>,
     pub version: Option<String>,
     pub state: Option<String>,
@@ -130,6 +156,13 @@ pub struct ProjectedNode {
 }
 
 impl ProjectedNode {
+    /// An XR rather than a managed resource. The overview knows this from the list the object
+    /// came from, a trace infers it from the Composition reference. Header rows are never
+    /// composite.
+    pub fn is_composite(&self) -> bool {
+        self.role == NodeRole::Resource && self.composite
+    }
+
     /// `lowered` must already be lowercase.
     pub fn matches_text(&self, lowered: &str) -> bool {
         self.search_text.contains(lowered)
@@ -192,6 +225,17 @@ impl Identity {
     }
 }
 
+impl Health {
+    fn severity(self) -> u8 {
+        match self {
+            Self::Healthy => 0,
+            Self::Unknown => 1,
+            Self::Warning => 2,
+            Self::Unhealthy => 3,
+        }
+    }
+}
+
 impl fmt::Display for ResourceKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_kind(formatter, &self.kind, &self.group)
@@ -215,7 +259,58 @@ impl Snapshot {
     pub fn project(root: TraceNode) -> Result<Self, ModelError> {
         let mut nodes = Vec::new();
         project_node(root, None, 0, true, "root", &mut nodes)?;
+        Self::index(nodes)
+    }
 
+    /// Roots are grouped under one synthetic header per kind, ordered by kind then group.
+    pub fn project_forest(roots: Vec<TraceNode>) -> Result<Self, ModelError> {
+        let mut groups: Vec<(ResourceKind, Vec<(usize, TraceNode)>)> = Vec::new();
+        for (position, root) in roots.into_iter().enumerate() {
+            let kind = identity(&root.object, &format!("roots[{position}]"))?.resource_kind();
+            match groups.iter_mut().find(|(existing, _)| *existing == kind) {
+                Some((_, members)) => members.push((position, root)),
+                None => groups.push((kind, vec![(position, root)])),
+            }
+        }
+        groups
+            .sort_by_cached_key(|(kind, _)| (kind.kind.to_lowercase(), kind.group.to_lowercase()));
+
+        let mut nodes = Vec::new();
+        let mut headers = Vec::new();
+        let group_count = groups.len();
+        for (group_index, (kind, members)) in groups.into_iter().enumerate() {
+            let header = nodes.len();
+            headers.push(header);
+            nodes.push(header_node(
+                &kind,
+                members.len(),
+                group_index + 1 == group_count,
+            ));
+            let last = members.len() - 1;
+            for (member_index, (position, root)) in members.into_iter().enumerate() {
+                project_node(
+                    root,
+                    Some(header),
+                    1,
+                    member_index == last,
+                    &format!("roots[{position}]"),
+                    &mut nodes,
+                )?;
+            }
+        }
+        settle_conditionless_health(&mut nodes);
+        for (position, &header) in headers.iter().enumerate() {
+            let end = headers.get(position + 1).copied().unwrap_or(nodes.len());
+            nodes[header].health = nodes[header + 1..end]
+                .iter()
+                .map(|node| node.health)
+                .max_by_key(|health| health.severity())
+                .unwrap_or(Health::Unknown);
+        }
+        Self::index(nodes)
+    }
+
+    fn index(nodes: Vec<ProjectedNode>) -> Result<Self, ModelError> {
         let mut by_identity = HashMap::with_capacity(nodes.len());
         for (index, node) in nodes.iter().enumerate() {
             if by_identity.insert(node.identity.clone(), index).is_some() {
@@ -236,6 +331,7 @@ impl Snapshot {
         filter: Option<&str>,
         kind: Option<&ResourceKind>,
         health: HealthFilter,
+        upgradable: Option<&[bool]>,
     ) -> Vec<usize> {
         let query = filter
             .map(str::trim)
@@ -243,7 +339,10 @@ impl Snapshot {
             .map(str::to_lowercase);
         let query = query.as_deref().map(NodeQuery::parse);
         let health_filtering = health != HealthFilter::All;
-        let filtering = query.is_some() || health_filtering;
+        // Like the health filter, an upgrade predicate keeps matching nodes and their
+        // ancestors. `upgradable[index]` says whether node `index` is a direct match.
+        let retaining = health_filtering || upgradable.is_some();
+        let filtering = !collapse_applies(query.is_some(), health, upgradable.is_some());
         let kind_matches =
             |node: &ProjectedNode| kind.is_none_or(|kind| &node.resource_kind == kind);
 
@@ -253,7 +352,8 @@ impl Snapshot {
             for (index, node) in self.nodes.iter().enumerate() {
                 let direct = query.is_none_or(|query| query.matches(node))
                     && kind_matches(node)
-                    && health.matches(node.health);
+                    && health.matches(node.health)
+                    && upgradable.is_none_or(|flags| flags.get(index).copied().unwrap_or(false));
                 if !direct {
                     continue;
                 }
@@ -282,7 +382,7 @@ impl Snapshot {
             if !filtering && collapsed.contains(&node.identity) {
                 hidden_depth = Some(node.depth);
             }
-            if health_filtering {
+            if retaining {
                 if retained[index] {
                     visible.push(index);
                 }
@@ -297,8 +397,34 @@ impl Snapshot {
     }
 }
 
+/// The overview's health for resources that report neither `Ready` nor `Synced`. Such an
+/// object is `Healthy` (status `-`), because nothing says it is wrong, unless it is expected
+/// to report: it is a composite, it has `spec.providerConfigRef` (a managed resource), or
+/// another object of its kind reports a condition, so this one lacking them is a signal.
+/// Those stay `Unknown`. A trace never calls this, so it keeps `Unknown` for all of them.
+fn settle_conditionless_health(nodes: &mut [ProjectedNode]) {
+    let reporting_kinds: HashSet<ResourceKind> = nodes
+        .iter()
+        .filter(|node| node.role == NodeRole::Resource && node.reports_conditions)
+        .map(|node| node.resource_kind.clone())
+        .collect();
+    for node in nodes {
+        let expected = node.composite
+            || node.object.pointer("/spec/providerConfigRef").is_some()
+            || reporting_kinds.contains(&node.resource_kind);
+        if node.role == NodeRole::Resource
+            && !node.reports_conditions
+            && !node.is_package
+            && node.health == Health::Unknown
+            && !expected
+        {
+            node.health = Health::Healthy;
+        }
+    }
+}
+
 fn project_node(
-    node: TraceNode,
+    mut node: TraceNode,
     parent: Option<usize>,
     depth: usize,
     is_last_child: bool,
@@ -306,6 +432,81 @@ fn project_node(
     projected: &mut Vec<ProjectedNode>,
 ) -> Result<(), ModelError> {
     let identity = identity(&node.object, path)?;
+    let children = std::mem::take(&mut node.children);
+    let child_count = children.len();
+    let index = projected.len();
+    projected.push(resource_node(
+        node,
+        identity,
+        parent,
+        depth,
+        is_last_child,
+        child_count,
+    ));
+
+    let last = child_count.saturating_sub(1);
+    for (child_index, child) in children.into_iter().enumerate() {
+        project_node(
+            child,
+            Some(index),
+            depth + 1,
+            child_index == last,
+            &format!("{path}.children[{child_index}]"),
+            projected,
+        )?;
+    }
+    Ok(())
+}
+
+fn header_node(kind: &ResourceKind, child_count: usize, is_last_child: bool) -> ProjectedNode {
+    let identity = Identity {
+        group: kind.group.clone(),
+        version: String::new(),
+        kind: kind.kind.clone(),
+        namespace: None,
+        name: String::new(),
+    };
+    let search_text = kind.to_string().to_lowercase();
+    ProjectedNode {
+        role: NodeRole::Header,
+        resource_kind: kind.clone(),
+        uid: None,
+        depth: 0,
+        parent: None,
+        is_last_child,
+        child_count,
+        health: Health::Unknown,
+        status: String::new(),
+        status_details: None,
+        ready: None,
+        synced: None,
+        ready_last: None,
+        synced_last: None,
+        paused: false,
+        is_package: false,
+        composite: false,
+        reports_conditions: false,
+        package: None,
+        version: None,
+        state: None,
+        object: Arc::new(Value::Null),
+        status_offset: search_text.len(),
+        kind_lower: identity.kind.to_lowercase(),
+        group_lower: identity.group.to_lowercase(),
+        namespace_lower: String::new(),
+        search_text,
+        identity,
+    }
+}
+
+fn resource_node(
+    node: TraceNode,
+    identity: Identity,
+    parent: Option<usize>,
+    depth: usize,
+    is_last_child: bool,
+    child_count: usize,
+) -> ProjectedNode {
     let uid = pointer_string(&node.object, "/metadata/uid");
     let paused = node
         .object
@@ -336,6 +537,13 @@ fn project_node(
     let ready = state_bool(ready_state);
     let synced = state_bool(synced_state);
     let trace_error = node.error.as_ref().map(error_text);
+    let resuming = !paused
+        && !package_kind
+        && synced_state == ConditionState::False
+        && synced_condition.has_reason_exactly("ReconcilePaused")
+        && matches!(ready_state, ConditionState::True | ConditionState::Missing)
+        && !relevant_reason_is(ready_condition, synced_condition, "Warning")
+        && !relevant_reason_is(ready_condition, synced_condition, "Unknown");
     let projection = ConditionProjection {
         ready: ready_state,
         synced: synced_state,
@@ -343,6 +551,7 @@ fn project_node(
         synced_condition,
         package: package_kind,
         package_revision,
+        resuming,
     };
     let status = status_text(&node.object, node.error.as_ref(), projection);
     let status_details = status_details(
@@ -362,7 +571,7 @@ fn project_node(
         Health::Unhealthy
     } else if relevant_reason_is(ready_condition, synced_condition, "Warning") {
         Health::Warning
-    } else if relevant_reason_is(ready_condition, synced_condition, "Unknown") {
+    } else if resuming || relevant_reason_is(ready_condition, synced_condition, "Unknown") {
         Health::Unknown
     } else {
         resource_health(ready_state, synced_state, package_kind, package_revision)
@@ -376,8 +585,6 @@ fn project_node(
     };
     let (package, version) =
         package_reference.map_or((None, None), |reference| split_image_reference(&reference));
-    let child_count = node.children.len();
-    let index = projected.len();
     let resource_kind = identity.resource_kind();
     let (search_text, status_offset) = search_text(&identity, &status, status_details.as_deref());
     let kind_lower = identity.kind.to_lowercase();
@@ -387,8 +594,9 @@ fn project_node(
         .as_deref()
         .unwrap_or_default()
         .to_lowercase();
-    projected.push(ProjectedNode {
+    ProjectedNode {
         identity,
+        role: NodeRole::Resource,
         resource_kind,
         uid,
         depth,
@@ -404,6 +612,11 @@ fn project_node(
         synced_last: synced_condition.transition(),
         paused,
         is_package: package_kind,
+        composite: node
+            .composite
+            .unwrap_or_else(|| crate::inspect::is_composite(&node.object)),
+        reports_conditions: ready_state != ConditionState::Missing
+            || synced_state != ConditionState::Missing,
         package,
         version,
         state: pointer_string(&node.object, "/spec/desiredState"),
@@ -413,20 +626,7 @@ fn project_node(
         kind_lower,
         group_lower,
         namespace_lower,
-    });
-
-    let last = child_count.saturating_sub(1);
-    for (child_index, child) in node.children.into_iter().enumerate() {
-        project_node(
-            child,
-            Some(index),
-            depth + 1,
-            child_index == last,
-            &format!("{path}.children[{child_index}]"),
-            projected,
-        )?;
     }
-    Ok(())
 }
 
 fn identity(object: &Value, path: &str) -> Result<Identity, ModelError> {
@@ -535,6 +735,13 @@ impl<'a> ConditionView<'a> {
             .and_then(|condition| condition.get("reason"))
             .and_then(Value::as_str)
             .is_some_and(|reason| reason.eq_ignore_ascii_case(expected))
+    }
+
+    fn has_reason_exactly(self, expected: &str) -> bool {
+        self.0
+            .and_then(|condition| condition.get("reason"))
+            .and_then(Value::as_str)
+            == Some(expected)
     }
 
     fn inner(self) -> Option<&'a Value> {
@@ -653,6 +860,9 @@ fn problem_status(projection: ConditionProjection<'_>) -> Option<&'static str> {
         "Unknown",
     ) {
         return Some("Unknown");
+    }
+    if projection.resuming {
+        return Some("Resuming");
     }
     // Revisions derive health from RevisionHealthy (or legacy Healthy), not Installed.
     let synced = if projection.package_revision {
