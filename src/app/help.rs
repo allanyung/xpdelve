@@ -76,6 +76,10 @@ const HELP: &[HelpEntry] = &[
     entry(ALL, "  Ctrl+F            find text (live)"),
     entry(ALL, "  n / N             next / previous match"),
     entry(
+        ALL,
+        "  H (Shift+H)       cycle health filter (all, unhealthy, healthy)",
+    ),
+    entry(
         OVERVIEW | UPGRADE,
         "  v                 show only resources with upgrades",
     ),

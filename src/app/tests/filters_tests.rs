@@ -563,3 +563,69 @@ fn kind_header_rows_show_group_and_count_bold_in_group_colour_with_blank_cells()
             .contains(Modifier::BOLD)
     );
 }
+
+#[test]
+fn shift_h_cycles_the_health_filter_with_wraparound_on_both_screens() {
+    let area = Rect::new(0, 0, 100, 20);
+    for mut app in [app(), overview_app()] {
+        let seen: Vec<_> = (0..4)
+            .map(|_| {
+                shift(&mut app, 'H', area);
+                (app.health_filter, app.status.clone())
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (HealthFilter::Unhealthy, "Health filter: Unhealthy".into()),
+                (HealthFilter::Healthy, "Health filter: Healthy".into()),
+                (HealthFilter::All, "Health filter: All".into()),
+                (HealthFilter::Unhealthy, "Health filter: Unhealthy".into()),
+            ]
+        );
+        press(&mut app, KeyCode::Char('H'), area);
+        assert_eq!(app.health_filter, HealthFilter::Healthy);
+        press(&mut app, KeyCode::Esc, area);
+        assert_eq!(app.health_filter, HealthFilter::All);
+    }
+}
+
+#[test]
+fn shift_h_is_text_in_prompts_and_ignored_by_help_and_modals() {
+    let mut app = app();
+    let area = Rect::new(0, 0, 100, 20);
+    for (key, modifiers) in [
+        ('/', KeyModifiers::NONE),
+        ('f', KeyModifiers::CONTROL),
+        (':', KeyModifiers::NONE),
+    ] {
+        app.handle_key(KeyEvent::new(KeyCode::Char(key), modifiers), area);
+        shift(&mut app, 'H', area);
+        assert_eq!(app.health_filter, HealthFilter::All);
+        assert_eq!(app.input, "H");
+        press(&mut app, KeyCode::Esc, area);
+    }
+    press(&mut app, KeyCode::Char('?'), area);
+    shift(&mut app, 'H', area);
+    assert_eq!(app.health_filter, HealthFilter::All);
+    assert_eq!(app.mode, InputMode::Help);
+    press(&mut app, KeyCode::Esc, area);
+
+    app.modal = Some(Modal::HealthPicker { selected: 0 });
+    shift(&mut app, 'H', area);
+    assert_eq!(app.health_filter, HealthFilter::All);
+    assert!(matches!(app.modal, Some(Modal::HealthPicker { .. })));
+}
+
+#[test]
+fn the_health_picker_reports_the_same_status_as_shift_h() {
+    let mut app = app();
+    let area = Rect::new(0, 0, 100, 20);
+    app.set_selection(1);
+    app.execute_palette_action(PaletteAction::OpenHealthPicker);
+    press(&mut app, KeyCode::Down, area);
+    press(&mut app, KeyCode::Enter, area);
+    assert_eq!(app.health_filter, HealthFilter::Unhealthy);
+    assert_eq!(app.status, "Health filter: Unhealthy");
+    assert!(app.modal.is_none());
+}

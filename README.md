@@ -243,6 +243,7 @@ All three optional columns are hidden by default.
 | `/` | Filter the tree (applies and highlights as you type; `Esc` restores the previous value) |
 | `Ctrl+F` | Find in the tree (applies and highlights as you type; `Esc` restores the previous value) |
 | `n`/`N` | Next or previous match |
+| `H` (Shift+H) | Cycle the health filter: all, unhealthy, healthy (same as `:health`); overview and trace |
 | `v` | Overview and trace upgrade view: show only resources with an upgrade available, plus their ancestors (toggle) |
 | `Esc` | Clear marks, then filters (including `v`); in a trace opened from the overview, then return to the overview |
 
@@ -365,7 +366,9 @@ resource, `Unhealthy` to show only resources requiring attention (including
 warning and unknown states), or `Healthy` to show only resources without problems.
 Matching resources retain their ancestor paths for tree context. The health filter
 combines with text and kind filters and remains active across trace refreshes.
-Press Esc from the main view to clear the health filter along with kind, text,
+Press `H` (Shift+H) to cycle the same filter without the picker. On the overview,
+the Health row of the summary panel then adds `showing Unhealthy` or
+`showing Healthy`. Press Esc from the main view to clear the health filter along with kind, text,
 and find filters.
 
 See [the full keybinding and filtering guide](docs/keys.md) for palette controls
