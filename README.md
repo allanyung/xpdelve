@@ -5,21 +5,28 @@ arguments to see every composite resource on the cluster in one overview, then
 open any of them as a resource trace. The trace invokes
 `crossplane resource trace -o json`, projects the result into an interactive
 tree, and keeps the current tree usable while refresh work runs in the
-background. The overview is read through the Kubernetes API and needs no Crossplane
-CLI.
+background. The overview is read through the Kubernetes API and needs no
+Crossplane CLI.
 
-The project is an opinionated Rust successor to
+The project started as an opinionated Rust successor to
 [`xpdig`](https://github.com/brunoluiz/xpdig), with an architecture influenced
 by [`sofka`](https://github.com/nklmilojevic/sofka). Portions are adapted from
 both projects under Apache-2.0; see [`NOTICE`](NOTICE) for detailed provenance.
+
+It has since grown from a trace viewer into an operations tool for Crossplane
+clusters. It browses every composite and managed resource on a cluster, shows
+which composites are behind on their Composition revision, upgrades or pauses
+them in bulk, and switches between kube contexts and API-group scopes without
+leaving the terminal.
 
 ![xpdelve demo](docs/assets/xpdelve.gif)
 
 ## Status
 
-xpdelve provides a cluster-wide overview of composite resources, live trace
-browsing, resilient refresh, tree find/filter, native Kubernetes inspection and
-mutations, and kubectl-backed Describe and Edit workflows.
+xpdelve provides a cluster-wide overview of composite and managed resources with
+revision drift and health, bulk revision upgrades, pause and reconcile, live
+trace browsing, resilient refresh, tree find/filter, native Kubernetes
+inspection and mutations, and kubectl-backed Describe and Edit workflows.
 
 ## Installation
 
@@ -118,51 +125,50 @@ generated with `xpdelve completion SHELL`.
 
 ### Overview
 
-The overview lists every composite resource (XR) on the cluster in a tree, with
-the managed resources each XR composes under it (`Usage` and `ClusterUsage`
-objects are left out). XRs that no other XR references are roots. Nested XRs and
-managed resources hang under the XR that references them, and a resource
-referenced by several parents appears once. Roots are grouped under a header row
-for each kind. Groups and root XRs start expanded, and nested XRs start
-collapsed. The summary panel above the table reports the scope, counts, available
-upgrades, health, and paused XRs, and the top line shows the kube context.
+The overview lists the composite resources (XRs) on the cluster as a tree. Each
+XR has the managed resources it composes beneath it (`Usage` and `ClusterUsage`
+objects are left out). XRs that no other XR references are roots, grouped under a
+header row for each kind. A resource referenced by several parents appears once.
+Groups and root XRs start expanded and nested XRs start collapsed. The summary
+panel reports the scope, counts, available upgrades, health, and paused XRs, and
+the top line shows the kube context. The `NAMESPACE`, `UPGRADE`, `CURRENT`,
+`LATEST`, and `COMPOSITION` columns show which XRs have a newer Composition
+revision.
 
-xpdelve finds the XR types through API discovery, lists them across all
-namespaces, then lists every kind of managed resource that those XRs reference,
-and refreshes every 30 seconds. Each refresh therefore reads every referenced
-managed resource kind. `r` refreshes now, `P` pauses automatic refresh, and
-`--no-watch` turns it off. A kind you cannot list is skipped, and a marker on the
-Resources row of the summary panel counts it. `:skipped` lists them with the reasons. The table adds `NAMESPACE`, `UPGRADE`,
-`CURRENT`, `LATEST`, and `COMPOSITION` columns so you can see which XRs have a
-newer Composition revision.
+xpdelve reads the overview through API discovery and refreshes it every 30
+seconds. Each refresh lists the XR types in the [scope](#overview-scope) and the
+managed kinds those XRs reference. Secrets are listed by metadata only. `r`
+refreshes now, `P` pauses automatic refresh, and `--no-watch` turns it off. A kind
+you cannot list is skipped, a marker on the Resources row counts it, and
+`:skipped` lists the reasons. `:ctx` switches the kube context, and `:scope`
+changes the scope while xpdelve runs.
 
-Press Enter on a resource to see its problem details. Press `t` on an XR to open
-its trace, which needs the Crossplane CLI. Press Esc in that trace, after any
-marks and filters are cleared, to return to the overview. In the overview, `Space` marks, `a` marks every visible XR with an upgrade,
-`u` reviews upgrades, `p` pauses or unpauses, and `f` requests a reconcile; `p` and `f` ask first when
-marked resources are hidden by a filter or a collapsed row. Upgrades use the same guarded
-patch as the trace's upgrade view. Delete, finalizer removal, edit, and
-`:upgrade` are available only in a trace. See [docs/keys.md](docs/keys.md#overview)
-for the full guide.
+Enter shows a resource's problem details. `t` on an XR opens its trace, which
+needs the Crossplane CLI, and Esc returns to the overview once marks and filters
+are clear. `Space` marks, `a` marks every visible XR with an upgrade, `u` reviews
+upgrades, `p` pauses or unpauses, and `f` requests a reconcile. `p` and `f` ask
+first when marked resources are hidden by a filter or a collapsed row. Upgrades
+use the same guarded patch as the trace's upgrade view. Delete, finalizer
+removal, edit, and `:upgrade` work only in a trace. See
+[docs/keys.md](docs/keys.md#overview) for the full guide.
 
 #### Overview scope
 
-By default the overview shows every API group. Limit the roots with `--scope`
-or the configuration file:
-
-```console
-xpdelve --scope example.org --scope platform.example.org
-```
+By default the overview shows every API group. Limit it with `--scope`, which you
+can repeat, or with the configuration file:
 
 ```toml
 [overview]
-scope = ["example.org", "platform.example.org"]
+scope = ["apples.example.org", "oranges.example.org"]
 ```
 
-Each entry matches the group and all of its subgroups, so `example.org` also covers
-`team.example.org` but not `notexample.org`. `*` means no limit. The flag
+Each entry matches the group and all of its subgroups, so `example.org` also
+covers `bananas.example.org` but not `notexample.org`. `*` means no limit. The flag
 replaces the configured list, and it is an error with a resource or a utility
-command. Nested XRs from other groups still appear under an included root. See
+command. Only the XR types in scope, and the nested XR types they reference, are
+fetched, so a narrow scope also makes each refresh cheaper. Nested XRs from other
+groups still appear under an included root, and an XR in scope that sits under an
+XR outside the scope appears as a root. See
 [overview configuration](docs/configuration.md#overview).
 
 ### Trace header
@@ -400,7 +406,9 @@ use UID and resource-version server preconditions; patches test UID and
 resourceVersion atomically. Untrusted cluster text is sanitized before terminal
 rendering. Secret values are displayed as returned by the API; Kubernetes RBAC
 is the access boundary. Use `--readonly` to disable mutations.
-Overview discovery and listing only read. Header rows in the overview tree are never a mutation target.
+Overview discovery and listing only read, and Secrets are listed by metadata only,
+so their values are never bulk fetched. Header rows in the overview tree are never
+a mutation target.
 
 xpdelve makes one outbound request, to the GitHub releases API, at most once a
 day to look for a newer release; it sends no cluster data. Disable it with

@@ -13,15 +13,13 @@ use crate::overview::{
 
 const KUBERNETES_UNAVAILABLE: &str = "Kubernetes client is unavailable";
 
-const TRACE_EXECUTABLE_HINT: &str = "install the Crossplane CLI or configure trace.program";
-
 /// Fails with the install hint when the Crossplane CLI cannot be started.
 pub(super) fn ensure_trace_executable(program: &str) -> Result<()> {
     if trace::executable_available(program).unwrap_or(false) {
         Ok(())
     } else {
         Err(anyhow!(
-            "trace executable {program:?} was not found in PATH; {TRACE_EXECUTABLE_HINT}"
+            "trace executable {program:?} was not found in PATH; install the Crossplane CLI or configure trace.program"
         ))
     }
 }
@@ -328,7 +326,7 @@ async fn handle_ui_action(
             if context.is_some() {
                 cli.context = context;
             }
-            connect_kubernetes(&cli, epoch, connect_policy(&Mode::Overview), sender);
+            connect_kubernetes(&cli, epoch, Some(crate::overview::CONNECT_TIMEOUT), sender);
         }
         action => start_action(app, action, sender, cli),
     }
@@ -399,7 +397,7 @@ fn connect_context(cli: &Cli, epoch: u64, context: String, sender: &mpsc::Sender
     let sender = sender.clone();
     tokio::spawn(async move {
         let result = crate::overview::connect_within(
-            connect_policy(&Mode::Overview),
+            Some(crate::overview::CONNECT_TIMEOUT),
             Kubernetes::connect(kubeconfig.as_deref(), Some(&context)),
         )
         .await

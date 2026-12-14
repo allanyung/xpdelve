@@ -200,8 +200,6 @@ pub fn managed_kinds(
 /// exactly the objects that XRs reference, with about 70% of the objects.
 pub const MANAGED_LABEL_SELECTOR: Option<&str> = Some("crossplane.io/composite");
 
-pub const KIND_NOT_SERVED_REASON: &str = "kind not served";
-
 /// Reads the `/apis` `APIGroupDiscoveryList` (aggregated discovery v2). Malformed entries,
 /// including a group without a name, are skipped.
 pub fn parse_aggregated_discovery(list: &Value) -> Vec<DiscoveredResource> {

@@ -379,7 +379,6 @@ fn tree_horizontal_scroll_is_always_available() {
         app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT), area);
     }
     assert_eq!(app.resource_horizontal_scroll, 0);
-    // Unmodified arrows still navigate the tree.
     press(&mut app, KeyCode::Right, area);
     assert_eq!(app.selection.visible_index, 1);
     press(&mut app, KeyCode::Left, area);
@@ -930,7 +929,6 @@ fn clicking_a_checkbox_toggles_that_resource_without_moving_the_cursor() {
             );
         }
     };
-    // Without marks there is no checkbox column; the click only selects the row.
     click(&mut app, body.x + 1, body.y + 2);
     assert!(app.marked.is_empty());
     assert_eq!(app.selection.visible_index, 1);
@@ -947,7 +945,6 @@ fn clicking_a_checkbox_toggles_that_resource_without_moving_the_cursor() {
     click(&mut app, body.x + 1, body.y + 1);
     assert!(app.marked.is_empty());
 
-    // Outside the checkbox cells a click still just selects the row.
     key(&mut app, KeyCode::Char(' '));
     click(&mut app, body.x + 6, body.y + 2);
     assert_eq!(app.marked.len(), 1);
@@ -967,7 +964,6 @@ fn ctrl_j_and_ctrl_k_page_while_plain_j_and_k_move_one_row() {
     assert_eq!(app.selection.visible_index, 1);
     ctrl(&mut app, 'k', area);
     assert_eq!(app.selection.visible_index, 0);
-    // Ctrl+J is not Enter: no details or modal opens.
     assert!(app.modal.is_none());
 }
 

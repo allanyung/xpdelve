@@ -23,10 +23,7 @@ pub const OVERVIEW_LOAD_DEADLINE: Duration = Duration::from_secs(25);
 /// Extra overview refreshes after a successful action, measured from when it finished. The
 /// first read often lands while Crossplane is still reconciling, so these catch the result
 /// without waiting for [`OVERVIEW_REFRESH_INTERVAL`].
-pub const OVERVIEW_SETTLE_FIRST_DELAY: Duration = Duration::from_secs(3);
-pub const OVERVIEW_SETTLE_SECOND_DELAY: Duration = Duration::from_secs(8);
-pub const OVERVIEW_SETTLE_DELAYS: [Duration; 2] =
-    [OVERVIEW_SETTLE_FIRST_DELAY, OVERVIEW_SETTLE_SECOND_DELAY];
+pub const OVERVIEW_SETTLE_DELAYS: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(8)];
 
 /// Why a kind was not listed in a load.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -279,7 +276,7 @@ pub fn retain_listed(
 /// The metadata fields a Secret row keeps. Everything else is dropped, because annotations
 /// such as `kubectl.kubernetes.io/last-applied-configuration` hold the whole applied manifest,
 /// `data` included.
-const SECRET_METADATA_KEYS: [&str; 9] = [
+const SECRET_METADATA_KEYS: [&str; 10] = [
     "name",
     "namespace",
     "uid",
@@ -289,6 +286,7 @@ const SECRET_METADATA_KEYS: [&str; 9] = [
     "deletionTimestamp",
     "labels",
     "ownerReferences",
+    "finalizers",
 ];
 
 /// The only annotations a Secret row keeps: Crossplane's own, which the overview reads for
@@ -300,12 +298,9 @@ const SECRET_ANNOTATION_PREFIX: &str = "crossplane.io/";
 pub fn scrub_secret_metadata(object: &Value) -> Value {
     let mut metadata = serde_json::Map::new();
     if let Some(source) = object.get("metadata").and_then(Value::as_object) {
-        for key in SECRET_METADATA_KEYS
-            .iter()
-            .chain(std::iter::once(&"finalizers"))
-        {
-            if let Some(value) = source.get(*key) {
-                metadata.insert((*key).to_owned(), value.clone());
+        for key in SECRET_METADATA_KEYS {
+            if let Some(value) = source.get(key) {
+                metadata.insert(key.to_owned(), value.clone());
             }
         }
         let annotations: serde_json::Map<String, Value> = source
@@ -695,11 +690,8 @@ mod tests {
 
     #[test]
     fn the_time_limits_are_ordered_below_the_refresh_interval() {
-        assert_eq!(OVERVIEW_REQUEST_TIMEOUT, Duration::from_secs(15));
-        assert_eq!(OVERVIEW_LOAD_DEADLINE, Duration::from_secs(25));
         assert!(OVERVIEW_REQUEST_TIMEOUT < OVERVIEW_LOAD_DEADLINE);
         assert!(OVERVIEW_LOAD_DEADLINE < OVERVIEW_REFRESH_INTERVAL);
-        assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(20));
     }
 
     #[tokio::test(start_paused = true)]

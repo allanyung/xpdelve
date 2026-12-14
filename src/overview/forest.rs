@@ -27,9 +27,8 @@ pub(super) fn key_of(
     namespace: Option<&str>,
     name: Option<&str>,
 ) -> Option<Key> {
-    let group = api_version?.split_once('/').map_or("", |(group, _)| group);
     Some(Key {
-        group: group.to_owned(),
+        group: api_group(api_version?).to_owned(),
         kind: kind.filter(|value| !value.is_empty())?.to_owned(),
         namespace: namespace
             .filter(|value| !value.is_empty())
@@ -160,7 +159,7 @@ pub fn build_forest(xrs: Vec<Value>, managed: Vec<Value>, scope: &Scope) -> Fore
             .filter_map(|&child| built[child].take())
             .collect();
         built[node] = Some(TraceNode {
-            object: objects[node].take().unwrap_or(Value::Null),
+            object: objects[node].take().expect("each node is built once"),
             error: None,
             children: kids,
             composite: Some(is_xr[node]),

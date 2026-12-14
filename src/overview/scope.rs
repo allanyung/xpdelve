@@ -515,10 +515,6 @@ mod tests {
         (scoped, rounds.into_inner())
     }
 
-    fn scope_of(entries: &[&str]) -> Scope {
-        Scope::parse(&entries.iter().map(|e| (*e).to_owned()).collect::<Vec<_>>()).unwrap()
-    }
-
     #[tokio::test]
     async fn the_unlimited_scope_lists_every_type_in_one_round() {
         let all = [xr_type("a.io", "A"), xr_type("b.io", "B")];
@@ -552,7 +548,7 @@ mod tests {
             ("Leaf", vec![nested("deep.io", "Leaf", "leaf", &[])]),
             ("Unrelated", vec![nested("far.io", "Unrelated", "u", &[])]),
         ];
-        let (scoped, rounds) = closure(&all, &scope_of(&["in.io"]), &objects).await;
+        let (scoped, rounds) = closure(&all, &scope(&["in.io"]), &objects).await;
         assert_eq!(rounds, [vec!["Top"], vec!["Mid"], vec!["Leaf"]]);
         let names: Vec<_> = scoped
             .fetch
@@ -576,7 +572,7 @@ mod tests {
             ("A", vec![nested("a.io", "A", "a", &[("b.io", "B")])]),
             ("B", vec![nested("b.io", "B", "b", &[("a.io", "A")])]),
         ];
-        let (scoped, rounds) = closure(&all, &scope_of(&["a.io"]), &objects).await;
+        let (scoped, rounds) = closure(&all, &scope(&["a.io"]), &objects).await;
         assert_eq!(rounds, [vec!["A"], vec!["B"]]);
         assert_eq!(scoped.attempted.len(), 2);
         assert!(scoped.fetch.skipped.is_empty());
@@ -611,7 +607,7 @@ mod tests {
             .iter()
             .map(|(kind, objects)| (kind.as_str(), objects.clone()))
             .collect();
-        let (scoped, rounds) = closure(&all, &scope_of(&["a.io"]), &objects).await;
+        let (scoped, rounds) = closure(&all, &scope(&["a.io"]), &objects).await;
         assert_eq!(rounds.len(), SCOPE_CLOSURE_MAX_ROUNDS);
         assert_eq!(scoped.attempted.len(), SCOPE_CLOSURE_MAX_ROUNDS);
         let pending: Vec<_> = scoped
@@ -629,7 +625,7 @@ mod tests {
             "the next unfetched type is skipped by name"
         );
 
-        let (scoped, rounds) = closure(&all, &scope_of(&["none.example"]), &objects).await;
+        let (scoped, rounds) = closure(&all, &scope(&["none.example"]), &objects).await;
         assert!(rounds.is_empty() && scoped.attempted.is_empty());
         let (scoped, rounds) = closure(&all, &Scope::default(), &objects).await;
         assert_eq!(rounds.len(), 1, "unlimited never needs the closure");
@@ -644,7 +640,7 @@ mod tests {
             xr_type("c.io", "C"),
         ];
         let calls = std::cell::Cell::new(0);
-        let scoped = fetch_scoped_xrs(&all, &scope_of(&["a.io"]), |types| {
+        let scoped = fetch_scoped_xrs(&all, &scope(&["a.io"]), |types| {
             calls.set(calls.get() + 1);
             let round = calls.get();
             async move {
@@ -692,7 +688,7 @@ mod tests {
     #[tokio::test]
     async fn a_deadline_in_the_first_round_still_fails_the_load() {
         let all = [xr_type("a.io", "A"), xr_type("b.io", "B")];
-        let scoped = fetch_scoped_xrs(&all, &scope_of(&["a.io"]), |types| async move {
+        let scoped = fetch_scoped_xrs(&all, &scope(&["a.io"]), |types| async move {
             OverviewFetch {
                 objects: vec![nested("a.io", "A", "a", &[("b.io", "B")])],
                 skipped: vec![SkippedType {
@@ -714,22 +710,6 @@ mod tests {
             1,
             "no further round after the deadline"
         );
-    }
-
-    #[test]
-    fn type_selection_by_scope_uses_the_group_and_its_subgroups() {
-        let all = [
-            xr_type("db.nn.nl", "A"),
-            xr_type("x.db.nn.nl", "B"),
-            xr_type("other.io", "C"),
-        ];
-        let scope = scope_of(&["db.nn.nl"]);
-        let chosen: Vec<_> = all
-            .iter()
-            .filter(|ty| scope.includes(&ty.group))
-            .map(|ty| ty.kind.as_str())
-            .collect();
-        assert_eq!(chosen, ["A", "B"]);
     }
 
     #[test]

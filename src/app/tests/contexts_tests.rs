@@ -114,7 +114,6 @@ fn context_menu_mutations_respect_read_only() {
         open_context_menu(&mut app, false);
         assert!(click_context_item(&mut app, area, item).is_none());
         assert!(app.status.contains(message), "{}", app.status);
-        // Inspection items stay available.
         open_context_menu(&mut app, false);
         assert!(matches!(
             click_context_item(&mut app, area, 0),

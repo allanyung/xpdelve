@@ -189,14 +189,7 @@ impl Kubernetes {
     /// Connects with no time limit, so a slow credential plugin (SSO, device code) can finish.
     /// The overview bounds its own connects with `overview::connect_within`.
     pub async fn connect(kubeconfig: Option<&Path>, context: Option<&str>) -> Result<Arc<Self>> {
-        let context_name = resolved_context(
-            context,
-            match kubeconfig {
-                Some(path) => Kubeconfig::read_from(path).ok(),
-                None => Kubeconfig::read().ok(),
-            }
-            .as_ref(),
-        );
+        let context_name = resolve_context_name(kubeconfig, context);
         let options = KubeConfigOptions {
             context: context.map(str::to_owned),
             cluster: None,
@@ -1387,22 +1380,19 @@ pub(crate) mod fake {
             );
             let reply = (self.handler)(&uri, request.headers());
             Box::pin(async move {
-                match reply {
-                    Reply::Json(status, body) => Ok(http::Response::builder()
-                        .status(status)
-                        .header(http::header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                        .unwrap()),
+                let (status, body) = match reply {
+                    Reply::Json(status, body) => (status, body),
                     Reply::Delayed(pause, status, body) => {
                         tokio::time::sleep(pause).await;
-                        Ok(http::Response::builder()
-                            .status(status)
-                            .header(http::header::CONTENT_TYPE, "application/json")
-                            .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                            .unwrap())
+                        (status, body)
                     }
                     Reply::Hang => std::future::pending().await,
-                }
+                };
+                Ok(http::Response::builder()
+                    .status(status)
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap())
             })
         }
     }

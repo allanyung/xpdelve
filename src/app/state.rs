@@ -59,12 +59,6 @@ impl Change {
 }
 
 impl ActionKind {
-    /// Describe, YAML and events only read, so their results may be dropped when the
-    /// connection changed. Everything else is a mutation.
-    pub(super) fn reads_content(&self) -> bool {
-        self.view().is_some()
-    }
-
     pub(super) fn label(&self, count: usize) -> String {
         let label = match self {
             Self::Describe(identity) => return format!("Describe: {identity}"),
@@ -332,14 +326,14 @@ impl App {
         }
     }
 
-    /// Whether a finished action should be shown. A read-only content result belongs to the
-    /// connection it was issued on; a mutation always reports.
+    /// Whether a finished action should be shown. A read-only content result (describe, YAML,
+    /// events) belongs to the connection it was issued on; a mutation always reports.
     pub(super) fn accepts_action_result(
         &self,
         kind: &ActionKind,
         content: contexts::ContentEpoch,
     ) -> bool {
-        !kind.reads_content() || content == self.connection.content
+        kind.view().is_none() || content == self.connection.content
     }
 
     pub(super) fn open_palette(&mut self) {

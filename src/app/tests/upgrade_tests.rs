@@ -119,7 +119,6 @@ fn upgrade_review_applies_only_after_enter_and_respects_read_only() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
     with_full_revisions(&mut app);
-    // Nothing marked: the highlighted upgrade is reviewed.
     assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
     let Some(Modal::UpgradeReview { plans, .. }) = &app.modal else {
         panic!("expected review");
@@ -155,7 +154,6 @@ fn upgrade_view_blocks_other_mutations_and_exits_with_esc() {
     }
     ctrl(&mut app, 'd', Rect::new(0, 0, 100, 20));
     assert!(app.modal.is_none());
-    // Navigation and `r` still work.
     key(&mut app, KeyCode::Down);
     assert_eq!(app.selection.visible_index, 1);
     assert!(matches!(
@@ -356,11 +354,9 @@ fn upgrade_view_menu_has_only_inspection_and_upgrade_actions() {
     let rendered = render_to_string(&app, 100, 20);
     assert!(rendered.contains("Review upgrade"));
 
-    // Without an available upgrade (up to date) only inspection remains.
     app.modal = None;
     right_click(&mut app, area, 2);
     assert_eq!(menu_labels(&app), ["YAML", "Status", "Events", "Describe"]);
-    // The separator never dispatches anything.
     app.modal = None;
     right_click(&mut app, area, 1);
     assert!(click_menu_label(&mut app, area, "────────────").is_none());
@@ -392,7 +388,6 @@ fn normal_view_menu_is_unchanged_by_the_upgrade_menu() {
 fn upgrade_command_opens_the_view() {
     let mut app = app_for_upgrades();
 
-    // The command shows in the palette and matches by prefix.
     key(&mut app, KeyCode::Char(':'));
     key(&mut app, KeyCode::Char('u'));
     key(&mut app, KeyCode::Char('p'));

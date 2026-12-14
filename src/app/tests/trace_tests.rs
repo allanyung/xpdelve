@@ -236,7 +236,6 @@ fn failed_refresh_keeps_cached_results_and_says_so() {
     let rendered = render_to_string(&app, 140, 20);
     assert!(rendered.contains("cached, refresh failed"));
 
-    // Without a cache a failure shows as unavailable.
     let mut app = app_for_upgrades();
     app.revisions = RevisionDiscovery::default();
     let generation = app.revisions.begin_refresh();
@@ -276,7 +275,6 @@ fn upgrading_shows_immediately_and_clears_when_a_trace_reflects_it() {
     let plan = upgrade_plan_for_first(&app);
     app.begin_upgrades(std::slice::from_ref(&plan));
     assert_eq!(first_state(&app), UpgradeState::Upgrading);
-    // Revision columns stay, and an in-flight resource cannot be marked again.
     let info = app.upgrade_info_at(0).unwrap();
     assert_eq!((info.current, info.latest), (Some(1), Some(3)));
     assert!(info.plan.is_none());
@@ -301,7 +299,6 @@ fn upgrading_shows_immediately_and_clears_when_a_trace_reflects_it() {
     assert_eq!(cell.symbol(), "U");
     assert_eq!(cell.fg, app.theme.palette.sky());
 
-    // Success keeps showing Upgrading until a trace shows the new reference.
     app.active_mutations.insert(plan.target.identity.clone());
     assert!(app.finish_action(
         &ActionKind::UpgradeRevision,

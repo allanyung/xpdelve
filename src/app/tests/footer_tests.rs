@@ -231,10 +231,9 @@ const FIRST_SLOT_OFFSET: u16 = 5;
 /// Columns the left hints occupy at `width`: whole hints fitted to the width
 /// left beside the slot region, whatever the selection.
 fn left_end(app: &App, width: u16) -> u16 {
-    let budget = width - slot_region_width(width).unwrap_or(0);
     fit_hints(
         &main_footer_groups(app.config.read_only),
-        usize::from(budget),
+        usize::from(footer_left_width(width)),
     )
     .width() as u16
 }

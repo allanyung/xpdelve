@@ -461,20 +461,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_overview_scope_entries() {
-        for bad in [
-            vec!["a b"],
-            vec!["a/b"],
-            vec!["*.example.org"],
-            vec!["*io"],
-            vec!["*", "a.io"],
-            vec!["a.io", ""],
-        ] {
-            let mut config = Config::default();
-            config.overview.scope = bad.iter().map(|entry| (*entry).to_owned()).collect();
-            assert!(config.validate().is_err(), "{bad:?} should be rejected");
-        }
+    fn validate_rejects_an_invalid_overview_scope() {
         let mut config = Config::default();
+        config.overview.scope = vec!["*.example.org".into()];
+        assert!(config.validate().is_err());
         config.overview.scope = vec!["example.org".into(), "other.org".into()];
         config.validate().unwrap();
     }

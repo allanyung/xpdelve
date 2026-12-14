@@ -176,7 +176,6 @@ fn finalizer_review_is_required_and_lists_exact_changes() {
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
     ctrl(&mut app, 'x', Rect::new(0, 0, 100, 40));
-    // Enter without a selection does nothing.
     assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
     assert!(matches!(app.modal, Some(Modal::Finalizers { .. })));
     key(&mut app, KeyCode::Char(' '));
@@ -187,7 +186,6 @@ fn finalizer_review_is_required_and_lists_exact_changes() {
     assert!(rendered.contains("Remove: a.io/one"));
     assert!(rendered.contains("Keep:   b.io/two"));
     assert!(rendered.contains("No matching finalizers; skipped"));
-    // Back keeps the selection.
     key(&mut app, KeyCode::Backspace);
     assert!(matches!(
         &app.modal,

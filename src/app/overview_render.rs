@@ -497,11 +497,12 @@ pub(super) fn render_hidden_marks(
     let Modal::HiddenMarks { bulk, hidden } = modal else {
         return;
     };
-    let (verb, total) = match bulk {
-        BulkChange::Pause(..) => (" Pause / Unpause ", bulk.total()),
-        BulkChange::Reconcile(_) => (" Reconcile ", bulk.total()),
+    let total = bulk.total();
+    let title = match bulk {
+        BulkChange::Pause(..) => " Pause / Unpause ",
+        BulkChange::Reconcile(_) => " Reconcile ",
     };
-    let block = bordered_block(verb, theme);
+    let block = bordered_block(title, theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let regions = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);

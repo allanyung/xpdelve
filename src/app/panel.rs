@@ -290,14 +290,14 @@ pub(super) fn render_overview_panel(frame: &mut ratatui::Frame<'_>, area: Rect, 
             let Some(column) = second_column else {
                 return header_lines(&[row.left], width, &app.theme).remove(0);
             };
-            let mut spans = match &row.right {
-                Some(_) => {
-                    header_lines(&[row.left], column - 1, &app.theme)
-                        .remove(0)
-                        .spans
-                }
-                None => header_lines(&[row.left], width, &app.theme).remove(0).spans,
+            let left_width = if row.right.is_some() {
+                column - 1
+            } else {
+                width
             };
+            let mut spans = header_lines(&[row.left], left_width, &app.theme)
+                .remove(0)
+                .spans;
             if let Some(right) = row.right {
                 let used: usize = spans.iter().map(|span| span.content.width()).sum();
                 spans.push(Span::raw(" ".repeat(column.saturating_sub(used))));

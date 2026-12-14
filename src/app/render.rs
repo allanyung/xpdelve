@@ -1252,13 +1252,14 @@ impl TablePlan {
     fn with_columns(mut self, columns: ColumnSet, snapshot: &Snapshot, visible: &[usize]) -> Self {
         self.columns = columns;
         if columns == ColumnSet::Overview {
-            let width = |header: &str, cell: &dyn Fn(&ProjectedNode) -> usize| {
-                column_width(snapshot, visible, header, cell)
-            };
-            self.namespace =
-                width("NAMESPACE", &|node| namespace_cell(node).width()).min(NAMESPACE_MAX_WIDTH);
-            self.composition = width("COMPOSITION", &|node| composition_cell(node).width())
-                .min(COMPOSITION_MAX_WIDTH);
+            self.namespace = column_width(snapshot, visible, "NAMESPACE", &|node| {
+                namespace_cell(node).width()
+            })
+            .min(NAMESPACE_MAX_WIDTH);
+            self.composition = column_width(snapshot, visible, "COMPOSITION", &|node| {
+                composition_cell(node).width()
+            })
+            .min(COMPOSITION_MAX_WIDTH);
             self.object = self.object.min(self.overview_object_budget());
         }
         self
@@ -1993,10 +1994,7 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
     frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), left_area);
     if region.is_some() {
         let selected = app.selected_node();
-        let (first_slot, details) = (
-            DETAILS_SLOT,
-            selected.is_some_and(|node| node.status_details.is_some()),
-        );
+        let details = selected.is_some_and(|node| node.status_details.is_some());
         let inspectable =
             selected.is_some_and(|node| crate::inspect::classify(&node.object).is_some());
         let scrollable = app
@@ -2011,7 +2009,7 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
             app.theme.subtle(),
         )];
         for (index, (text, active)) in [
-            (first_slot, details),
+            (DETAILS_SLOT, details),
             (INSPECT_SLOT, inspectable),
             (SCROLL_SLOT, scrollable),
         ]
