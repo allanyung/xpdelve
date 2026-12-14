@@ -44,7 +44,7 @@ tasks:
       - ./demo/scripts/setup.sh
 
   demo:reset:
-    desc: Recreate the root resource for another demo recording
+    desc: Recreate the root resources for another demo recording
     cmds:
       - ./demo/scripts/reset.sh
 

@@ -67,6 +67,11 @@ kubectl --kubeconfig "$KUBECONFIG_PATH" wait \
   demoplatform/xpdelve-demo \
   --namespace xpdelve-demo \
   --timeout=5m
+kubectl --kubeconfig "$KUBECONFIG_PATH" wait \
+  --for=condition=Ready \
+  demoplatform/xpdelve-demo \
+  --namespace xpdelve-demo-staging \
+  --timeout=5m
 
 KUBECONFIG="$KUBECONFIG_PATH" crossplane resource trace \
   demoplatform.demo.xpdelve.io/xpdelve-demo \

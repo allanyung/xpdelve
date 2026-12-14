@@ -11,23 +11,70 @@ cluster creation working in environments where Docker Hub access is restricted.
 
 ## Resource tree
 
-The demo creates this nested Crossplane v2 trace:
+The demo creates two root XRs in two namespaces. Each root is a nested
+Crossplane v2 trace:
 
 ```text
-DemoPlatform/xpdelve-demo
-├── DemoNetwork/xpdelve-demo-network
-│   ├── ConfigMap/xpdelve-demo-network-settings
-│   ╰── NetworkPolicy/xpdelve-demo-default-deny
-╰── DemoApplication/xpdelve-demo-app
-    ├── Deployment/xpdelve-demo-web
-    ├── Service/xpdelve-demo-web
-    ╰── ConfigMap/xpdelve-demo-app-settings
+xpdelve-demo namespace            xpdelve-demo-staging namespace
+DemoPlatform/xpdelve-demo         DemoPlatform/xpdelve-demo
+├── DemoNetwork/…-network         ├── DemoNetwork/…-network
+│   ├── ConfigMap/…               │   ├── ConfigMap/…
+│   ╰── NetworkPolicy/…           │   ╰── NetworkPolicy/…
+╰── DemoApplication/…-app         ╰── DemoApplication/…-app
+    ├── Deployment/…                  ├── Deployment/…
+    ├── Service/…                     ├── Service/…
+    ╰── ConfigMap/…                   ╰── ConfigMap/…
 ```
 
-The network settings ConfigMap has a demonstration finalizer. A foreground
-delete of the root XR therefore pauses with the complete cascade visible.
-Removing `demo.xpdelve.io/hold-for-recording` from xpdelve allows Crossplane to
-finish deleting the tree.
+The full names are `xpdelve-demo-network`, `xpdelve-demo-network-settings`,
+`xpdelve-demo-default-deny`, `xpdelve-demo-app`, `xpdelve-demo-web`, and
+`xpdelve-demo-app-settings`. The two roots share the XR kinds and the nested
+names, so each lives in its own namespace.
+
+Every XR sets `spec.crossplane.compositionUpdatePolicy: Manual`. Crossplane pins
+a Manual XR to the newest CompositionRevision when it creates the XR and never
+moves it on its own.
+
+## Revision drift
+
+`task demo:reset` creates both trees, waits until both roots are Ready, and
+then edits the `xpdelve-demo-network` and `xpdelve-demo-application`
+Compositions. The edit changes an annotation in each Composition's first
+resource, which makes Crossplane create a new CompositionRevision. The script
+waits until each Composition has a higher revision than before. The platform
+Composition stays as it was.
+
+The result is four nested XRs that are one revision behind, under two roots
+that are up to date. The overview shows `Available ↑` on the nested XRs, and
+the `v` filter has something to show. Every reset writes a new timestamp, so
+every recording starts with fresh drift.
+
+The network settings ConfigMap keeps a demonstration finalizer. To try a
+delete by hand, open a trace with `t` and delete the root with `Ctrl+D`. The
+cascade then waits on the ConfigMap, and you can remove
+`demo.xpdelve.io/hold-for-recording` from xpdelve to let it finish. The reset
+script clears the finalizer in both namespaces.
+
+## The recording
+
+`demo/xpdelve.tape` starts bare `xpdelve` on the overview, so it lists every
+composite resource on the cluster. The recording starts once the drift is
+visible.
+
+1. Press `[` and `]` to step through the expansion levels: groups only, the
+   default, and everything including managed resources.
+2. Press `v` to show only the XRs with an upgrade available, plus their
+   ancestors.
+3. Press `a` to mark every upgrade, `u` to review it, and Enter to apply. Press
+   `v` again so the rows stay visible while they go from `Upgrading…` to
+   `Up to date`.
+4. Find the first `xpdelve-demo-app` row, then press `p` to pause the XR and `p`
+   again to resume it.
+5. Press `t` to open that XR's trace, then Esc to return to the overview.
+
+The recording was authored without access to a demo cluster. The first real
+run may need timing adjustments in the tape, mostly the 10 second wait after
+the upgrade and the pauses between keys.
 
 ## Prerequisites
 
@@ -62,7 +109,7 @@ Record the GIF after setup:
 task demo:record
 ```
 
-The recording recreates the root XR, builds the release binary, and writes
-`docs/assets/xpdelve.gif`. To recreate only the deleted resource tree, run
-`task demo:reset`. To remove the entire vind cluster, run
+The recording recreates both root XRs and their revision drift, builds the
+release binary, and writes `docs/assets/xpdelve.gif`. To recreate only the
+resource trees, run `task demo:reset`. To remove the entire vind cluster, run
 `task demo:destroy`.
