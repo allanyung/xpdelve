@@ -921,11 +921,8 @@ impl App {
                 match picker.handle_key(key, 3) {
                     ListPickerAction::Close => self.modal = None,
                     ListPickerAction::Select(index) => {
-                        self.health_filter = HEALTH_FILTERS[index];
-                        self.status =
-                            format!("Health filter: {}", health_filter_label(self.health_filter));
                         self.modal = None;
-                        self.set_selection(0);
+                        self.apply_health_filter(HEALTH_FILTERS[index]);
                     }
                     ListPickerAction::None => *selected = picker.cursor(),
                 }
@@ -1127,6 +1124,9 @@ impl App {
             (KeyCode::Char('M'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                 self.show_management_policies = !self.show_management_policies;
                 self.clamp_tree_horizontal_scroll(terminal_area);
+            }
+            (KeyCode::Char('H'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                self.cycle_health_filter();
             }
             (KeyCode::Right, _) => self.expand_or_child(),
             (KeyCode::Left, _) => self.collapse_or_parent(),

@@ -703,7 +703,7 @@ fn the_ends_reapply_their_level_and_say_so_when_nothing_changes() {
     let mut app = nested_overview_app();
     key(&mut app, KeyCode::Char('['));
     key(&mut app, KeyCode::Char('['));
-    assert_eq!(app.status, "Already fully collapsed");
+    assert_eq!(app.status, "Already showing kinds");
     app.set_selection(1);
     key(&mut app, KeyCode::Right);
     assert_eq!(visible_names(&app), ["[XApp]", "[XDb]", "top"]);
@@ -713,12 +713,12 @@ fn the_ends_reapply_their_level_and_say_so_when_nothing_changes() {
         ["[XApp]", "[XDb]"],
         "hand-opened rows close again"
     );
-    assert_eq!(app.status, "Collapsed to groups");
+    assert_eq!(app.status, "Showing kinds");
 
-    key(&mut app, KeyCode::Char(']'));
-    key(&mut app, KeyCode::Char(']'));
-    key(&mut app, KeyCode::Char(']'));
-    assert_eq!(app.status, "Already fully expanded");
+    for _ in 0..4 {
+        key(&mut app, KeyCode::Char(']'));
+    }
+    assert_eq!(app.status, "Already showing everything");
     select_named(&mut app, "top");
     key(&mut app, KeyCode::Left);
     assert!(!visible_names(&app).contains(&"mid".to_owned()));
@@ -727,7 +727,7 @@ fn the_ends_reapply_their_level_and_say_so_when_nothing_changes() {
         visible_names(&app).contains(&"leaf".to_owned()),
         "hand-closed rows open again"
     );
-    assert_eq!(app.status, "Expanded all");
+    assert_eq!(app.status, "Showing everything");
 }
 
 #[test]
@@ -739,13 +739,14 @@ fn hand_toggles_change_rows_but_not_the_level() {
     key(&mut app, KeyCode::Left);
     assert_eq!(
         app.overview.as_ref().unwrap().expansion,
-        screen::Expansion::Default
+        screen::Expansion::Roots
     );
 }
 
 #[test]
 fn the_highlighted_resource_survives_every_level_change() {
     let mut app = managed_overview_app();
+    key(&mut app, KeyCode::Char(']'));
     key(&mut app, KeyCode::Char(']'));
     select_named(&mut app, "bucket-deep");
     let selected = |app: &App| {
@@ -763,6 +764,8 @@ fn the_highlighted_resource_survives_every_level_change() {
         "a hidden row falls back to its parent"
     );
     key(&mut app, KeyCode::Char('['));
+    assert_eq!(selected(&app), "top");
+    key(&mut app, KeyCode::Char('['));
     assert_eq!(selected(&app), "[XDb]");
     key(&mut app, KeyCode::Char(']'));
     assert_eq!(
@@ -771,6 +774,7 @@ fn the_highlighted_resource_survives_every_level_change() {
         "the same row, though rows appeared above it"
     );
     assert!(app.selection.visible_index > 1);
+    key(&mut app, KeyCode::Char(']'));
     key(&mut app, KeyCode::Char(']'));
     assert_eq!(selected(&app), "[XDb]");
     select_named(&mut app, "mid");

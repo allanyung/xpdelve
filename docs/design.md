@@ -243,10 +243,10 @@ Upgrade state sits before `COMPOSITION` because it is the decision the screen
 exists to support. Header rows use the theme's semantic `group_row` style (mauve, bold; bold only without colours), unless their roll-up health is warning or unhealthy, which keeps the problem colour. They fill only `OBJECT`, with kind labels capped at 64
 cells (`compact_header_label` shortens the kind first, then the middle of the group, keeping the count) so one long group name does not widen the column for every row. The overview
 footer has its own hint groups (`overview_footer_groups`) and a first slot,
-`t:trace` hint, and its first slot stays `Enter:details`. Nested composites that
-have children start collapsed. `OverviewSession.seen` holds the identities already on
+`t:trace` hint, and its first slot stays `Enter:details`. Every XR with children starts
+collapsed. `OverviewSession.seen` holds the identities already on
 screen, so `apply_overview` collapses only nodes new to it. A refresh never undoes a
-user's expand. `OverviewSession.expansion` (`Collapsed`, `Default`, `Expanded`) is the single source of truth for which rows start collapsed: `Expansion::collapses` serves both `[`/`]` stepping and the new-row rule in `apply_overview`, and applying a level marks every current identity as seen.
+user's expand. `OverviewSession.expansion` (`Kinds`, `Roots`, `Nested`, `Everything`; the default is `Roots`) is the single source of truth for which rows start collapsed: `Expansion::collapses` serves both `[`/`]` stepping and the new-row rule in `apply_overview`, and applying a level marks every current identity as seen.
 
 The main view is a full-width, initially expanded tree. Ordinary traces display
 `OBJECT`, `GROUP`, `SYNCED`, `SYNCED LAST`, `READY`, `READY LAST`, and `STATUS`,

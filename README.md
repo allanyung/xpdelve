@@ -136,7 +136,7 @@ The overview lists the composite resources (XRs) on the cluster as a tree. Each
 XR has the managed resources it composes beneath it (`Usage` and `ClusterUsage`
 objects are left out). XRs that no other XR references are roots, grouped under a
 header row for each kind. A resource referenced by several parents appears once.
-Groups and root XRs start expanded and nested XRs start collapsed. The summary
+Kind headers start open and every root XR shows with its children hidden; `]` opens them. The summary
 panel reports the scope, counts, available upgrades, health, and paused XRs, and
 the top line shows the kube context. The `NAMESPACE`, `UPGRADE`, `CURRENT`,
 `LATEST`, and `COMPOSITION` columns show which XRs have a newer Composition
@@ -223,7 +223,7 @@ The overview and the trace share most keys. Where a key differs, the table says 
 | `g`/`G`, `Home`/`End` | Select the first or last resource |
 | `Right` | Expand or select the first child |
 | `Left` | Collapse or select the parent |
-| `[`/`]` | Collapse or expand the tree. In a trace `[` collapses below the root and `]` expands everything. In the overview they step through three levels (collapsed to groups, default, expanded), see [docs/keys.md](docs/keys.md#expansion-levels) |
+| `[`/`]` | Collapse or expand the tree. In a trace `[` collapses below the root and `]` expands everything. In the overview they step through four levels (kinds, roots, nested XRs, everything), see [docs/keys.md](docs/keys.md#expansion-levels) |
 | Mouse wheel | Move through the tree, or scroll text views and help (three rows per wheel event) |
 
 ### Columns
@@ -245,6 +245,7 @@ All three optional columns are hidden by default.
 | `/` | Filter the tree (applies and highlights as you type; `Esc` restores the previous value) |
 | `Ctrl+F` | Find in the tree (applies and highlights as you type; `Esc` restores the previous value) |
 | `n`/`N` | Next or previous match |
+| `H` (Shift+H) | Cycle the health filter: all, unhealthy, healthy (same as `:health`); overview and trace |
 | `v` | Overview and trace upgrade view: show only resources with an upgrade available, plus their ancestors (toggle) |
 | `Esc` | Clear marks, then filters (including `v`); in a trace opened from the overview, then return to the overview |
 
@@ -367,7 +368,9 @@ resource, `Unhealthy` to show only resources requiring attention (including
 warning and unknown states), or `Healthy` to show only resources without problems.
 Matching resources retain their ancestor paths for tree context. The health filter
 combines with text and kind filters and remains active across trace refreshes.
-Press Esc from the main view to clear the health filter along with kind, text,
+Press `H` (Shift+H) to cycle the same filter without the picker. On the overview,
+the Health row of the summary panel then adds `showing Unhealthy` or
+`showing Healthy`. Press Esc from the main view to clear the health filter along with kind, text,
 and find filters.
 
 See [the full keybinding and filtering guide](docs/keys.md) for palette controls

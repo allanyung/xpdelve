@@ -50,11 +50,11 @@ const HELP: &[HelpEntry] = &[
     entry(TRACE | UPGRADE, "  ]                 expand all"),
     entry(
         OVERVIEW,
-        "  [                 less expanded (all, default, groups)",
+        "  [                 less open (everything, nested, roots, kinds)",
     ),
     entry(
         OVERVIEW,
-        "  ]                 more expanded (groups, default, all)",
+        "  ]                 more open (kinds, roots, nested, everything)",
     ),
     entry(ALL, "  Mouse wheel       scroll vertically"),
     entry(ALL, ""),
@@ -75,6 +75,10 @@ const HELP: &[HelpEntry] = &[
     ),
     entry(ALL, "  Ctrl+F            find text (live)"),
     entry(ALL, "  n / N             next / previous match"),
+    entry(
+        ALL,
+        "  H (Shift+H)       cycle health filter (all, unhealthy, healthy)",
+    ),
     entry(
         OVERVIEW | UPGRADE,
         "  v                 show only resources with upgrades",

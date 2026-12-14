@@ -22,51 +22,58 @@ pub(super) enum Screen {
 /// refresh.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum Expansion {
-    /// Only the group header rows show.
-    Collapsed,
-    /// Groups and root XRs are open, and nested XRs with children are closed. The top of an
+    /// Only the kind header rows show.
+    Kinds,
+    /// Kind headers are open and every root XR shows with its children hidden. The top of an
     /// in-scope branch under a context row counts as a root.
     #[default]
-    Default,
+    Roots,
+    /// Root XRs are open, and nested XRs with children are closed.
+    Nested,
     /// Nothing is collapsed.
-    Expanded,
+    Everything,
 }
 
 impl Expansion {
-    /// Whether `node` is collapsed at this level.
+    /// Whether `node` is collapsed at this level. Headers are `NodeRole::Header`, root XRs sit
+    /// at depth 1, and nested XRs and managed resources below them are deeper.
     pub(super) fn collapses(self, node: &ProjectedNode) -> bool {
         node.child_count > 0
             && match self {
-                Self::Collapsed => true,
-                Self::Default => {
+                Self::Kinds => true,
+                Self::Roots => node.role == NodeRole::Resource,
+                Self::Nested => {
                     node.role == NodeRole::Resource && node.depth >= 2 && !node.under_context
                 }
-                Self::Expanded => false,
+                Self::Everything => false,
             }
     }
 
     fn stepped(self, delta: i8) -> Self {
         match (self, delta.signum()) {
-            (Self::Expanded, -1) | (Self::Collapsed, 1) => Self::Default,
-            (Self::Default, -1) | (Self::Collapsed, -1) => Self::Collapsed,
-            (Self::Default, 1) | (Self::Expanded, 1) => Self::Expanded,
+            (Self::Kinds, 1) | (Self::Nested, -1) => Self::Roots,
+            (Self::Roots, 1) | (Self::Everything, -1) => Self::Nested,
+            (Self::Nested, 1) => Self::Everything,
+            (Self::Roots, -1) => Self::Kinds,
             (level, _) => level,
         }
     }
 
     fn applied_message(self) -> &'static str {
         match self {
-            Self::Collapsed => "Collapsed to groups",
-            Self::Default => "Default expansion",
-            Self::Expanded => "Expanded all",
+            Self::Kinds => "Showing kinds",
+            Self::Roots => "Showing roots",
+            Self::Nested => "Showing nested XRs",
+            Self::Everything => "Showing everything",
         }
     }
 
     fn limit_message(self) -> &'static str {
         match self {
-            Self::Collapsed => "Already fully collapsed",
-            Self::Default => "Default expansion",
-            Self::Expanded => "Already fully expanded",
+            Self::Kinds => "Already showing kinds",
+            Self::Roots => "Already showing roots",
+            Self::Nested => "Already showing nested XRs",
+            Self::Everything => "Already showing everything",
         }
     }
 }

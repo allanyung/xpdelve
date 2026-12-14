@@ -1019,8 +1019,9 @@ fn toggling_upgradable_keeps_a_surviving_selection_else_selects_the_first_row() 
 #[test]
 fn rows_new_to_a_refresh_follow_the_current_level() {
     let cases = [
-        (screen::Expansion::Default, false),
-        (screen::Expansion::Expanded, true),
+        (screen::Expansion::Roots, false),
+        (screen::Expansion::Nested, false),
+        (screen::Expansion::Everything, true),
     ];
     for (level, fresh_children_visible) in cases {
         let mut app = managed_overview_app();
@@ -1036,7 +1037,7 @@ fn rows_new_to_a_refresh_follow_the_current_level() {
         );
     }
     let mut app = managed_overview_app();
-    app.overview.as_mut().unwrap().expansion = screen::Expansion::Collapsed;
+    app.overview.as_mut().unwrap().expansion = screen::Expansion::Kinds;
     app.collapsed.clear();
     app.overview.as_mut().unwrap().seen.clear();
     reload_managed(&mut app, true);
@@ -1052,6 +1053,7 @@ fn rows_new_to_a_refresh_follow_the_current_level() {
 #[test]
 fn a_node_the_user_expanded_stays_expanded_across_refreshes_and_new_nodes_collapse() {
     let mut app = managed_overview_app();
+    key(&mut app, KeyCode::Char(']'));
     select_named(&mut app, "mid");
     key(&mut app, KeyCode::Right);
     assert!(visible_names(&app).contains(&"bucket-deep".to_owned()));

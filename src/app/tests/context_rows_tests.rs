@@ -105,7 +105,7 @@ fn context_rows_are_never_upgradable() {
 }
 
 #[test]
-fn the_top_of_an_in_scope_branch_starts_open_like_a_root() {
+fn the_top_of_an_in_scope_branch_follows_the_level_like_a_root() {
     let kid = xr_json("kid", "XDb", true, false, &[]);
     let mut top = xr_json("top", "XDb", true, false, &[kid]);
     top["object"]["spec"] = serde_json::from_str(&manual_ref("db-3")).unwrap();
@@ -126,7 +126,13 @@ fn the_top_of_an_in_scope_branch_starts_open_like_a_root() {
     );
     assert_eq!(
         visible_names(&app),
+        ["[XParent]", "(parent)", "top"],
+        "`top` is collapsed at the roots level like any root"
+    );
+    key(&mut app, KeyCode::Char(']'));
+    assert_eq!(
+        visible_names(&app),
         ["[XParent]", "(parent)", "top", "kid"],
-        "`top` is not collapsed although it is nested under the context row"
+        "`top` is not collapsed at the nested level although it sits under the context row"
     );
 }

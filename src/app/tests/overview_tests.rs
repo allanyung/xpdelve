@@ -275,39 +275,82 @@ fn overview_upgradable_empty_states_say_why() {
 }
 
 #[test]
-fn overview_brackets_step_through_three_levels_in_both_directions() {
-    let mut app = nested_overview_app();
+fn the_overview_opens_at_roots() {
+    let app = overview_app();
     assert_eq!(
         app.overview.as_ref().unwrap().expansion,
-        screen::Expansion::Default
+        screen::Expansion::Roots
     );
+}
+
+#[test]
+fn overview_brackets_step_through_four_levels_in_both_directions() {
+    let mut app = nested_overview_app();
     let all = ["[XApp]", "solo", "[XDb]", "top", "mid", "leaf"];
     assert_eq!(visible_names(&app), all);
     let level = |app: &App| app.overview.as_ref().unwrap().expansion;
+    let steps = [
+        (
+            '[',
+            screen::Expansion::Kinds,
+            "Showing kinds",
+            vec!["[XApp]", "[XDb]"],
+        ),
+        (
+            ']',
+            screen::Expansion::Roots,
+            "Showing roots",
+            vec!["[XApp]", "solo", "[XDb]", "top"],
+        ),
+        (
+            ']',
+            screen::Expansion::Nested,
+            "Showing nested XRs",
+            vec!["[XApp]", "solo", "[XDb]", "top", "mid"],
+        ),
+        (
+            ']',
+            screen::Expansion::Everything,
+            "Showing everything",
+            all.to_vec(),
+        ),
+    ];
+    for (code, expected, status, names) in steps {
+        key(&mut app, KeyCode::Char(code));
+        assert_eq!(level(&app), expected);
+        assert_eq!(visible_names(&app), names, "{expected:?}");
+        assert_eq!(app.status, status);
+    }
+    key(&mut app, KeyCode::Char(']'));
+    assert_eq!(level(&app), screen::Expansion::Everything);
+    assert_eq!(app.status, "Already showing everything");
 
+    let steps = [
+        (
+            screen::Expansion::Nested,
+            "Showing nested XRs",
+            vec!["[XApp]", "solo", "[XDb]", "top", "mid"],
+        ),
+        (
+            screen::Expansion::Roots,
+            "Showing roots",
+            vec!["[XApp]", "solo", "[XDb]", "top"],
+        ),
+        (
+            screen::Expansion::Kinds,
+            "Showing kinds",
+            vec!["[XApp]", "[XDb]"],
+        ),
+    ];
+    for (expected, status, names) in steps {
+        key(&mut app, KeyCode::Char('['));
+        assert_eq!(level(&app), expected);
+        assert_eq!(visible_names(&app), names, "{expected:?}");
+        assert_eq!(app.status, status);
+    }
     key(&mut app, KeyCode::Char('['));
-    assert_eq!(level(&app), screen::Expansion::Collapsed);
-    assert_eq!(visible_names(&app), ["[XApp]", "[XDb]"]);
-    assert_eq!(app.status, "Collapsed to groups");
-    key(&mut app, KeyCode::Char(']'));
-    assert_eq!(level(&app), screen::Expansion::Default);
-    assert_eq!(
-        visible_names(&app),
-        ["[XApp]", "solo", "[XDb]", "top", "mid"]
-    );
-    assert_eq!(app.status, "Default expansion");
-    key(&mut app, KeyCode::Char(']'));
-    assert_eq!(level(&app), screen::Expansion::Expanded);
-    assert_eq!(visible_names(&app), all);
-    assert_eq!(app.status, "Expanded all");
-    key(&mut app, KeyCode::Char('['));
-    assert_eq!(level(&app), screen::Expansion::Default);
-    assert_eq!(
-        visible_names(&app),
-        ["[XApp]", "solo", "[XDb]", "top", "mid"]
-    );
-    key(&mut app, KeyCode::Char('['));
-    assert_eq!(level(&app), screen::Expansion::Collapsed);
+    assert_eq!(level(&app), screen::Expansion::Kinds);
+    assert_eq!(app.status, "Already showing kinds");
 }
 
 #[test]
@@ -514,8 +557,10 @@ fn collapsed_overview_at_150_columns_keeps_similar_group_rows_distinct() {
 }
 
 #[test]
-fn nested_composites_start_collapsed_while_groups_and_roots_stay_expanded() {
-    let app = managed_overview_app();
+fn roots_start_collapsed_under_open_kind_headers() {
+    let mut app = managed_overview_app();
+    assert_eq!(visible_names(&app), ["[XApp]", "solo", "[XDb]", "top"]);
+    key(&mut app, KeyCode::Char(']'));
     assert_eq!(
         visible_names(&app),
         [
@@ -536,9 +581,11 @@ fn nested_composites_start_collapsed_while_groups_and_roots_stay_expanded() {
 fn right_bracket_stays_expanded_after_a_refresh_and_left_bracket_stays_collapsed() {
     let mut app = managed_overview_app();
     key(&mut app, KeyCode::Char(']'));
+    key(&mut app, KeyCode::Char(']'));
     assert!(visible_names(&app).contains(&"role-deep".to_owned()));
     reload_managed(&mut app, false);
     assert!(visible_names(&app).contains(&"role-deep".to_owned()));
+    key(&mut app, KeyCode::Char('['));
     key(&mut app, KeyCode::Char('['));
     key(&mut app, KeyCode::Char('['));
     reload_managed(&mut app, false);
@@ -680,6 +727,7 @@ fn overview_cells_show_namespace_composition_and_cap_long_composition_names() {
 #[test]
 fn overview_enter_shows_problem_details_and_t_opens_the_trace_only_on_xr_rows() {
     let mut app = managed_overview_app();
+    key(&mut app, KeyCode::Char(']'));
     key(&mut app, KeyCode::Char(']'));
     select_named(&mut app, "role-deep");
     assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
