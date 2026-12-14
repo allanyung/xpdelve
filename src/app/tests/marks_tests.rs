@@ -466,7 +466,7 @@ fn apply_overview_reconciles_selection_and_marks_by_identity() {
     skipped.skipped = vec![crate::overview::SkippedType {
         kind: "Gone".into(),
         group: "example.io".into(),
-        reason: "forbidden".into(),
+        reason: crate::overview::SkipReason::NotReadable,
     }];
     app.apply_overview(generation, Ok(skipped));
     assert_eq!(

@@ -93,11 +93,12 @@ pub struct GroupSummary {
 }
 
 /// Every XR group on the cluster with its type count, sorted by group name. Types come from
-/// discovery for every group, but XR objects exist only for what `fetched` covers, so a group
-/// gets an XR count only when all of its types were fetched.
+/// discovery for every group, but XR objects exist only for the types in `listed` (listed
+/// fresh or restored from earlier objects), so a group gets an XR count only when every one of
+/// its types is in it.
 pub fn group_summaries(
     types: &[XrType],
-    fetched: &BTreeSet<(String, String)>,
+    listed: &BTreeSet<(String, String)>,
     xrs: &[Value],
 ) -> Vec<GroupSummary> {
     let mut groups: BTreeMap<String, (GroupSummary, bool)> = BTreeMap::new();
@@ -113,7 +114,7 @@ pub fn group_summaries(
             )
         });
         summary.types += 1;
-        *complete &= fetched.contains(&(ty.group.clone(), ty.kind.clone()));
+        *complete &= listed.contains(&(ty.group.clone(), ty.kind.clone()));
     }
     for (summary, complete) in groups.values_mut() {
         summary.xrs = complete.then_some(0);
@@ -136,8 +137,6 @@ pub fn group_summaries(
 /// The most rounds of XR listing one load runs: the scope's types first, then the nested XR
 /// types they reference, and so on.
 pub const SCOPE_CLOSURE_MAX_ROUNDS: usize = 8;
-
-pub const CLOSURE_TRUNCATED_REASON: &str = "scope closure truncated";
 
 /// The XR types that `xrs` reference through `spec.crossplane.resourceRefs` and that are not
 /// in `fetched` yet, in the order of `all`.
@@ -176,14 +175,33 @@ pub fn closure_step(
 pub struct ScopedFetch {
     pub fetch: OverviewFetch,
     /// Every XR type that was asked for, as (group, kind).
-    pub fetched: BTreeSet<(String, String)>,
+    pub attempted: BTreeSet<(String, String)>,
+}
+
+/// The attempted types that listed, or are about to be restored from earlier objects:
+/// everything attempted except the kinds still in `skipped`. Only these may give a group an
+/// XR count.
+pub fn listed_types(
+    attempted: &BTreeSet<(String, String)>,
+    skipped: &[SkippedType],
+) -> BTreeSet<(String, String)> {
+    let failed: BTreeSet<(&str, &str)> = skipped
+        .iter()
+        .map(|entry| (entry.group.as_str(), entry.kind.as_str()))
+        .collect();
+    attempted
+        .iter()
+        .filter(|(group, kind)| !failed.contains(&(group.as_str(), kind.as_str())))
+        .cloned()
+        .collect()
 }
 
 /// Lists the XR types the scope covers, then repeatedly the XR types that the fetched XRs
 /// reference and that are not fetched yet, up to [`SCOPE_CLOSURE_MAX_ROUNDS`] rounds. The
-/// unlimited scope covers every type, so it is one round. A round that hits the load
-/// deadline ends the listing. If types are still pending after the last round, a skip note
-/// says the closure was truncated.
+/// unlimited scope covers every type, so it is one round. A deadline in the first round (the
+/// in-scope types) sets `deadline_hit`, which fails the load. A deadline in a later round, or
+/// types still pending after the last round, keeps everything fetched so far and skips each
+/// unfinished type as [`SkipReason::ClosureTruncated`], so the load succeeds with a partial marker.
 pub async fn fetch_scoped_xrs<F, Fut>(all: &[XrType], scope: &Scope, mut list: F) -> ScopedFetch
 where
     F: FnMut(Vec<XrType>) -> Fut,
@@ -195,29 +213,41 @@ where
         .filter(|ty| scope.includes(&ty.group))
         .cloned()
         .collect();
+    let truncated = |ty: &XrType| SkippedType {
+        kind: ty.kind.clone(),
+        group: ty.group.clone(),
+        reason: SkipReason::ClosureTruncated,
+    };
     for round in 0..SCOPE_CLOSURE_MAX_ROUNDS {
         if next.is_empty() {
             return result;
         }
         result
-            .fetched
+            .attempted
             .extend(next.iter().map(|ty| (ty.group.clone(), ty.kind.clone())));
         let fetch = list(std::mem::take(&mut next)).await;
-        let deadline_hit = fetch.deadline_hit;
         let fresh_from = result.fetch.objects.len();
         result.fetch.objects.extend(fetch.objects);
-        result.fetch.skipped.extend(fetch.skipped);
-        result.fetch.deadline_hit |= deadline_hit;
-        if deadline_hit {
+        if fetch.deadline_hit {
+            if round == 0 {
+                result.fetch.skipped.extend(fetch.skipped);
+                result.fetch.deadline_hit = true;
+                return result;
+            }
+            for mut skipped in fetch.skipped {
+                if skipped.reason == SkipReason::DeadlineReached {
+                    skipped.reason = SkipReason::ClosureTruncated;
+                }
+                result.fetch.skipped.push(skipped);
+            }
+            let pending = closure_step(&result.fetch.objects[fresh_from..], all, &result.attempted);
+            result.fetch.skipped.extend(pending.iter().map(truncated));
             return result;
         }
-        next = closure_step(&result.fetch.objects[fresh_from..], all, &result.fetched);
-        if round + 1 == SCOPE_CLOSURE_MAX_ROUNDS && !next.is_empty() {
-            result.fetch.skipped.push(SkippedType {
-                kind: "nested XR types".into(),
-                group: String::new(),
-                reason: CLOSURE_TRUNCATED_REASON.into(),
-            });
+        result.fetch.skipped.extend(fetch.skipped);
+        next = closure_step(&result.fetch.objects[fresh_from..], all, &result.attempted);
+        if round + 1 == SCOPE_CLOSURE_MAX_ROUNDS {
+            result.fetch.skipped.extend(next.iter().map(truncated));
         }
     }
     result
@@ -389,6 +419,27 @@ mod tests {
     }
 
     #[test]
+    fn a_group_with_a_type_that_failed_shows_types_only() {
+        let (one, uno) = (xr_type("a.io", "One"), xr_type("a.io", "Uno"));
+        let types = [one.clone(), uno.clone()];
+        let attempted = fetched_set(&[&one, &uno]);
+        let xrs = vec![xr("a.io", "One", None, "x", &[])];
+        let failed = vec![SkippedType {
+            kind: "Uno".into(),
+            group: "a.io".into(),
+            reason: SkipReason::TimedOut,
+        }];
+        let listed = listed_types(&attempted, &failed);
+        assert_eq!(listed, fetched_set(&[&one]));
+        let summaries = group_summaries(&types, &listed, &xrs);
+        assert_eq!((summaries[0].types, summaries[0].xrs), (2, None));
+
+        let restored = listed_types(&attempted, &[]);
+        let summaries = group_summaries(&types, &restored, &xrs);
+        assert_eq!((summaries[0].types, summaries[0].xrs), (2, Some(1)));
+    }
+
+    #[test]
     fn group_summaries_count_types_for_every_group_and_xrs_only_for_fetched_ones() {
         let (two, one, uno) = (
             xr_type("b.io", "Two"),
@@ -477,7 +528,7 @@ mod tests {
         ];
         let (scoped, rounds) = closure(&all, &Scope::default(), &objects).await;
         assert_eq!(rounds, [["A", "B"]]);
-        assert_eq!(scoped.fetched.len(), 2);
+        assert_eq!(scoped.attempted.len(), 2);
         assert_eq!(scoped.fetch.objects.len(), 1);
     }
 
@@ -512,7 +563,7 @@ mod tests {
         assert_eq!(names, ["top", "mid", "leaf"]);
         assert!(
             !scoped
-                .fetched
+                .attempted
                 .contains(&("far.io".into(), "Unrelated".into()))
         );
         assert!(scoped.fetch.skipped.is_empty());
@@ -527,7 +578,7 @@ mod tests {
         ];
         let (scoped, rounds) = closure(&all, &scope_of(&["a.io"]), &objects).await;
         assert_eq!(rounds, [vec!["A"], vec!["B"]]);
-        assert_eq!(scoped.fetched.len(), 2);
+        assert_eq!(scoped.attempted.len(), 2);
         assert!(scoped.fetch.skipped.is_empty());
     }
 
@@ -562,19 +613,84 @@ mod tests {
             .collect();
         let (scoped, rounds) = closure(&all, &scope_of(&["a.io"]), &objects).await;
         assert_eq!(rounds.len(), SCOPE_CLOSURE_MAX_ROUNDS);
-        assert_eq!(scoped.fetched.len(), SCOPE_CLOSURE_MAX_ROUNDS);
-        let note = scoped.fetch.skipped.last().unwrap();
-        assert_eq!(note.reason, CLOSURE_TRUNCATED_REASON);
+        assert_eq!(scoped.attempted.len(), SCOPE_CLOSURE_MAX_ROUNDS);
+        let pending: Vec<_> = scoped
+            .fetch
+            .skipped
+            .iter()
+            .map(|s| (s.kind.as_str(), s.reason.clone()))
+            .collect();
+        assert_eq!(
+            pending,
+            [(
+                kind(SCOPE_CLOSURE_MAX_ROUNDS).as_str(),
+                SkipReason::ClosureTruncated
+            )],
+            "the next unfetched type is skipped by name"
+        );
 
         let (scoped, rounds) = closure(&all, &scope_of(&["none.example"]), &objects).await;
-        assert!(rounds.is_empty() && scoped.fetched.is_empty());
+        assert!(rounds.is_empty() && scoped.attempted.is_empty());
         let (scoped, rounds) = closure(&all, &Scope::default(), &objects).await;
         assert_eq!(rounds.len(), 1, "unlimited never needs the closure");
         assert!(scoped.fetch.skipped.is_empty());
     }
 
     #[tokio::test]
-    async fn a_deadline_in_a_round_ends_the_listing_and_is_reported() {
+    async fn a_deadline_in_a_later_round_keeps_the_earlier_rounds_and_skips_the_unfinished_types() {
+        let all = [
+            xr_type("a.io", "A"),
+            xr_type("b.io", "B"),
+            xr_type("c.io", "C"),
+        ];
+        let calls = std::cell::Cell::new(0);
+        let scoped = fetch_scoped_xrs(&all, &scope_of(&["a.io"]), |types| {
+            calls.set(calls.get() + 1);
+            let round = calls.get();
+            async move {
+                if round == 1 {
+                    OverviewFetch {
+                        objects: vec![nested("a.io", "A", "a", &[("b.io", "B")])],
+                        ..OverviewFetch::default()
+                    }
+                } else {
+                    OverviewFetch {
+                        objects: vec![nested("b.io", "B", "b", &[("c.io", "C")])],
+                        skipped: vec![SkippedType {
+                            kind: types[0].kind.clone(),
+                            group: types[0].group.clone(),
+                            reason: SkipReason::DeadlineReached,
+                        }],
+                        deadline_hit: true,
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(!scoped.fetch.deadline_hit, "the load still succeeds");
+        assert_eq!(
+            scoped.fetch.objects.len(),
+            2,
+            "round one and the partial round two stay"
+        );
+        let skipped: Vec<_> = scoped
+            .fetch
+            .skipped
+            .iter()
+            .map(|s| (s.kind.as_str(), s.reason.clone()))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                ("B", SkipReason::ClosureTruncated),
+                ("C", SkipReason::ClosureTruncated)
+            ]
+        );
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_deadline_in_the_first_round_still_fails_the_load() {
         let all = [xr_type("a.io", "A"), xr_type("b.io", "B")];
         let scoped = fetch_scoped_xrs(&all, &scope_of(&["a.io"]), |types| async move {
             OverviewFetch {
@@ -582,7 +698,7 @@ mod tests {
                 skipped: vec![SkippedType {
                     kind: types[0].kind.clone(),
                     group: types[0].group.clone(),
-                    reason: DEADLINE_REASON.into(),
+                    reason: SkipReason::DeadlineReached,
                 }],
                 deadline_hit: true,
             }
@@ -590,7 +706,11 @@ mod tests {
         .await;
         assert!(scoped.fetch.deadline_hit);
         assert_eq!(
-            scoped.fetched.len(),
+            xr_fetch_or_timeout(scoped.fetch).unwrap_err(),
+            "overview load timed out"
+        );
+        assert_eq!(
+            scoped.attempted.len(),
             1,
             "no further round after the deadline"
         );

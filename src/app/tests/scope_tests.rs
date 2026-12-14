@@ -218,3 +218,54 @@ fn the_scope_picker_counts_use_the_singular_for_exactly_one() {
     key(&mut app, KeyCode::Char(' '));
     assert!(render_to_string(&app, 120, 30).contains("2 groups selected · 4 XR types"));
 }
+
+fn session_with_state() -> screen::OverviewSession {
+    use crate::overview::{GroupSummary, Retained, SkipReason, SkippedType, retain_listed};
+    let mut session = screen::OverviewSession::new(crate::overview::Scope::default());
+    let skipped = SkippedType {
+        kind: "K".into(),
+        group: "g.io".into(),
+        reason: SkipReason::TimedOut,
+    };
+    session.skipped = vec![skipped.clone()];
+    session.stale = vec![skipped];
+    session.retained = retain_listed(
+        &[serde_json::json!({"apiVersion": "g.io/v1", "kind": "K", "metadata": {"name": "k"}})],
+        &std::iter::once(("g.io".to_owned(), "K".to_owned())).collect(),
+        &[],
+        &Retained::default(),
+    );
+    session.groups = vec![GroupSummary {
+        group: "g.io".into(),
+        types: 1,
+        xrs: Some(1),
+    }];
+    session.groups_loaded = true;
+    session.type_count = 4;
+    session.total = 9;
+    session
+}
+
+#[test]
+fn a_scope_change_clears_the_skip_state_but_keeps_cluster_data() {
+    let mut session = session_with_state();
+    session.restart_for_scope(crate::overview::Scope::parse(&["g.io".into()]).unwrap());
+    assert!(session.skipped.is_empty() && session.stale.is_empty());
+    assert!(
+        session.retained.contains("g.io", "K"),
+        "cluster data is keyed by kind, not scope"
+    );
+    assert!(session.groups_loaded && session.groups.len() == 1);
+    assert_eq!((session.type_count, session.total), (4, 9));
+    assert!(!session.scope.is_unlimited());
+}
+
+#[test]
+fn a_new_cluster_clears_everything_learned_from_the_old_one() {
+    let mut session = session_with_state();
+    session.reset_for_new_cluster();
+    assert!(session.skipped.is_empty() && session.stale.is_empty());
+    assert!(session.retained.is_empty());
+    assert!(session.groups.is_empty() && !session.groups_loaded);
+    assert_eq!((session.type_count, session.total), (0, 0));
+}

@@ -57,6 +57,13 @@ sanitized to prevent terminal control sequences from executing. The trace
 command and kubectl still run with the user's normal environment and
 credentials; avoid placing credentials directly in custom command arguments.
 
+The overview does not list Secret values. A Secret that an XR references is listed by
+metadata only (`PartialObjectMetadataList`), so `data` and `stringData` never reach the
+process, and its metadata is rebuilt from a whitelist that drops every annotation except
+`crossplane.io/*`. That removes `kubectl.kubernetes.io/last-applied-configuration`, which can
+carry the applied manifest. Opening a Secret row's YAML or Describe still reads the live
+object, under the same RBAC rule as above.
+
 ## Network and Files
 
 Besides the Kubernetes API and the Crossplane CLI, xpdelve makes one HTTPS GET to

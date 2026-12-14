@@ -21,7 +21,8 @@ use crate::inspect::{
 };
 use crate::model::Identity;
 use crate::overview::{
-    self, ManagedKind, OVERVIEW_REQUEST_TIMEOUT, OverviewDiscovery, OverviewFetch, XrType,
+    self, ManagedKind, OVERVIEW_REQUEST_TIMEOUT, OverviewDiscovery, OverviewFetch, SkipReason,
+    XrType,
 };
 use crate::text;
 
@@ -185,14 +186,9 @@ impl Kubernetes {
         })
     }
 
+    /// Connects with no time limit, so a slow credential plugin (SSO, device code) can finish.
+    /// The overview bounds its own connects with `overview::connect_within`.
     pub async fn connect(kubeconfig: Option<&Path>, context: Option<&str>) -> Result<Arc<Self>> {
-        overview::connect_within(Self::connect_unbounded(kubeconfig, context)).await
-    }
-
-    async fn connect_unbounded(
-        kubeconfig: Option<&Path>,
-        context: Option<&str>,
-    ) -> Result<Arc<Self>> {
         let context_name = resolved_context(
             context,
             match kubeconfig {
@@ -443,12 +439,21 @@ impl Kubernetes {
             bail!("the overview needs a cluster that supports aggregated API discovery");
         }
         let mut resources = overview::parse_aggregated_discovery(&named);
-        if let Ok(core) = core
-            && core.get("kind").and_then(Value::as_str) == Some("APIGroupDiscoveryList")
-        {
-            resources.extend(overview::parse_core_discovery(&core));
-        }
-        Ok(OverviewDiscovery::from_resources(resources))
+        let core_ok = match core {
+            Ok(core)
+                if core.get("kind").and_then(Value::as_str) == Some("APIGroupDiscoveryList") =>
+            {
+                resources.extend(overview::parse_core_discovery(&core));
+                true
+            }
+            _ => false,
+        };
+        let discovery = OverviewDiscovery::from_resources(resources);
+        Ok(if core_ok {
+            discovery
+        } else {
+            discovery.with_core_failed()
+        })
     }
 
     async fn aggregated_discovery(&self, path: &str) -> Result<Value> {
@@ -493,16 +498,9 @@ impl Kubernetes {
         deadline: tokio::time::Instant,
     ) -> OverviewFetch {
         overview::list_bounded(types, Some(deadline), |xr_type| async move {
-            self.list_type(&xr_type, selector).await.map_err(|error| {
-                if api_status_code(&error) == Some(403) {
-                    return overview::NOT_READABLE_REASON.to_owned();
-                }
-                text::sanitize(&format_error(&error))
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
+            self.list_type(&xr_type, selector)
+                .await
+                .map_err(|error| classify_list_error(&error))
         })
         .await
     }
@@ -533,8 +531,12 @@ impl Kubernetes {
                 let items = list
                     .items
                     .into_iter()
-                    .map(|item| json!({"metadata": item.metadata}))
-                    .collect::<Vec<_>>();
+                    .map(|item| {
+                        serde_json::to_value(&item.metadata).map(|metadata| {
+                            overview::scrub_secret_metadata(&json!({"metadata": metadata}))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
                 (items, list.metadata.continue_)
             } else {
                 let list = page(api.list(&params)).await?;
@@ -549,9 +551,6 @@ impl Kubernetes {
                 (items, list.metadata.continue_)
             };
             for mut object in items {
-                if metadata_only && let Some(metadata) = object["metadata"].as_object_mut() {
-                    metadata.remove("managedFields");
-                }
                 object["apiVersion"] = Value::String(api_version.clone());
                 object["kind"] = Value::String(xr_type.kind.clone());
                 objects.push(object);
@@ -836,14 +835,49 @@ impl Kubernetes {
     }
 }
 
+/// A page of a list outlived [`OVERVIEW_REQUEST_TIMEOUT`].
+#[derive(Debug, thiserror::Error)]
+#[error("timed out after {}s", OVERVIEW_REQUEST_TIMEOUT.as_secs())]
+struct PageTimedOut;
+
 /// One page of a list under [`OVERVIEW_REQUEST_TIMEOUT`], so a kind with many pages is not
 /// cut off by one budget for all of them.
 async fn page<T>(request: impl Future<Output = Result<T, kube::Error>>) -> Result<T> {
     match tokio::time::timeout(OVERVIEW_REQUEST_TIMEOUT, request).await {
         Ok(result) => Ok(result?),
-        Err(_) => Err(anyhow!(overview::request_timeout_reason(
-            OVERVIEW_REQUEST_TIMEOUT
-        ))),
+        Err(_) => Err(anyhow::Error::new(PageTimedOut)),
+    }
+}
+
+/// Why a failed list call skips its kind. The status code decides: 403 is RBAC, 401 and 404
+/// and 410 (the kind is gone) will not heal, and 5xx, 408, 429 and connection errors will.
+fn classify_list_error(error: &anyhow::Error) -> SkipReason {
+    let text = || {
+        text::sanitize(&format_error(error))
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    if error.chain().any(|cause| cause.is::<PageTimedOut>()) {
+        return SkipReason::TimedOut;
+    }
+    let Some(kube_error) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<kube::Error>())
+    else {
+        return SkipReason::Other(text());
+    };
+    match kube_error {
+        kube::Error::Api(status) => match status.code {
+            403 => SkipReason::NotReadable,
+            401 => SkipReason::Unauthorized(text()),
+            404 | 410 => SkipReason::Gone(text()),
+            408 | 429 | 500..=599 => SkipReason::Server(text()),
+            _ => SkipReason::Other(text()),
+        },
+        kube::Error::SerdeError(_) => SkipReason::Other(text()),
+        _ => SkipReason::Server(text()),
     }
 }
 
@@ -1243,7 +1277,9 @@ mod tests {
         for skipped in &skipped {
             println!(
                 "skipped {}.{}: {}",
-                skipped.kind, skipped.group, skipped.reason
+                skipped.kind,
+                skipped.group,
+                skipped.reason.text()
             );
         }
         for missed in missed_selected.iter().take(10) {
@@ -1393,7 +1429,7 @@ pub(crate) mod fake {
 mod core_group_tests {
     use super::fake::{FakeApi, Reply};
     use super::*;
-    use crate::overview::{ManagedKind, NOT_READABLE_REASON};
+    use crate::overview::ManagedKind;
     use serde_json::json;
 
     fn core_kind(kind: &str, plural: &str) -> ManagedKind {
@@ -1417,7 +1453,11 @@ mod core_group_tests {
 
     fn object(name: &str) -> Value {
         json!({"metadata": {"name": name, "namespace": "ns", "uid": format!("{name}-uid"),
-                            "managedFields": [{"manager": "x"}]},
+                            "managedFields": [{"manager": "x"}],
+                            "annotations": {
+                                "kubectl.kubernetes.io/last-applied-configuration": "{\"data\":{\"password\":\"aHVudGVyMg==\"}}",
+                                "crossplane.io/paused": "true",
+                                "example.com/other": "x"}},
                "data": {"password": "aHVudGVyMg=="}})
     }
 
@@ -1520,6 +1560,11 @@ mod core_group_tests {
         assert_eq!(secret["kind"], "Secret");
         assert_eq!(secret["metadata"]["name"], "db-password");
         assert!(secret["metadata"].get("managedFields").is_none());
+        let annotations = secret["metadata"]["annotations"].as_object().unwrap();
+        assert_eq!(
+            annotations.keys().collect::<Vec<_>>(),
+            ["crossplane.io/paused"]
+        );
     }
 
     #[tokio::test]
@@ -1546,8 +1591,8 @@ mod core_group_tests {
             panic!("{:?}", fetch.skipped);
         };
         assert_eq!(
-            (skipped.kind.as_str(), skipped.reason.as_str()),
-            ("Secret", NOT_READABLE_REASON)
+            (skipped.kind.as_str(), &skipped.reason),
+            ("Secret", &SkipReason::NotReadable)
         );
     }
 
@@ -1601,6 +1646,158 @@ mod core_group_tests {
         let [skipped] = stuck.skipped.as_slice() else {
             panic!("{:?}", stuck.skipped);
         };
-        assert_eq!(skipped.reason, "timed out after 15s");
+        assert_eq!(skipped.reason, SkipReason::TimedOut);
+    }
+
+    fn api_error(code: u16) -> anyhow::Error {
+        let status = kube::core::Status::failure("boom", "Reason").with_code(code);
+        anyhow::Error::new(kube::Error::Api(Box::new(status))).context("failed to list")
+    }
+
+    #[test]
+    fn list_errors_are_classified_by_status_code() {
+        let table = [
+            (403, SkipReason::NotReadable),
+            (
+                401,
+                SkipReason::Unauthorized("boom (Reason, HTTP 401)".into()),
+            ),
+            (404, SkipReason::Gone("boom (Reason, HTTP 404)".into())),
+            (410, SkipReason::Gone("boom (Reason, HTTP 410)".into())),
+            (500, SkipReason::Server("boom (Reason, HTTP 500)".into())),
+            (503, SkipReason::Server("boom (Reason, HTTP 503)".into())),
+            (429, SkipReason::Server("boom (Reason, HTTP 429)".into())),
+            (408, SkipReason::Server("boom (Reason, HTTP 408)".into())),
+            (400, SkipReason::Other("boom (Reason, HTTP 400)".into())),
+        ];
+        for (code, expected) in table {
+            let reason = classify_list_error(&api_error(code));
+            assert_eq!(reason, expected, "{code}");
+            assert_eq!(
+                reason.is_transient(),
+                matches!(code, 408 | 429 | 500..=599),
+                "{code}"
+            );
+        }
+        assert_eq!(
+            classify_list_error(&anyhow::Error::new(PageTimedOut).context("list")),
+            SkipReason::TimedOut
+        );
+        let serde = serde_json::from_str::<Value>("{").unwrap_err();
+        assert!(matches!(
+            classify_list_error(&anyhow::Error::new(kube::Error::SerdeError(serde))),
+            SkipReason::Other(_)
+        ));
+        assert!(matches!(
+            classify_list_error(&anyhow!("plain")),
+            SkipReason::Other(_)
+        ));
+        assert!(matches!(
+            classify_list_error(&anyhow::Error::new(kube::Error::Auth(
+                kube::client::AuthError::NoValidNativeRootCA(std::io::Error::other("x"))
+            ))),
+            SkipReason::Server(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_404_on_a_list_skips_the_kind_as_gone() {
+        let api = FakeApi::new(|_, _| {
+            Reply::Json(
+                404,
+                json!({"kind": "Status", "apiVersion": "v1", "status": "Failure",
+                       "message": "the server could not find the requested resource",
+                       "reason": "NotFound", "code": 404}),
+            )
+        });
+        let fetch = Kubernetes::for_tests(api.client(), "c")
+            .list_managed(&[core_kind("ConfigMap", "configmaps")], None, far())
+            .await;
+        let [skipped] = fetch.skipped.as_slice() else {
+            panic!("{:?}", fetch.skipped);
+        };
+        assert!(
+            matches!(skipped.reason, SkipReason::Gone(_)),
+            "{:?}",
+            skipped.reason
+        );
+        assert!(!skipped.reason.is_transient());
+    }
+
+    fn plain_kind(name: &str) -> ManagedKind {
+        ManagedKind {
+            group: "g.io".into(),
+            version: "v1".into(),
+            kind: name.into(),
+            plural: format!("{}s", name.to_lowercase()),
+            namespaced: true,
+        }
+    }
+
+    fn list_reply(kind: &str, name: &str) -> Value {
+        json!({"apiVersion": "g.io/v1", "kind": format!("{kind}List"), "metadata": {},
+               "items": [object(name)]})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_slow_type_is_skipped_while_the_others_succeed() {
+        let api = FakeApi::new(|uri, _| match uri.path() {
+            "/apis/g.io/v1/slows" => Reply::Delayed(
+                Duration::from_secs(60),
+                200,
+                list_reply("Slow", "never-seen"),
+            ),
+            "/apis/g.io/v1/as" => Reply::Json(200, list_reply("A", "a")),
+            _ => Reply::Json(200, list_reply("B", "b")),
+        });
+        let long = tokio::time::Instant::now() + Duration::from_secs(120);
+        let fetch = Kubernetes::for_tests(api.client(), "c")
+            .list_managed(
+                &[plain_kind("A"), plain_kind("Slow"), plain_kind("B")],
+                None,
+                long,
+            )
+            .await;
+        let names: Vec<_> = fetch
+            .objects
+            .iter()
+            .filter_map(|o| o["metadata"]["name"].as_str())
+            .collect();
+        assert_eq!(names, ["a", "b"]);
+        let [skipped] = fetch.skipped.as_slice() else {
+            panic!("{:?}", fetch.skipped);
+        };
+        assert_eq!(
+            (skipped.kind.as_str(), &skipped.reason),
+            ("Slow", &SkipReason::TimedOut)
+        );
+        assert!(!fetch.deadline_hit);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_request_timer_starts_when_a_request_runs_not_when_it_queues() {
+        let kinds: Vec<_> = (0..overview::OVERVIEW_CONCURRENCY * 3)
+            .map(|index| plain_kind(&format!("K{index}")))
+            .collect();
+        assert!(kinds.len() > overview::OVERVIEW_CONCURRENCY);
+        let api = FakeApi::new(|uri, _| {
+            let plural = uri.path().rsplit('/').next().unwrap_or_default();
+            Reply::Delayed(Duration::from_secs(10), 200, list_reply("K", plural))
+        });
+        let long = tokio::time::Instant::now() + Duration::from_secs(300);
+        let started = tokio::time::Instant::now();
+        let fetch = Kubernetes::for_tests(api.client(), "c")
+            .list_managed(&kinds, None, long)
+            .await;
+        assert!(
+            fetch.skipped.is_empty(),
+            "queued requests must not time out: {:?}",
+            fetch.skipped
+        );
+        assert_eq!(fetch.objects.len(), kinds.len());
+        assert!(
+            started.elapsed() >= Duration::from_secs(30),
+            "three waves of ten seconds, so a queued request waited longer than its own 15 s budget"
+        );
     }
 }

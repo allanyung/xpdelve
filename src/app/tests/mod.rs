@@ -927,11 +927,18 @@ fn scope_modal(app: &App) -> (&scope_picker::ScopeSelection, &str, usize) {
     (selection, filter, *cursor)
 }
 
+/// A skipped kind whose reason is the one that shows `reason` as its text.
 fn skip(kind: &str, group: &str, reason: &str) -> crate::overview::SkippedType {
+    use crate::overview::SkipReason;
     crate::overview::SkippedType {
         kind: kind.into(),
         group: group.into(),
-        reason: reason.into(),
+        reason: match reason {
+            "timed out after 15s" => SkipReason::TimedOut,
+            "not readable" => SkipReason::NotReadable,
+            "load deadline reached" => SkipReason::DeadlineReached,
+            other => SkipReason::Server(other.to_owned()),
+        },
     }
 }
 

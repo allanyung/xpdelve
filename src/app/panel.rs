@@ -24,8 +24,9 @@ pub(super) fn skip_marker(
     sep: &str,
     ascii: bool,
 ) -> Vec<(String, Tone)> {
-    let readable =
-        |kind: &&crate::overview::SkippedType| kind.reason != crate::overview::NOT_READABLE_REASON;
+    let readable = |kind: &&crate::overview::SkippedType| {
+        kind.reason != crate::overview::SkipReason::NotReadable
+    };
     let skipped = overview.skipped.iter().filter(readable).count();
     let unreadable = overview.skipped.len() - skipped;
     let stale = overview.stale.len();

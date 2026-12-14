@@ -366,7 +366,7 @@ fn committing_a_switch_resets_cluster_state_and_keeps_ui_preferences() {
         overview.skipped.push(crate::overview::SkippedType {
             kind: "K".into(),
             group: "g".into(),
-            reason: "r".into(),
+            reason: crate::overview::SkipReason::Other("r".into()),
         });
     }
     app.connection.begin_switch("dev".into());
@@ -757,4 +757,13 @@ fn a_stale_failed_connect_does_not_land_after_a_reconnect() {
         app.connection.classify(epoch, false),
         contexts::ConnectionEvent::Initial
     );
+}
+
+#[test]
+fn only_the_overview_bounds_its_connects() {
+    assert_eq!(
+        runtime::connect_policy(&Mode::Overview),
+        Some(crate::overview::CONNECT_TIMEOUT)
+    );
+    assert_eq!(runtime::connect_policy(&Mode::Trace("XDb/db".into())), None);
 }

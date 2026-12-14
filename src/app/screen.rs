@@ -159,6 +159,8 @@ impl OverviewSession {
     /// does, so the generation moves on and the next load is the first for the new scope.
     pub(super) fn restart_for_scope(&mut self, scope: Scope) {
         self.cancel_load();
+        self.skipped.clear();
+        self.stale.clear();
         self.scope = scope;
         self.pending = false;
         self.generation = self.generation.wrapping_add(1);
@@ -195,12 +197,13 @@ impl OverviewSession {
                 } else {
                     format!("{}.{}", kind.kind, kind.group)
                 };
-                text.push_str(&format!("  {label}: {}\n", kind.reason));
+                text.push_str(&format!("  {label}: {}\n", kind.reason.text()));
             }
             text.push('\n');
             text
         };
-        let unreadable = |kind: &&SkippedType| kind.reason == crate::overview::NOT_READABLE_REASON;
+        let unreadable =
+            |kind: &&SkippedType| kind.reason == crate::overview::SkipReason::NotReadable;
         let missing: Vec<&SkippedType> = self.skipped.iter().filter(|k| !unreadable(k)).collect();
         let forbidden: Vec<&SkippedType> = self.skipped.iter().filter(unreadable).collect();
         let stale: Vec<&SkippedType> = self.stale.iter().collect();
@@ -224,7 +227,7 @@ impl OverviewSession {
         self.skipped
             .iter()
             .chain(&self.stale)
-            .any(|kind| crate::overview::is_transient(&kind.reason))
+            .any(|kind| kind.reason.is_transient())
     }
 
     #[cfg(test)]
@@ -239,7 +242,7 @@ impl OverviewSession {
     /// it, so the first load on the new cluster starts at once. The bumped `generation` and
     /// `settle_epoch` make a result that already left the cancelled task, and any follow-up
     /// refresh, stale.
-    fn reset_for_new_cluster(&mut self) {
+    pub(super) fn reset_for_new_cluster(&mut self) {
         self.cancel_load();
         let Self {
             generation,
@@ -267,7 +270,7 @@ impl OverviewSession {
         *stash = None;
         skipped.clear();
         stale.clear();
-        retained.clear();
+        *retained = Retained::default();
         *type_count = 0;
         *scope_types = 0;
         groups.clear();
@@ -288,7 +291,7 @@ impl OverviewSession {
             stash: None,
             skipped: Vec::new(),
             stale: Vec::new(),
-            retained: Retained::new(),
+            retained: Retained::default(),
             type_count: 0,
             scope_types: 0,
             groups: Vec::new(),

@@ -28,12 +28,67 @@ pub const OVERVIEW_SETTLE_SECOND_DELAY: Duration = Duration::from_secs(8);
 pub const OVERVIEW_SETTLE_DELAYS: [Duration; 2] =
     [OVERVIEW_SETTLE_FIRST_DELAY, OVERVIEW_SETTLE_SECOND_DELAY];
 
+/// Why a kind was not listed in a load.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SkipReason {
+    /// The API answered 403. RBAC forbids it, so it never heals by waiting.
+    NotReadable,
+    /// The cluster does not serve the kind.
+    NotServed,
+    /// A page took longer than [`OVERVIEW_REQUEST_TIMEOUT`].
+    TimedOut,
+    /// The load deadline passed first.
+    DeadlineReached,
+    /// The scope closure ran out of rounds or time before reaching the kind.
+    ClosureTruncated,
+    /// `/api` discovery failed, so core kinds could not be resolved.
+    CoreDiscoveryFailed,
+    /// 5xx, 408, 429, or a connection error. It can heal.
+    Server(String),
+    /// 404 or 410 on a list: the kind is gone.
+    Gone(String),
+    /// 401.
+    Unauthorized(String),
+    /// Anything else.
+    Other(String),
+}
+
+impl SkipReason {
+    /// Whether waiting can fix it, so earlier objects may stand in meanwhile.
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            Self::TimedOut
+                | Self::DeadlineReached
+                | Self::ClosureTruncated
+                | Self::CoreDiscoveryFailed
+                | Self::Server(_)
+        )
+    }
+
+    /// What `:skipped` shows.
+    pub fn text(&self) -> String {
+        match self {
+            Self::NotReadable => "not readable".to_owned(),
+            Self::NotServed => "kind not served".to_owned(),
+            Self::TimedOut => request_timeout_reason(OVERVIEW_REQUEST_TIMEOUT),
+            Self::DeadlineReached => "load deadline reached".to_owned(),
+            Self::ClosureTruncated => "scope closure truncated".to_owned(),
+            Self::CoreDiscoveryFailed => "core API discovery failed".to_owned(),
+            Self::Server(text)
+            | Self::Gone(text)
+            | Self::Unauthorized(text)
+            | Self::Other(text) => text.clone(),
+        }
+    }
+}
+
 /// A type whose instances could not be listed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SkippedType {
     pub kind: String,
     pub group: String,
-    pub reason: String,
+    pub reason: SkipReason,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -50,64 +105,223 @@ pub fn request_timeout_reason(timeout: Duration) -> String {
     format!("timed out after {}s", timeout.as_secs())
 }
 
-pub const DEADLINE_REASON: &str = "load deadline reached";
+/// How many consecutive loads a kind may be served from [`Retained`] before it is reported as
+/// a plain skip and its objects are dropped.
+pub const RETAINED_MAX_STALE_LOADS: u32 = 10;
 
-/// The objects of the last load that listed each kind, by (group, kind). A kind a later load
-/// skips falls back to these, so one flapping kind does not empty the screen.
-pub type Retained = HashMap<(String, String), Arc<Vec<Value>>>;
-
-/// A skip that can heal on its own, as opposed to a kind that is forbidden, not served, or a
-/// truncation note.
-pub fn is_transient(reason: &str) -> bool {
-    reason != NOT_READABLE_REASON
-        && reason != KIND_NOT_SERVED_REASON
-        && reason != CLOSURE_TRUNCATED_REASON
+#[derive(Clone, Debug)]
+struct RetainedKind {
+    objects: Vec<Arc<Value>>,
+    /// Consecutive loads that served this kind from here instead of listing it.
+    stale_loads: u32,
 }
 
-/// Puts the retained objects of every transiently skipped kind back into `fetch.objects` and
-/// returns those kinds as stale, so they are no longer in `fetch.skipped`. A skipped kind
-/// with nothing retained stays skipped.
-pub fn reuse_stale(fetch: &mut OverviewFetch, retained: &Retained) -> Vec<SkippedType> {
+/// The objects of the last load that listed each kind, by (group, kind). A kind a later load
+/// skips for a transient reason falls back to these, for at most
+/// [`RETAINED_MAX_STALE_LOADS`] loads in a row, so one flapping kind does not empty the screen.
+#[derive(Clone, Debug, Default)]
+pub struct Retained {
+    kinds: HashMap<(String, String), RetainedKind>,
+}
+
+impl Retained {
+    pub fn is_empty(&self) -> bool {
+        self.kinds.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.kinds.len()
+    }
+
+    pub fn contains(&self, group: &str, kind: &str) -> bool {
+        self.kinds
+            .contains_key(&(group.to_owned(), kind.to_owned()))
+    }
+
+    pub fn objects(&self, group: &str, kind: &str) -> Option<&[Arc<Value>]> {
+        self.kinds
+            .get(&(group.to_owned(), kind.to_owned()))
+            .map(|entry| entry.objects.as_slice())
+    }
+
+    pub fn stale_loads(&self, group: &str, kind: &str) -> Option<u32> {
+        self.kinds
+            .get(&(group.to_owned(), kind.to_owned()))
+            .map(|entry| entry.stale_loads)
+    }
+}
+
+/// Puts the retained objects of every transiently skipped kind back into `objects` and
+/// returns those kinds as stale, so they leave `skipped`. A skipped kind stays skipped when
+/// its reason is not transient (a deleted CRD must not linger), when nothing is retained, or
+/// when it has already been served stale [`RETAINED_MAX_STALE_LOADS`] times in a row.
+pub fn reuse_stale(
+    skipped: &mut Vec<SkippedType>,
+    objects: &mut Vec<Value>,
+    retained: &Retained,
+) -> Vec<SkippedType> {
     let mut stale = Vec::new();
     let mut unresolved = Vec::new();
-    for skipped in std::mem::take(&mut fetch.skipped) {
-        let key = (skipped.group.clone(), skipped.kind.clone());
-        match retained.get(&key).filter(|_| is_transient(&skipped.reason)) {
-            Some(objects) => {
-                fetch.objects.extend(objects.iter().cloned());
-                stale.push(skipped);
+    for entry in std::mem::take(skipped) {
+        let key = (entry.group.clone(), entry.kind.clone());
+        match retained.kinds.get(&key).filter(|kept| {
+            entry.reason.is_transient() && kept.stale_loads < RETAINED_MAX_STALE_LOADS
+        }) {
+            Some(kept) => {
+                objects.extend(kept.objects.iter().map(|object| Value::clone(object)));
+                stale.push(entry);
             }
-            None => unresolved.push(skipped),
+            None => unresolved.push(entry),
         }
     }
-    fetch.skipped = unresolved;
+    *skipped = unresolved;
     stale
 }
 
-/// Groups `objects` by (group, kind) for the kinds in `keep`, which prunes everything no
-/// longer referenced.
-pub fn retain_listed(objects: &[Value], keep: &BTreeSet<(String, String)>) -> Retained {
-    let mut by_kind: HashMap<(String, String), Vec<Value>> = HashMap::new();
-    for object in objects {
-        let (Some(api_version), Some(kind)) = (
-            object.get("apiVersion").and_then(Value::as_str),
-            object.get("kind").and_then(Value::as_str),
-        ) else {
-            continue;
-        };
-        let key = (api_group(api_version).to_owned(), kind.to_owned());
-        if keep.contains(&key) {
-            by_kind.entry(key).or_default().push(object.clone());
+impl Retained {
+    /// What the next load keeps: the objects of the kinds in `keep` (the kinds this load listed
+    /// or restored, so everything no longer referenced and everything skipped for good is
+    /// pruned). A kind in `keep` with no objects still gets an empty entry, so it can be
+    /// restored later. A kind in `stale` was restored from `previous`, so its age goes up by
+    /// one load. Every other kind was listed fresh and starts at zero.
+    pub fn build(
+        items: impl IntoIterator<Item = ((String, String), Arc<Value>)>,
+        keep: &BTreeSet<(String, String)>,
+        stale: &[SkippedType],
+        previous: &Retained,
+    ) -> Self {
+        let mut by_kind: HashMap<(String, String), Vec<Arc<Value>>> = HashMap::new();
+        for (key, object) in items {
+            if keep.contains(&key) {
+                by_kind.entry(key).or_default().push(object);
+            }
+        }
+        for key in keep {
+            by_kind.entry(key.clone()).or_default();
+        }
+        let stale_keys: BTreeSet<(&str, &str)> = stale
+            .iter()
+            .map(|entry| (entry.group.as_str(), entry.kind.as_str()))
+            .collect();
+        Self {
+            kinds: by_kind
+                .into_iter()
+                .map(|(key, objects)| {
+                    let stale_loads = if stale_keys.contains(&(key.0.as_str(), key.1.as_str())) {
+                        previous
+                            .kinds
+                            .get(&key)
+                            .map_or(0, |kept| kept.stale_loads + 1)
+                    } else {
+                        0
+                    };
+                    (
+                        key,
+                        RetainedKind {
+                            objects,
+                            stale_loads,
+                        },
+                    )
+                })
+                .collect(),
         }
     }
-    by_kind
-        .into_iter()
-        .map(|(key, objects)| (key, Arc::new(objects)))
-        .collect()
+
+    /// Records the projected snapshot's own `Arc<Value>`s, so retaining costs one pointer per
+    /// object and no deep copy.
+    pub fn from_snapshot(
+        snapshot: &crate::model::Snapshot,
+        keep: &BTreeSet<(String, String)>,
+        stale: &[SkippedType],
+        previous: &Retained,
+    ) -> Self {
+        Self::build(
+            snapshot
+                .nodes
+                .iter()
+                .filter(|node| node.role == crate::model::NodeRole::Resource)
+                .map(|node| {
+                    (
+                        (node.identity.group.clone(), node.identity.kind.clone()),
+                        Arc::clone(&node.object),
+                    )
+                }),
+            keep,
+            stale,
+            previous,
+        )
+    }
 }
 
-/// Why a kind that the API refused to list (HTTP 403) is skipped.
-pub const NOT_READABLE_REASON: &str = "not readable";
+/// Test shorthand for [`Retained::build`] over plain values.
+#[cfg(test)]
+pub fn retain_listed(
+    objects: &[Value],
+    keep: &BTreeSet<(String, String)>,
+    stale: &[SkippedType],
+    previous: &Retained,
+) -> Retained {
+    Retained::build(
+        objects.iter().filter_map(|object| {
+            let api_version = object.get("apiVersion")?.as_str()?;
+            let kind = object.get("kind")?.as_str()?;
+            Some((
+                (api_group(api_version).to_owned(), kind.to_owned()),
+                Arc::new(object.clone()),
+            ))
+        }),
+        keep,
+        stale,
+        previous,
+    )
+}
+
+/// The metadata fields a Secret row keeps. Everything else is dropped, because annotations
+/// such as `kubectl.kubernetes.io/last-applied-configuration` hold the whole applied manifest,
+/// `data` included.
+const SECRET_METADATA_KEYS: [&str; 9] = [
+    "name",
+    "namespace",
+    "uid",
+    "resourceVersion",
+    "generation",
+    "creationTimestamp",
+    "deletionTimestamp",
+    "labels",
+    "ownerReferences",
+];
+
+/// The only annotations a Secret row keeps: Crossplane's own, which the overview reads for
+/// pause state and names.
+const SECRET_ANNOTATION_PREFIX: &str = "crossplane.io/";
+
+/// What a Secret listing may contribute: `{"metadata": ...}` built from a whitelist. No
+/// top-level field (`data`, `stringData`, `type`) and no foreign annotation survives.
+pub fn scrub_secret_metadata(object: &Value) -> Value {
+    let mut metadata = serde_json::Map::new();
+    if let Some(source) = object.get("metadata").and_then(Value::as_object) {
+        for key in SECRET_METADATA_KEYS
+            .iter()
+            .chain(std::iter::once(&"finalizers"))
+        {
+            if let Some(value) = source.get(*key) {
+                metadata.insert((*key).to_owned(), value.clone());
+            }
+        }
+        let annotations: serde_json::Map<String, Value> = source
+            .get("annotations")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.starts_with(SECRET_ANNOTATION_PREFIX))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if !annotations.is_empty() {
+            metadata.insert("annotations".into(), Value::Object(annotations));
+        }
+    }
+    serde_json::json!({ "metadata": metadata })
+}
 
 /// Secrets are listed metadata only, so no `data` ever reaches this process.
 pub fn lists_metadata_only(kind: &ManagedKind) -> bool {
@@ -115,9 +329,9 @@ pub fn lists_metadata_only(kind: &ManagedKind) -> bool {
 }
 
 /// Lists every type with at most [`OVERVIEW_CONCURRENCY`] requests in flight. `list` returns
-/// one type's objects or an error text, and bounds its own requests (see
+/// one type's objects or why it was skipped, and bounds its own requests (see
 /// [`OVERVIEW_REQUEST_TIMEOUT`]). When `deadline` passes, every request still running or
-/// waiting is dropped and skipped with [`DEADLINE_REASON`], and what finished stays.
+/// waiting is dropped and skipped as [`SkipReason::DeadlineReached`], and what finished stays.
 /// Objects follow the order of `types`.
 pub async fn list_bounded<F, Fut>(
     types: &[XrType],
@@ -126,7 +340,7 @@ pub async fn list_bounded<F, Fut>(
 ) -> OverviewFetch
 where
     F: Fn(XrType) -> Fut,
-    Fut: Future<Output = Result<Vec<Value>, String>>,
+    Fut: Future<Output = Result<Vec<Value>, SkipReason>>,
 {
     // Futures are built up front because a closure-mapped stream of borrowed items does not
     // satisfy the higher-ranked bounds of `tokio::spawn`.
@@ -139,7 +353,7 @@ where
         })
         .collect();
     let mut stream = futures_util::stream::iter(requests).buffer_unordered(OVERVIEW_CONCURRENCY);
-    let mut results: Vec<Option<Result<Vec<Value>, String>>> = vec![None; types.len()];
+    let mut results: Vec<Option<Result<Vec<Value>, SkipReason>>> = vec![None; types.len()];
     let mut deadline_hit = false;
     loop {
         let next = match deadline {
@@ -169,7 +383,7 @@ where
                 group: xr_type.group.clone(),
                 reason: match outcome {
                     Some(Err(reason)) => reason,
-                    _ => DEADLINE_REASON.to_owned(),
+                    _ => SkipReason::DeadlineReached,
                 },
             }),
         }
@@ -192,16 +406,20 @@ pub async fn discover_within<T, E: std::fmt::Display>(
     }
 }
 
-/// Runs the connect under [`CONNECT_TIMEOUT`].
+/// Runs the connect under `limit`, or with no limit when it is `None`.
 pub async fn connect_within<T>(
+    limit: Option<Duration>,
     connect: impl Future<Output = anyhow::Result<T>>,
 ) -> anyhow::Result<T> {
-    tokio::time::timeout(CONNECT_TIMEOUT, connect)
+    let Some(limit) = limit else {
+        return connect.await;
+    };
+    tokio::time::timeout(limit, connect)
         .await
         .unwrap_or_else(|_| {
             Err(anyhow::anyhow!(
                 "timed out connecting after {}s",
-                CONNECT_TIMEOUT.as_secs()
+                limit.as_secs()
             ))
         })
 }
@@ -237,6 +455,86 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn secret_metadata_is_rebuilt_from_a_whitelist() {
+        let applied = r#"{"data":{"password":"aHVudGVyMg=="}}"#;
+        let object = json!({
+            "apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+            "data": {"password": "aHVudGVyMg=="},
+            "stringData": {"password": "hunter2"},
+            "metadata": {
+                "name": "db", "namespace": "ns", "uid": "u", "resourceVersion": "7",
+                "generation": 2, "creationTimestamp": "2026-01-01T00:00:00Z",
+                "deletionTimestamp": "2026-01-02T00:00:00Z",
+                "labels": {"crossplane.io/composite": "xr"},
+                "ownerReferences": [{"name": "owner"}],
+                "finalizers": ["f"],
+                "managedFields": [{"manager": "kubectl"}],
+                "selfLink": "/x", "generateName": "db-",
+                "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration": applied,
+                    "crossplane.io/paused": "true",
+                    "crossplane.io/composition-resource-name": "secret",
+                    "crossplane.io/external-name": "db",
+                    "example.com/other": "x",
+                },
+            },
+        });
+        let scrubbed = scrub_secret_metadata(&object);
+        let keys: Vec<_> = scrubbed.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["metadata"], "no top-level field survives");
+        let metadata = scrubbed["metadata"].as_object().unwrap();
+        let mut kept: Vec<_> = metadata.keys().map(String::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(
+            kept,
+            [
+                "annotations",
+                "creationTimestamp",
+                "deletionTimestamp",
+                "finalizers",
+                "generation",
+                "labels",
+                "name",
+                "namespace",
+                "ownerReferences",
+                "resourceVersion",
+                "uid"
+            ]
+        );
+        let mut annotations: Vec<_> = metadata["annotations"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        annotations.sort_unstable();
+        assert_eq!(
+            annotations,
+            [
+                "crossplane.io/composition-resource-name",
+                "crossplane.io/external-name",
+                "crossplane.io/paused"
+            ]
+        );
+        assert!(!scrubbed.to_string().contains("aHVudGVyMg"));
+    }
+
+    #[test]
+    fn secret_metadata_without_crossplane_annotations_has_no_annotations_and_tolerates_junk() {
+        let only_foreign =
+            json!({"metadata": {"name": "a", "annotations": {"kubectl.kubernetes.io/x": "y"}}});
+        assert_eq!(
+            scrub_secret_metadata(&only_foreign),
+            json!({"metadata": {"name": "a"}})
+        );
+        assert_eq!(scrub_secret_metadata(&json!(null)), json!({"metadata": {}}));
+        assert_eq!(
+            scrub_secret_metadata(&json!({"metadata": "x"})),
+            json!({"metadata": {}})
+        );
+    }
     use crate::overview::test_helpers::*;
 
     fn typed(kind: &str) -> XrType {
@@ -252,33 +550,66 @@ mod tests {
     }
 
     fn retained_of(items: &[(&str, &str, &[&str])]) -> Retained {
-        items
+        let objects: Vec<Value> = items
             .iter()
-            .map(|(group, kind, names)| {
-                (
-                    ((*group).to_owned(), (*kind).to_owned()),
-                    Arc::new(names.iter().map(|name| kinded(group, kind, name)).collect()),
-                )
-            })
-            .collect()
+            .flat_map(|(group, kind, names)| names.iter().map(|name| kinded(group, kind, name)))
+            .collect();
+        let keep = items
+            .iter()
+            .map(|(group, kind, _)| ((*group).to_owned(), (*kind).to_owned()))
+            .collect();
+        retain_listed(&objects, &keep, &[], &Retained::default())
+    }
+
+    fn skip(kind: &str, group: &str, reason: SkipReason) -> SkippedType {
+        SkippedType {
+            kind: kind.into(),
+            group: group.into(),
+            reason,
+        }
+    }
+
+    #[test]
+    fn every_reason_knows_whether_waiting_can_fix_it_and_what_it_says() {
+        let table = [
+            (SkipReason::TimedOut, true, "timed out after 15s"),
+            (SkipReason::DeadlineReached, true, "load deadline reached"),
+            (
+                SkipReason::ClosureTruncated,
+                true,
+                "scope closure truncated",
+            ),
+            (
+                SkipReason::CoreDiscoveryFailed,
+                true,
+                "core API discovery failed",
+            ),
+            (SkipReason::Server("500 boom".into()), true, "500 boom"),
+            (SkipReason::NotReadable, false, "not readable"),
+            (SkipReason::NotServed, false, "kind not served"),
+            (SkipReason::Unauthorized("401".into()), false, "401"),
+            (SkipReason::Gone("404 gone".into()), false, "404 gone"),
+            (SkipReason::Other("odd".into()), false, "odd"),
+        ];
+        for (reason, transient, text) in table {
+            assert_eq!(reason.is_transient(), transient, "{reason:?}");
+            assert_eq!(reason.text(), text, "{reason:?}");
+        }
     }
 
     #[test]
     fn a_transiently_skipped_kind_falls_back_to_its_retained_objects_and_is_flagged_stale() {
-        let skip = |kind: &str, group: &str, reason: &str| SkippedType {
-            kind: kind.into(),
-            group: group.into(),
-            reason: reason.into(),
-        };
         let mut fetch = OverviewFetch {
             objects: vec![kinded("a.io", "Fresh", "f")],
             skipped: vec![
-                skip("Slow", "a.io", "timed out after 15s"),
-                skip("Late", "a.io", DEADLINE_REASON),
-                skip("Broken", "a.io", "500 internal"),
-                skip("Never", "a.io", "timed out after 15s"),
-                skip("Secret", "", NOT_READABLE_REASON),
-                skip("Ghost", "a.io", KIND_NOT_SERVED_REASON),
+                skip("Slow", "a.io", SkipReason::TimedOut),
+                skip("Late", "a.io", SkipReason::DeadlineReached),
+                skip("Broken", "a.io", SkipReason::Server("500".into())),
+                skip("Never", "a.io", SkipReason::TimedOut),
+                skip("Secret", "", SkipReason::NotReadable),
+                skip("Ghost", "a.io", SkipReason::NotServed),
+                skip("Deleted", "a.io", SkipReason::Gone("404".into())),
+                skip("Denied", "a.io", SkipReason::Unauthorized("401".into())),
             ],
             deadline_hit: false,
         };
@@ -288,15 +619,17 @@ mod tests {
             ("a.io", "Broken", &["b1"]),
             ("", "Secret", &["old-secret"]),
             ("a.io", "Ghost", &["g1"]),
+            ("a.io", "Deleted", &["d1"]),
+            ("a.io", "Denied", &["x1"]),
         ]);
-        let stale = reuse_stale(&mut fetch, &retained);
+        let stale = reuse_stale(&mut fetch.skipped, &mut fetch.objects, &retained);
         let stale_names: Vec<_> = stale.iter().map(|s| s.kind.as_str()).collect();
         assert_eq!(stale_names, ["Slow", "Late", "Broken"]);
         let left: Vec<_> = fetch.skipped.iter().map(|s| s.kind.as_str()).collect();
         assert_eq!(
             left,
-            ["Never", "Secret", "Ghost"],
-            "no data, forbidden, or not served stay skipped"
+            ["Never", "Secret", "Ghost", "Deleted", "Denied"],
+            "no data, forbidden, not served, gone, or unauthorized stay skipped"
         );
         let names: BTreeSet<_> = fetch
             .objects
@@ -304,8 +637,41 @@ mod tests {
             .filter_map(|o| o.pointer("/metadata/name").and_then(Value::as_str))
             .collect();
         assert_eq!(names, BTreeSet::from(["f", "s1", "s2", "l1", "b1"]));
-        assert!(!is_transient(NOT_READABLE_REASON) && !is_transient(CLOSURE_TRUNCATED_REASON));
-        assert!(is_transient("timed out after 15s") && is_transient(DEADLINE_REASON));
+    }
+
+    #[test]
+    fn a_kind_is_served_stale_for_a_bounded_number_of_loads() {
+        let keep: BTreeSet<(String, String)> =
+            BTreeSet::from([("a.io".to_owned(), "Flaky".to_owned())]);
+        let mut retained = retained_of(&[("a.io", "Flaky", &["f1"])]);
+        assert_eq!(retained.stale_loads("a.io", "Flaky"), Some(0));
+        for load in 1..=RETAINED_MAX_STALE_LOADS {
+            let mut skipped = vec![skip("Flaky", "a.io", SkipReason::TimedOut)];
+            let mut objects = Vec::new();
+            let stale = reuse_stale(&mut skipped, &mut objects, &retained);
+            assert_eq!((stale.len(), objects.len()), (1, 1), "load {load}");
+            assert!(skipped.is_empty());
+            retained = retain_listed(&objects, &keep, &stale, &retained);
+            assert_eq!(retained.stale_loads("a.io", "Flaky"), Some(load));
+        }
+        let mut skipped = vec![skip("Flaky", "a.io", SkipReason::TimedOut)];
+        let mut objects = Vec::new();
+        let stale = reuse_stale(&mut skipped, &mut objects, &retained);
+        assert!(
+            stale.is_empty() && objects.is_empty(),
+            "the age limit is reached"
+        );
+        assert_eq!(skipped.len(), 1, "now a plain skip");
+        let still_listed = BTreeSet::new();
+        let next = retain_listed(&objects, &still_listed, &stale, &retained);
+        assert!(!next.contains("a.io", "Flaky"), "its objects are dropped");
+
+        let fresh = retain_listed(&[kinded("a.io", "Flaky", "f2")], &keep, &[], &retained);
+        assert_eq!(
+            fresh.stale_loads("a.io", "Flaky"),
+            Some(0),
+            "a good load resets the age"
+        );
     }
 
     #[test]
@@ -321,10 +687,10 @@ mod tests {
             .iter()
             .map(|(g, k)| ((*g).to_owned(), (*k).to_owned()))
             .collect();
-        let retained = retain_listed(&objects, &keep);
+        let retained = retain_listed(&objects, &keep, &[], &Retained::default());
         assert_eq!(retained.len(), 2);
-        assert_eq!(retained[&("a.io".to_owned(), "Keep".to_owned())].len(), 2);
-        assert!(!retained.contains_key(&("a.io".to_owned(), "Dropped".to_owned())));
+        assert_eq!(retained.objects("a.io", "Keep").unwrap().len(), 2);
+        assert!(!retained.contains("a.io", "Dropped"));
     }
 
     #[test]
@@ -339,12 +705,23 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_connect_that_never_answers_fails_after_the_connect_timeout() {
         let started = Instant::now();
-        let error = connect_within::<()>(std::future::pending())
+        let error = connect_within::<()>(Some(CONNECT_TIMEOUT), std::future::pending())
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "timed out connecting after 20s");
         assert_eq!(started.elapsed(), CONNECT_TIMEOUT);
-        assert_eq!(connect_within(async { Ok(3) }).await.unwrap(), 3);
+        assert_eq!(
+            connect_within(Some(CONNECT_TIMEOUT), async { Ok(3) })
+                .await
+                .unwrap(),
+            3
+        );
+
+        let slow = connect_within(None, async {
+            tokio::time::sleep(CONNECT_TIMEOUT * 3).await;
+            Ok(7)
+        });
+        assert_eq!(slow.await.unwrap(), 7, "no limit waits as long as it takes");
     }
 
     #[tokio::test(start_paused = true)]
@@ -359,14 +736,14 @@ mod tests {
         assert_eq!(failed.to_string(), "boom");
     }
 
-    async fn fake_list(xr_type: XrType, delays: &[(&str, u64)]) -> Result<Vec<Value>, String> {
+    async fn fake_list(xr_type: XrType, delays: &[(&str, u64)]) -> Result<Vec<Value>, SkipReason> {
         let delay = delays
             .iter()
             .find(|(kind, _)| *kind == xr_type.kind)
             .map_or(0, |(_, seconds)| *seconds);
         tokio::time::sleep(Duration::from_secs(delay)).await;
         match xr_type.kind.as_str() {
-            "Broken" => Err("forbidden".into()),
+            "Broken" => Err(SkipReason::NotReadable),
             kind => Ok(vec![object_named(kind)]),
         }
     }
@@ -387,9 +764,9 @@ mod tests {
         let skipped: Vec<_> = fetch
             .skipped
             .iter()
-            .map(|s| (s.kind.as_str(), s.reason.as_str()))
+            .map(|s| (s.kind.as_str(), s.reason.clone()))
             .collect();
-        assert_eq!(skipped, [("Broken", "forbidden")]);
+        assert_eq!(skipped, [("Broken", SkipReason::NotReadable)]);
         assert!(!fetch.deadline_hit);
     }
 
@@ -406,13 +783,15 @@ mod tests {
         let skipped: Vec<_> = fetch
             .skipped
             .iter()
-            .map(|s| (s.kind.as_str(), s.reason.as_str()))
+            .map(|s| (s.kind.as_str(), s.reason.clone()))
             .collect();
         assert_eq!(
             skipped,
-            [("Late1", DEADLINE_REASON), ("Late2", DEADLINE_REASON)]
+            [
+                ("Late1", SkipReason::DeadlineReached),
+                ("Late2", SkipReason::DeadlineReached)
+            ]
         );
-        assert_eq!(DEADLINE_REASON, "load deadline reached");
     }
 
     #[tokio::test(start_paused = true)]

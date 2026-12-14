@@ -28,18 +28,23 @@ an error together with a resource or a reserved command. `Scope::parse` in
 startup, not when the overview first loads. A single `*` means no limit. `:scope` changes the session scope from a picker built from
 `GroupSummary` rows (every XR group with its type count, and an XR count for the groups the
 load fetched) that each load stores; applying it cancels the running load and bumps the
-generation, as a context switch does.
+generation, as a context switch does. A scope change also clears the skipped and stale lists, so the marker and `:skipped`
+never describe the old scope, and keeps the retained objects, which are keyed by kind.
 
 The scope also limits what a load fetches. `fetch_scoped_xrs` lists only the XR types whose
 group the scope covers, then repeats for the XR types that the fetched XRs reference
 through `resourceRefs` and that are not fetched yet, so nested XRs under an in-scope root
-still appear. It stops after `SCOPE_CLOSURE_MAX_ROUNDS` (8) rounds and adds a
-`scope closure truncated` skip note if types were still pending. Managed kinds come from
+still appear. It stops after `SCOPE_CLOSURE_MAX_ROUNDS` (8) rounds and skips each type still
+pending as `scope closure truncated`. A deadline in the first round (the in-scope types) fails
+the load, as in the unlimited case. A deadline in a later round keeps everything fetched so
+far, skips the unfinished types the same way, and lets the load succeed with the partial
+marker. Managed kinds come from
 the refs of every fetched XR. The unlimited scope covers every type, so it is one round,
 as before. `build_forest` still filters roots by scope as a safety net. An in-scope XR whose
 parent is out of scope is no longer reachable through a fetched parent, so it appears as a
 root. Types per group come from discovery for every group, but XR counts exist only for
-groups whose types were all fetched, and no request is made just for counts.
+groups whose types all listed (fresh or restored from retained objects), so a group with a
+type that timed out or failed shows its type count only, and no request is made just for counts.
 
 The default source is `crossplane resource trace -o json`. A legacy `--cmd`
 string is parsed as shell words but never run through a shell. Structured
@@ -98,16 +103,25 @@ managed resources keeps what finished and skips the rest as `load deadline reach
 while discovery or XR listing hitting it fails the load, so the previous snapshot stays.
 Expired requests are dropped, which cancels them. The CompositionRevision discovery
 runs under the same request timeout, so its refreshing flag is always released, and
-`Kubernetes::connect`, discovery included, gets `CONNECT_TIMEOUT` (20 s) and fails with
-`timed out connecting after 20s`. Opening a trace aborts the running load and frees its
+the overview's own connects (startup, the `:ctx` switch, and a reconnect), discovery included,
+get `CONNECT_TIMEOUT` (20 s) and fail with `timed out connecting after 20s`. The decision is
+the pure `connect_policy(mode)`. `Kubernetes::connect` itself is unbounded, and a direct
+trace never gets the limit, so a slow credential plugin can finish. Opening a trace aborts the running load and frees its
 slot, so `Esc` back starts the refresh at once.
 
-The session keeps the objects of the last load that listed each kind (`Retained`, an
-`Arc<Vec<Value>>` per (group, kind), pruned to the kinds still referenced). When a later load
-skips a kind for a reason that can heal (a timeout, the deadline, an error; not
-`not readable`, `kind not served`, or the closure note), `reuse_stale` puts those
-objects back and reports the kind as stale. This costs a second copy of the listed
-objects in memory. `seen` and the collapsed set are pruned only after a load with no such
+The session keeps the objects of the last load that listed each kind (`Retained`, a
+list of `Arc<Value>` per (group, kind), pruned to the kinds still referenced). When a later load
+skips a kind for a reason that can heal, `reuse_stale` puts those
+objects back and reports the kind as stale. Reasons are typed (`SkipReason`). Transient ones
+are a page timeout, the load deadline, `scope closure truncated`, a failed core discovery,
+and 5xx, 408, 429, or connection errors. `not readable` (403), `kind not served`, 401, and
+404 or 410 (the kind is gone) are not, so a deleted CRD's objects never linger. A kind is
+served stale for at most `RETAINED_MAX_STALE_LOADS` (10) loads in a row, after which it is a
+plain skip and its objects are dropped. If `/api` discovery fails, core kinds that XRs reference
+are skipped as `core API discovery failed` (transient) instead of `kind not served`, and fall
+back to their retained objects. `Retained` is built after projection from the snapshot's own
+`Arc<Value>`s (`Retained::from_snapshot`), so it costs a pointer per object and no second copy;
+only a kind that is actually skipped clones its objects, at that moment. `seen` and the collapsed set are pruned only after a load with no such
 skips, so a flapping kind cannot reset the rows a user expanded.
 
 A successful action on the overview screen also schedules two settle refreshes, at
@@ -356,7 +370,12 @@ so discovery also fetches `/api` with the same aggregated Accept header, concurr
 kinds). XR type selection still ignores the core group. Core kinds that XRs reference, such
 as `ServiceAccount` and `ConfigMap`, are listed like any other kind at `/api/v1`. `Secret`
 is listed metadata only (`Api::list_metadata`, `PartialObjectMetadataList`), so no `data`
-reaches the process, and the row has apiVersion, kind, and metadata. A kind the API refuses to
+reaches the process, and the row has apiVersion, kind, and metadata. The metadata is rebuilt
+from a whitelist (`scrub_secret_metadata`): name, namespace, uid, resourceVersion,
+generation, the timestamps, labels, ownerReferences, finalizers, and only the
+`crossplane.io/` annotations. Foreign annotations such as
+`kubectl.kubernetes.io/last-applied-configuration`, which can hold the whole applied manifest,
+are dropped. A kind the API refuses to
 list with 403 is skipped as `not readable`, not reported as an error. Viewing a Secret row
 with `y`, `d`, or `s` uses the live single-object path, where RBAC is the boundary, as
 before. Discovery and listing are read-only, so they run under `--readonly`.

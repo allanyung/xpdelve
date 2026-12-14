@@ -56,7 +56,7 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
     let mut next_frame = time::Instant::now();
     let mut next_spinner = Instant::now();
     let mut dirty = true;
-    connect_kubernetes(cli, 0, &sender);
+    connect_kubernetes(cli, 0, connect_policy(&mode), &sender);
     app.latest_release = crate::update::cached(&crate::update::cache_path());
     if app.config.update_check {
         start_update_check(&sender);
@@ -328,7 +328,7 @@ async fn handle_ui_action(
             if context.is_some() {
                 cli.context = context;
             }
-            connect_kubernetes(&cli, epoch, sender);
+            connect_kubernetes(&cli, epoch, connect_policy(&Mode::Overview), sender);
         }
         action => start_action(app, action, sender, cli),
     }
@@ -351,7 +351,21 @@ pub(super) fn update_refresh_interval(refresh: &mut time::Interval, interval: Du
     }
 }
 
-fn connect_kubernetes(cli: &Cli, epoch: u64, sender: &mpsc::Sender<AppEvent>) {
+/// How long a connect may take. Only the overview bounds it: a direct trace waits as long as
+/// the credential plugin needs.
+pub(super) fn connect_policy(mode: &Mode) -> Option<Duration> {
+    match mode {
+        Mode::Overview => Some(crate::overview::CONNECT_TIMEOUT),
+        Mode::Trace(_) => None,
+    }
+}
+
+fn connect_kubernetes(
+    cli: &Cli,
+    epoch: u64,
+    limit: Option<Duration>,
+    sender: &mpsc::Sender<AppEvent>,
+) {
     let kubeconfig = cli.kubeconfig.clone();
     let context = cli.context.clone();
     let sender = sender.clone();
@@ -368,9 +382,12 @@ fn connect_kubernetes(cli: &Cli, epoch: u64, sender: &mpsc::Sender<AppEvent>) {
         let _ = sender
             .send(AppEvent::ContextResolved { epoch, name: named })
             .await;
-        let result = Kubernetes::connect(kubeconfig.as_deref(), context.as_deref())
-            .await
-            .map_err(|error| error.to_string());
+        let result = crate::overview::connect_within(
+            limit,
+            Kubernetes::connect(kubeconfig.as_deref(), context.as_deref()),
+        )
+        .await
+        .map_err(|error| error.to_string());
         let _ = sender
             .send(AppEvent::KubernetesReady { epoch, result })
             .await;
@@ -381,9 +398,12 @@ fn connect_context(cli: &Cli, epoch: u64, context: String, sender: &mpsc::Sender
     let kubeconfig = cli.kubeconfig.clone();
     let sender = sender.clone();
     tokio::spawn(async move {
-        let result = Kubernetes::connect(kubeconfig.as_deref(), Some(&context))
-            .await
-            .map_err(|error| crate::kubernetes::format_error(&error));
+        let result = crate::overview::connect_within(
+            connect_policy(&Mode::Overview),
+            Kubernetes::connect(kubeconfig.as_deref(), Some(&context)),
+        )
+        .await
+        .map_err(|error| crate::kubernetes::format_error(&error));
         let _ = sender
             .send(AppEvent::KubernetesReady { epoch, result })
             .await;
@@ -919,46 +939,56 @@ pub(super) async fn load_overview(
             kubernetes.list_xrs(&types, deadline).await
         })
         .await;
+    let attempted_types = scoped.attempted.len();
+    let attempted = scoped.attempted;
+    let mut xrs = crate::overview::xr_fetch_or_timeout(scoped.fetch)?;
+    let mut stale = crate::overview::reuse_stale(&mut xrs.skipped, &mut xrs.objects, &retained);
     let groups = crate::overview::group_summaries(
         &discovery.xr_types,
-        &scoped.fetched,
-        &scoped.fetch.objects,
+        &crate::overview::listed_types(&attempted, &xrs.skipped),
+        &xrs.objects,
     );
-    let fetched_types = scoped.fetched.len();
-    let scoped_fetched = scoped.fetched;
-    let mut xrs = crate::overview::xr_fetch_or_timeout(scoped.fetch)?;
-    let mut stale = crate::overview::reuse_stale(&mut xrs, &retained);
-    let (kinds, unresolved) =
+    let (kinds, mut unresolved) =
         crate::overview::managed_kinds(&xrs.objects, &discovery.xr_types, &discovery.catalog);
     let mut managed = kubernetes
         .list_managed(&kinds, crate::overview::MANAGED_LABEL_SELECTOR, deadline)
         .await;
-    stale.extend(crate::overview::reuse_stale(&mut managed, &retained));
-    let keep: BTreeSet<(String, String)> = scoped_fetched
+    stale.extend(crate::overview::reuse_stale(
+        &mut managed.skipped,
+        &mut managed.objects,
+        &retained,
+    ));
+    let listed = attempted_types + kinds.len() + unresolved.len();
+    let referenced: BTreeSet<(String, String)> = attempted
         .into_iter()
         .chain(
             kinds
                 .iter()
                 .map(|kind| (kind.group.clone(), kind.kind.clone())),
         )
+        .chain(
+            unresolved
+                .iter()
+                .map(|kind| (kind.group.clone(), kind.kind.clone())),
+        )
         .collect();
-    let listed = fetched_types + kinds.len() + unresolved.len();
+    stale.extend(crate::overview::reuse_stale(
+        &mut unresolved,
+        &mut managed.objects,
+        &retained,
+    ));
     let mut skipped = xrs.skipped;
     skipped.extend(unresolved);
     skipped.extend(managed.skipped);
+    let keep = crate::overview::listed_types(&referenced, &skipped);
     tokio::task::spawn_blocking(move || {
-        let retained = crate::overview::retain_listed(
-            &xrs.objects
-                .iter()
-                .chain(&managed.objects)
-                .cloned()
-                .collect::<Vec<_>>(),
-            &keep,
-        );
         let forest = build_forest(xrs.objects, managed.objects, &scope);
         let total = forest.total;
         Snapshot::project_forest(forest.roots)
             .map(|snapshot| OverviewLoad {
+                retained: crate::overview::Retained::from_snapshot(
+                    &snapshot, &keep, &stale, &retained,
+                ),
                 snapshot,
                 type_count,
                 scope_types,
@@ -967,7 +997,6 @@ pub(super) async fn load_overview(
                 total,
                 skipped,
                 stale,
-                retained,
             })
             .map_err(|error| error.to_string())
     })

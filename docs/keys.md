@@ -492,8 +492,8 @@ The overview refreshes every 30 seconds, one load at a time. If a load fails, th
 previous list stays on screen and the status line shows the error. A load gives up after 25 seconds,
 and no single request may take longer than 15, so one hung request cannot stall a
 refresh: a slow kind is skipped (`timed out after 15s`) and listing stops at the
-deadline with what it has (`load deadline reached`). Connecting to a cluster gives up after
-20 seconds (`timed out connecting after 20s`). `r` refreshes
+deadline with what it has (`load deadline reached`). The overview gives up connecting to a cluster after
+20 seconds (`timed out connecting after 20s`); a direct trace does not. `r` refreshes
 now. `P` pauses automatic refresh of the current screen, and `--no-watch` starts
 with it off. `--watch-interval` sets the trace interval only. After a successful pause, unpause, reconcile, or upgrade the overview also refreshes
 3 and 8 seconds after the action finished, so a row does not show a transitional
@@ -519,8 +519,10 @@ A load that leaves kinds out never writes to the status line. The Resources row 
 summary panel carries a marker instead, and it stays until a load lists everything:
 `⚠ N kinds skipped` (warning color) for kinds with nothing to show, `⚠ N kinds stale` for kinds
 whose objects come from an earlier load because this one failed or timed out, and
-`M not readable` (subtle) for kinds RBAC forbids. A kind that is skipped keeps the objects
-of its last successful listing, so one flapping kind does not empty the screen. Each page of
+`M not readable` (subtle) for kinds RBAC forbids. A kind that is skipped for a reason that can
+heal (a timeout, the deadline, a server error, a failed core discovery) keeps the objects of
+its last successful listing for up to 10 loads in a row, so one flapping kind does not empty
+the screen. A kind that is gone (404 or 410), unauthorized, or forbidden never shows old objects. Each page of
 a long list gets the 15 second request timeout, and the whole load keeps its 25 second
 deadline. Rows you expanded or collapsed stay as you left them across a load that skipped
 a kind, and are tidied up after a clean one.
@@ -545,7 +547,7 @@ the slots are dropped below 92 columns.
 
 `:scope` opens a checklist of the API groups that have composite resources on the
 cluster, with the XR type count of each from discovery, whatever the current scope, and
-the XR count (`N types · M XRs`) for the groups the last load fetched. A group outside the
+the XR count (`N types · M XRs`) for the groups whose types the last load listed in full. A group outside the
 scope shows `N types` only, because xpdelve does not list its XRs. It lists
 the groups from the last load, or says `Loading API groups...` until the first load
 lands. The first row, `All groups (no limit)`, is checked when the scope is unlimited.

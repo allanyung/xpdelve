@@ -56,6 +56,8 @@ pub type ManagedKind = XrType;
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Catalog {
     kinds: BTreeMap<(String, String), ManagedKind>,
+    /// `/api` discovery failed, so a core kind missing here is unknown, not unserved.
+    core_failed: bool,
 }
 
 impl Catalog {
@@ -75,7 +77,20 @@ impl Catalog {
                     namespaced: resource.namespaced,
                 });
         }
-        Self { kinds }
+        Self {
+            kinds,
+            core_failed: false,
+        }
+    }
+
+    /// Marks that core group discovery failed.
+    pub fn with_core_failed(mut self) -> Self {
+        self.core_failed = true;
+        self
+    }
+
+    pub fn core_failed(&self) -> bool {
+        self.core_failed
     }
 
     pub fn get(&self, group: &str, kind: &str) -> Option<&ManagedKind> {
@@ -106,6 +121,13 @@ impl OverviewDiscovery {
             catalog,
         }
     }
+
+    /// Records that `/api` discovery failed, so core kinds are skipped as unknown rather
+    /// than reported as unserved.
+    pub fn with_core_failed(mut self) -> Self {
+        self.catalog = self.catalog.with_core_failed();
+        self
+    }
 }
 
 /// Kinds that composites reference but that are not managed resources: usages only record
@@ -119,7 +141,8 @@ pub(super) fn api_group(api_version: &str) -> &str {
 /// The distinct kinds referenced from the composites' `spec.crossplane.resourceRefs` that
 /// are worth listing, resolved through `catalog`. `Usage` and `ClusterUsage` and the
 /// composite types themselves are left out, and a kind the cluster does not serve is
-/// reported as skipped. Core group kinds such as `ConfigMap` are listed like any other.
+/// reported as skipped (as [`SkipReason::CoreDiscoveryFailed`] for a core kind when `/api`
+/// discovery failed). Core group kinds such as `ConfigMap` are listed like any other.
 /// Both lists are sorted by kind, then group.
 pub fn managed_kinds(
     xrs: &[Value],
@@ -159,9 +182,13 @@ pub fn managed_kinds(
         match catalog.get(&group, &kind) {
             Some(found) => kinds.push(found.clone()),
             None => skipped.push(SkippedType {
+                reason: if group.is_empty() && catalog.core_failed() {
+                    SkipReason::CoreDiscoveryFailed
+                } else {
+                    SkipReason::NotServed
+                },
                 kind,
                 group,
-                reason: KIND_NOT_SERVED_REASON.into(),
             }),
         }
     }
@@ -401,9 +428,40 @@ mod tests {
         assert_eq!(got, [("mr.io", "Bucket"), ("mr.io", "Role")]);
         let skipped: Vec<_> = skipped
             .iter()
-            .map(|s| (s.kind.as_str(), s.group.as_str(), s.reason.as_str()))
+            .map(|s| (s.kind.as_str(), s.group.as_str(), s.reason.text()))
             .collect();
-        assert_eq!(skipped, [("Vanished", "gone.io", "kind not served"),]);
+        assert_eq!(
+            skipped,
+            [("Vanished", "gone.io", "kind not served".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_failed_core_discovery_reports_core_kinds_as_unknown_not_unserved() {
+        let xrs = vec![xr(
+            "a.io",
+            "Root",
+            None,
+            "r",
+            &[
+                json!({"apiVersion": "v1", "kind": "ConfigMap", "name": "c"}),
+                reference("gone.io", "Vanished", None, "v"),
+            ],
+        )];
+        let catalog = Catalog::default().with_core_failed();
+        let (kinds, skipped) = managed_kinds(&xrs, &[], &catalog);
+        assert!(kinds.is_empty());
+        let reasons: Vec<_> = skipped
+            .iter()
+            .map(|s| (s.kind.as_str(), s.reason.clone()))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("ConfigMap", SkipReason::CoreDiscoveryFailed),
+                ("Vanished", SkipReason::NotServed)
+            ]
+        );
     }
 
     #[test]
@@ -430,8 +488,8 @@ mod tests {
         assert_eq!(got, [("", "ConfigMap"), ("", "Secret")]);
         assert_eq!(skipped.len(), 1);
         assert_eq!(
-            (skipped[0].kind.as_str(), skipped[0].reason.as_str()),
-            ("Ghost", "kind not served")
+            (skipped[0].kind.as_str(), &skipped[0].reason),
+            ("Ghost", &SkipReason::NotServed)
         );
         assert!(lists_metadata_only(&kinds[1]) && !lists_metadata_only(&kinds[0]));
         let named_secret = ManagedKind {
