@@ -3,7 +3,7 @@ use super::render::render;
 use super::state::ACTION_IN_PROGRESS;
 use super::terminal::TerminalGuard;
 use super::*;
-use crate::overview::{OVERVIEW_REFRESH_INTERVAL, Scope, build_forest};
+use crate::overview::{OVERVIEW_REFRESH_INTERVAL, OVERVIEW_SETTLE_DELAYS, Scope, build_forest};
 
 const KUBERNETES_UNAVAILABLE: &str = "Kubernetes client is unavailable";
 
@@ -158,6 +158,11 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
                         }
                     }
                     AppEvent::TraceFinished { .. } => {}
+                    AppEvent::OverviewSettle { epoch } => {
+                        if app.overview_settle_allowed(epoch) {
+                            request_overview_refresh(&mut app, &sender);
+                        }
+                    }
                     AppEvent::OverviewLoaded { generation, result } => {
                         app.apply_overview(generation, result);
                         if app.overview_refresh_due() {
@@ -204,6 +209,9 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
                         }
                         if refresh && (succeeded || batch) {
                             request_active_refresh(&mut app, cli, &sender, &mut active, false);
+                            if let Some(epoch) = app.begin_overview_settle() {
+                                schedule_overview_settle(epoch, &sender);
+                            }
                         }
                     }
                     AppEvent::Retry { generation }
@@ -853,6 +861,16 @@ fn request_refresh(
             .send(AppEvent::TraceFinished { generation, result })
             .await;
     });
+}
+
+fn schedule_overview_settle(epoch: u64, sender: &mpsc::Sender<AppEvent>) {
+    for delay in OVERVIEW_SETTLE_DELAYS {
+        let sender = sender.clone();
+        tokio::spawn(async move {
+            time::sleep(delay).await;
+            let _ = sender.send(AppEvent::OverviewSettle { epoch }).await;
+        });
+    }
 }
 
 fn schedule_retry(app: &App, sender: &mpsc::Sender<AppEvent>) {

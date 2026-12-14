@@ -218,7 +218,7 @@ const HELP_LINES: &[&str] = &[
     "  a                 overview: mark every visible upgradable resource",
     "  u                 overview: review revision upgrades (marked or selected)",
     "  p                 pause / unpause resource (or marked resources)",
-    "  f                 trace: request immediate reconcile (or marked)",
+    "  f                 request immediate reconcile (or marked)",
     "  Ctrl+D            trace: delete resource (or marked resources)",
     "  Ctrl+X            trace: select finalizers to remove (from marked)",
     "  e                 trace: kubectl edit",
@@ -247,6 +247,10 @@ enum AppEvent {
         result: TraceResult,
     },
     KubernetesReady(Result<Arc<Kubernetes>, String>),
+    /// A follow-up overview refresh after an action. Ignored unless `epoch` is the latest.
+    OverviewSettle {
+        epoch: u64,
+    },
     OverviewLoaded {
         generation: u64,
         result: Result<OverviewLoad, String>,

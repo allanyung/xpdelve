@@ -48,6 +48,8 @@ pub(super) fn overview_counts(snapshot: &Snapshot) -> OverviewCounts {
 
 pub(super) struct OverviewSession {
     pub(super) generation: u64,
+    /// Bumped by every action that schedules follow-up refreshes, so older ones go stale.
+    pub(super) settle_epoch: u64,
     /// A load task is running. It stays set after the overview screen is left, until that task's
     /// result arrives, so two loads never overlap.
     pub(super) in_flight: bool,
@@ -66,6 +68,7 @@ impl OverviewSession {
     pub(super) fn new(scope: Scope) -> Self {
         Self {
             generation: 0,
+            settle_epoch: 0,
             in_flight: false,
             pending: false,
             stash: None,
@@ -268,6 +271,23 @@ impl App {
         Some((overview.generation, kubernetes))
     }
 
+    /// Starts a new settle burst and returns its epoch, which supersedes any earlier burst.
+    /// `None` when the overview is not the active screen.
+    pub(super) fn begin_overview_settle(&mut self) -> Option<u64> {
+        if self.screen != Screen::Overview {
+            return None;
+        }
+        let overview = self.overview.as_mut()?;
+        overview.settle_epoch = overview.settle_epoch.wrapping_add(1);
+        Some(overview.settle_epoch)
+    }
+
+    /// Whether a settle event should trigger an overview refresh right now.
+    pub(super) fn overview_settle_allowed(&self, epoch: u64) -> bool {
+        let latest = self.overview.as_ref().map(|overview| overview.settle_epoch);
+        settle_allowed(latest, epoch, self.screen, self.paused, self.cli.no_watch)
+    }
+
     pub(super) fn overview_refresh_due(&self) -> bool {
         self.screen == Screen::Overview
             && self
@@ -306,6 +326,19 @@ impl App {
             }
         }
     }
+}
+
+/// A settle event runs only if it belongs to the latest action and automatic refresh is
+/// active on the overview screen. It is deliberately independent of whether a load is running:
+/// the single-flight rule in `begin_overview_refresh` coalesces that case.
+fn settle_allowed(
+    latest_epoch: Option<u64>,
+    epoch: u64,
+    screen: Screen,
+    paused: bool,
+    no_watch: bool,
+) -> bool {
+    latest_epoch == Some(epoch) && screen == Screen::Overview && !paused && !no_watch
 }
 
 fn skipped_summary(skipped: &[SkippedType], type_count: usize) -> Option<String> {

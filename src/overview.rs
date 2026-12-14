@@ -50,6 +50,13 @@ pub fn select_xr_types(resources: impl IntoIterator<Item = DiscoveredResource>) 
 /// Upper bound on in-flight list requests while fetching every XR type.
 pub const OVERVIEW_CONCURRENCY: usize = 8;
 pub const OVERVIEW_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+/// Extra overview refreshes after a successful action, measured from when it finished. The
+/// first read often lands while Crossplane is still reconciling, so these catch the result
+/// without waiting for [`OVERVIEW_REFRESH_INTERVAL`].
+pub const OVERVIEW_SETTLE_FIRST_DELAY: Duration = Duration::from_secs(3);
+pub const OVERVIEW_SETTLE_SECOND_DELAY: Duration = Duration::from_secs(8);
+pub const OVERVIEW_SETTLE_DELAYS: [Duration; 2] =
+    [OVERVIEW_SETTLE_FIRST_DELAY, OVERVIEW_SETTLE_SECOND_DELAY];
 
 /// A type whose instances could not be listed.
 #[derive(Clone, Debug, Eq, PartialEq)]

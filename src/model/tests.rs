@@ -774,3 +774,180 @@ fn forest_headers_collapse_and_stay_as_ancestors_of_health_matches() {
         [2, 4, 5]
     );
 }
+
+fn resuming_probe(
+    kind: &str,
+    api_version: &str,
+    annotations: Value,
+    conditions: Value,
+    deleting: bool,
+    trace_error: bool,
+) -> ProjectedNode {
+    let mut object = serde_json::json!({
+        "apiVersion": api_version,
+        "kind": kind,
+        "metadata": {"name": "example", "annotations": annotations},
+        "status": {"conditions": conditions}
+    });
+    if deleting {
+        object["metadata"]["deletionTimestamp"] = serde_json::json!("2026-09-20T08:49:00Z");
+    }
+    let mut trace = serde_json::json!({ "object": object });
+    if trace_error {
+        trace["error"] = serde_json::json!({"message": "boom"});
+    }
+    Snapshot::parse(trace.to_string().as_bytes()).unwrap().nodes[0].clone()
+}
+
+fn synced_paused_reason() -> Value {
+    serde_json::json!({"type":"Synced","status":"False","reason":"ReconcilePaused","message":"Reconciliation is paused"})
+}
+
+#[test]
+fn unpaused_resource_with_reconcile_paused_reason_is_resuming_and_unknown() {
+    let ready = serde_json::json!({"type":"Ready","status":"True"});
+    for annotations in [
+        serde_json::json!({}),
+        serde_json::json!({"crossplane.io/paused": "false"}),
+    ] {
+        let node = resuming_probe(
+            "Resource",
+            "example.io/v1",
+            annotations,
+            serde_json::json!([synced_paused_reason(), ready]),
+            false,
+            false,
+        );
+        assert_eq!(node.status, "Resuming");
+        assert_eq!(node.health, Health::Unknown);
+        assert_eq!(node.synced, Some(false));
+        assert!(!node.paused);
+        assert!(matches_query(&node, "status:resuming"));
+        assert!(
+            node.status_details
+                .as_deref()
+                .unwrap()
+                .contains("ReconcilePaused")
+        );
+    }
+    let missing_ready = resuming_probe(
+        "Resource",
+        "example.io/v1",
+        serde_json::json!({}),
+        serde_json::json!([synced_paused_reason()]),
+        false,
+        false,
+    );
+    assert_eq!(missing_ready.status, "Resuming");
+}
+
+#[test]
+fn resuming_rows_are_in_the_unhealthy_filter_with_other_unknown_rows() {
+    let trace = serde_json::json!({
+        "object": healthy_object("Root", "root"),
+        "children": [{"object": {
+            "apiVersion":"example.io/v1","kind":"Child","metadata":{"name":"child"},
+            "status":{"conditions":[synced_paused_reason()]}
+        }}]
+    });
+    let snapshot = Snapshot::parse(trace.to_string().as_bytes()).unwrap();
+    let visible =
+        |filter| snapshot.visible_indices(&HashSet::new(), &HashSet::new(), None, None, filter);
+    assert_eq!(visible(HealthFilter::Unhealthy), vec![0, 1]);
+    assert_eq!(visible(HealthFilter::Healthy), vec![0]);
+}
+
+#[test]
+fn paused_resource_with_reconcile_paused_reason_keeps_its_error_status() {
+    let node = resuming_probe(
+        "Resource",
+        "example.io/v1",
+        serde_json::json!({"crossplane.io/paused": "true"}),
+        serde_json::json!([synced_paused_reason(), {"type":"Ready","status":"True"}]),
+        false,
+        false,
+    );
+    assert!(node.paused);
+    assert_eq!(node.status, "Error");
+    assert_eq!(node.health, Health::Unhealthy);
+}
+
+#[test]
+fn resuming_needs_reconcile_paused_to_be_the_only_problem() {
+    let probe = |conditions: Value| {
+        resuming_probe(
+            "Resource",
+            "example.io/v1",
+            serde_json::json!({}),
+            conditions,
+            false,
+            false,
+        )
+    };
+    let failing_ready = probe(serde_json::json!([
+        synced_paused_reason(),
+        {"type":"Ready","status":"False","reason":"Waiting"}
+    ]));
+    assert_eq!(failing_ready.status, "Error");
+    assert_eq!(failing_ready.health, Health::Unhealthy);
+
+    let warning = probe(serde_json::json!([
+        synced_paused_reason(),
+        {"type":"Ready","status":"True","reason":"Warning"}
+    ]));
+    assert_eq!(warning.status, "Warning");
+    assert_eq!(warning.health, Health::Warning);
+
+    let other_reason = probe(serde_json::json!([
+        {"type":"Synced","status":"False","reason":"ReconcileError"},
+        {"type":"Ready","status":"True"}
+    ]));
+    assert_eq!(other_reason.status, "Error");
+    assert_eq!(other_reason.health, Health::Unhealthy);
+
+    let near_miss = probe(serde_json::json!([
+        {"type":"Synced","status":"False","reason":"reconcilepaused"},
+        {"type":"Ready","status":"True"}
+    ]));
+    assert_eq!(near_miss.status, "Error");
+}
+
+#[test]
+fn resuming_does_not_override_deletion_trace_errors_or_packages() {
+    let conditions = serde_json::json!([synced_paused_reason(), {"type":"Ready","status":"True"}]);
+    let deleting = resuming_probe(
+        "Resource",
+        "example.io/v1",
+        serde_json::json!({}),
+        conditions.clone(),
+        true,
+        false,
+    );
+    assert_eq!(deleting.status, "Deleting");
+    assert_eq!(deleting.health, Health::Unhealthy);
+
+    let errored = resuming_probe(
+        "Resource",
+        "example.io/v1",
+        serde_json::json!({}),
+        conditions.clone(),
+        false,
+        true,
+    );
+    assert_eq!(errored.status, "Error");
+    assert_eq!(errored.health, Health::Unhealthy);
+
+    let package = resuming_probe(
+        "Provider",
+        "pkg.crossplane.io/v1",
+        serde_json::json!({}),
+        serde_json::json!([
+            {"type":"Installed","status":"False","reason":"ReconcilePaused"},
+            {"type":"Healthy","status":"True"}
+        ]),
+        false,
+        false,
+    );
+    assert_eq!(package.status, "Error");
+    assert_eq!(package.health, Health::Unhealthy);
+}

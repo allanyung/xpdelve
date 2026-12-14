@@ -98,6 +98,9 @@ struct ConditionProjection<'a> {
     synced_condition: ConditionView<'a>,
     package: bool,
     package_revision: bool,
+    /// Crossplane keeps `Synced=False` with reason `ReconcilePaused` until its next
+    /// reconcile after an unpause. That is a transition, not a failure.
+    resuming: bool,
 }
 
 /// Header rows are synthetic: they have no object or UID and are never actionable.
@@ -473,6 +476,13 @@ fn resource_node(
     let ready = state_bool(ready_state);
     let synced = state_bool(synced_state);
     let trace_error = node.error.as_ref().map(error_text);
+    let resuming = !paused
+        && !package_kind
+        && synced_state == ConditionState::False
+        && synced_condition.has_reason_exactly("ReconcilePaused")
+        && matches!(ready_state, ConditionState::True | ConditionState::Missing)
+        && !relevant_reason_is(ready_condition, synced_condition, "Warning")
+        && !relevant_reason_is(ready_condition, synced_condition, "Unknown");
     let projection = ConditionProjection {
         ready: ready_state,
         synced: synced_state,
@@ -480,6 +490,7 @@ fn resource_node(
         synced_condition,
         package: package_kind,
         package_revision,
+        resuming,
     };
     let status = status_text(&node.object, node.error.as_ref(), projection);
     let status_details = status_details(
@@ -499,7 +510,7 @@ fn resource_node(
         Health::Unhealthy
     } else if relevant_reason_is(ready_condition, synced_condition, "Warning") {
         Health::Warning
-    } else if relevant_reason_is(ready_condition, synced_condition, "Unknown") {
+    } else if resuming || relevant_reason_is(ready_condition, synced_condition, "Unknown") {
         Health::Unknown
     } else {
         resource_health(ready_state, synced_state, package_kind, package_revision)
@@ -660,6 +671,13 @@ impl<'a> ConditionView<'a> {
             .is_some_and(|reason| reason.eq_ignore_ascii_case(expected))
     }
 
+    fn has_reason_exactly(self, expected: &str) -> bool {
+        self.0
+            .and_then(|condition| condition.get("reason"))
+            .and_then(Value::as_str)
+            == Some(expected)
+    }
+
     fn inner(self) -> Option<&'a Value> {
         self.0
     }
@@ -776,6 +794,9 @@ fn problem_status(projection: ConditionProjection<'_>) -> Option<&'static str> {
         "Unknown",
     ) {
         return Some("Unknown");
+    }
+    if projection.resuming {
+        return Some("Resuming");
     }
     // Revisions derive health from RevisionHealthy (or legacy Healthy), not Installed.
     let synced = if projection.package_revision {

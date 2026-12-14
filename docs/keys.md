@@ -222,12 +222,15 @@ Problematic resources display short status labels:
 | `Forbidden`, `Unauthorized` | 403/401 trace errors where the user lacks access to read the object (shown as warnings) |
 | `Error` | Other trace or reconciliation/installation failures |
 | `Creating` | False readiness/health conditions with reason `Creating` |
+| `Resuming` | A resource that is not paused has `Synced=False` with reason `ReconcilePaused` and nothing else wrong; Crossplane keeps that condition for a moment after an unpause. Health is Unknown (neutral colour), and `SYNCED` still shows `False` |
 | `Unready` | Other false readiness/health conditions |
 | `Unknown`, `Warning` | Unknown states or those condition reasons |
 | `Deleting` | The resource is being deleted |
 
 - `Deleting` takes precedence while a resource is being deleted.
 - Reconciliation/installation failures take precedence over `Creating`.
+- `Resuming` applies only when `ReconcilePaused` is exactly the `Synced` reason, `Ready` is true or absent, no condition has reason `Warning` or `Unknown`, and the resource is not paused and is not a package. Anything else keeps its usual label, so a real failure still shows `Error`. A paused resource keeps its existing status. `Deleting` and trace-error labels win over `Resuming`.
+- The `Unhealthy` health filter lists every resource that is not healthy, so it includes `Resuming` rows along with `Unknown` and `Warning` ones. The overview panel counts them under `need attention` for the same reason. `status:resuming` finds them.
 - `Deleted` does not require that xpdelve previously observed the object.
 - Successful statuses remain unchanged, and missing conditions alone are not
   errors. Health colors retain their existing meanings.
@@ -355,6 +358,7 @@ The overview table shows `OBJECT`, `NAMESPACE`, `UPGRADE`, `CURRENT`, `LATEST`,
 | `a` | Mark every visible resource that has an upgrade; collapsed and filtered rows are not newly marked |
 | `u` | Review upgrades for the marked resources, or the highlighted one when none are marked |
 | `p` | Pause or unpause the marked or highlighted resources |
+| `f` | Request an immediate reconcile of the marked or highlighted resources, as in the trace |
 | `Esc` | Clear marks, then filters |
 
 `u` opens the same review as the trace's upgrade view and `Enter` applies it.
@@ -362,7 +366,7 @@ Resources in the selection that have no upgrade are skipped and the review
 counts them. Only a `Manual` update policy is eligible, only the highest
 revision of the resource's current Composition is offered, and the patch tests
 the UID and resourceVersion and changes nothing else. Revisions are discovered
-on every refresh. `--readonly` disables `u` and `p`, and `a` still marks.
+on every refresh. `--readonly` disables `u`, `p`, and `f`, and `a` still marks.
 
 ### Open a trace and return
 
@@ -375,11 +379,17 @@ The overview then refreshes once.
 
 ### Refresh
 
+The overview reads `[overview] api_groups` and `--api-group` once at startup, so `:reload`
+does not change the scope of a running overview.
+
 The overview refreshes every 30 seconds, one load at a time. If a load fails, the
 previous list stays on screen and the status line shows the error. `r` refreshes
 now. `P` pauses automatic refresh of the current screen, and `--no-watch` starts
-with it off. `--watch-interval` sets the trace interval only. While a trace is
-open the overview does not refresh.
+with it off. `--watch-interval` sets the trace interval only. After a successful pause, unpause, reconcile, or upgrade the overview also refreshes
+3 and 8 seconds after the action finished, so a row does not show a transitional
+status until the next 30 second refresh. These extra refreshes run only while the
+overview is on screen and automatic refresh is on. While a trace is open the overview
+does not refresh.
 
 Each load finds the XR types through one aggregated API discovery request, then
 lists every type across all namespaces with at most 8 requests in flight. A type
@@ -391,7 +401,7 @@ status line reports `N of M types skipped` with the first reason.
 The footer's left side holds `Left/Right:collapse/expand`, `Space:mark`,
 `::command`, `/:filter`, `?:help`, `d:describe`, `y:YAML`, `s:status`, and
 `E:events`. Without `--readonly` it also holds `a:all upgradable`, `u:upgrade`,
-and `p:pause`. The three fixed slots follow the dim `│` and the first is
+and `p:pause`. It has no `f:reconcile` hint, but `f` works and `?` lists it. The three fixed slots follow the dim `│` and the first is
 `Enter:trace`. It is active on a resource row and dimmed on a header.
 `i/I:inspect` and `h/l:scroll` behave as in the [main view](#footer-hints), and
 the slots are dropped below 92 columns.

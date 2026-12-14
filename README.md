@@ -135,7 +135,7 @@ newer Composition revision.
 Press Enter on an XR to open its trace, which needs the Crossplane CLI. Press
 Esc in that trace, after any marks and filters are cleared, to return to the
 overview. In the overview, `Space` marks, `a` marks every visible XR with an upgrade,
-`u` reviews upgrades, and `p` pauses or unpauses. Upgrades use the same guarded
+`u` reviews upgrades, `p` pauses or unpauses, and `f` requests a reconcile. Upgrades use the same guarded
 patch as the trace's upgrade view. Delete, finalizer removal, edit, and
 `:upgrade` are available only in a trace. See [docs/keys.md](docs/keys.md#overview-view)
 for the full guide.

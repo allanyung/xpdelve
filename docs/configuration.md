@@ -72,7 +72,7 @@ name = "catppuccin-mocha"
 | `trace.stdout_limit_bytes` | Maximum captured trace stdout size |
 | `trace.stderr_limit_bytes` | Maximum captured trace stderr size |
 | `trace.retry_backoff_max_seconds` | Maximum delay between retries after repeated failures |
-| `overview.api_groups` | API groups whose root resources the overview shows; empty (the default) shows every group. `--api-group` replaces it. See [Overview](#overview) |
+| `overview.api_groups` | API groups whose root resources the overview shows; empty (the default) shows every group. `--api-group` replaces it. Read at startup; `:reload` does not change it. See [Overview](#overview) |
 | `ui.color` | Color policy: `auto`, `always`, or `never` |
 | `ui.ascii` | Use ASCII rather than Unicode tree lines when `true` |
 | `ui.short` | Hide condition transition-time columns when `true` |

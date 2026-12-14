@@ -72,6 +72,14 @@ screen change is discarded. A failed load leaves the previous snapshot on screen
 and reports the error in the status line. The interval is a fixed 30 seconds.
 `P` and `--no-watch` stop the timer, and `r` loads immediately.
 
+A successful action on the overview screen also schedules two settle refreshes, at
+`OVERVIEW_SETTLE_DELAYS` (3 s and 8 s after the action finished), because the first
+refresh often reads an object Crossplane is still reconciling. Each action bumps
+a `settle_epoch`, and an `AppEvent::OverviewSettle { epoch }` is ignored unless its
+epoch is the latest, the overview is the active screen, and automatic refresh is not
+paused or disabled. A settle refresh goes through `begin_overview_refresh`, so it
+coalesces with a running load instead of overlapping it.
+
 The overview screen and the trace screen are never both live. Opening a trace moves
 the overview's view fields (snapshot, selection, expansion, filters, marks, scroll,
 status) into a `ViewStash` with one exhaustive swap, so a field added later
@@ -148,11 +156,12 @@ configuration reloads unless the corresponding `ui.show_logical_name` or
 determine initial visibility. Toggling preserves
 the horizontal scroll offset, clamped to the remaining content.
 
-Problem statuses use fixed labels (`Deleted`, `Forbidden`, `Unauthorized`, `Error`, `Creating`, `Unready`,
+Problem statuses use fixed labels (`Deleted`, `Forbidden`, `Unauthorized`, `Error`, `Creating`, `Resuming`, `Unready`,
 `Unknown`, or `Warning`), with `Deleting` retaining precedence. `Deleted` uses
 structured NotFound/404 trace errors; `Forbidden` and `Unauthorized` use structured 403/401
 trace errors, map to warning health, and add a readable access summary to the details; `Creating` uses the reason on a false
-readiness/health condition, without masking reconciliation/installation failures.
+readiness/health condition, without masking reconciliation/installation failures. `Resuming` covers the moment after an unpause, when Crossplane still reports `Synced=False` with reason
+`ReconcilePaused` until its next reconcile. It has the same rank as `Creating`, applies only to unpaused non-package resources whose `ReconcilePaused` reason is the only problem, and uses neutral Unknown health instead of red.
 Successful status text and health colors are unchanged. Diagnostic text is
 projected separately and remains searchable by find, plain-text filters, and
 `status:` filters. Enter opens snapshot-local problem details in a persistent,

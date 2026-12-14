@@ -1270,6 +1270,43 @@ fn paused_resources_show_paused_status_and_theme_orange_without_name_suffix() {
 }
 
 #[test]
+fn resuming_rows_render_the_label_in_the_unknown_colour() {
+    let mut app = app_with_theme("catppuccin-mocha", crate::config::ColorMode::Always);
+    app.apply_snapshot(
+        Snapshot::parse(
+            br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}},"children":[{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"child"},"status":{"conditions":[{"type":"Ready","status":"True"},{"type":"Synced","status":"False","reason":"ReconcilePaused"}]}}}]}"#,
+        )
+        .unwrap(),
+    );
+    let child = app.snapshot.as_ref().unwrap().nodes[1].clone();
+    assert_eq!(child.status, "Resuming");
+    assert_eq!(child.health, crate::model::Health::Unknown);
+
+    let area = Rect::new(0, 0, 100, 12);
+    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+    terminal
+        .draw(|frame| render_tree(frame, area, &app))
+        .unwrap();
+    let rendered = terminal.backend().to_string();
+    assert!(rendered.contains("Resuming"));
+    assert!(!rendered.contains("Error"));
+    let buffer = terminal.backend().buffer();
+    let child_row = 3;
+    let label = (1..area.width)
+        .find(|x| buffer.cell((*x, child_row)).unwrap().symbol() == "C")
+        .unwrap();
+    let fg = buffer.cell((label, child_row)).unwrap().fg;
+    assert_eq!(
+        fg,
+        app.theme
+            .health(crate::model::Health::Unknown)
+            .fg
+            .unwrap_or(Color::Reset)
+    );
+    assert_ne!(fg, app.theme.palette.red());
+}
+
+#[test]
 fn palette_command_uses_sofka_command_styling() {
     let mut app = app();
     app.open_palette();
@@ -9817,6 +9854,68 @@ fn overview_refresh_coalesces_and_waits_for_kubernetes() {
 }
 
 #[test]
+fn overview_settle_runs_for_the_latest_epoch_on_the_overview_screen() {
+    let mut app = overview_app();
+    let epoch = app.begin_overview_settle().unwrap();
+    assert!(app.overview_settle_allowed(epoch));
+    // Both delayed events of one burst share the epoch, and a running load makes the
+    // second one coalesce instead of overlapping.
+    app.overview.as_mut().unwrap().in_flight = true;
+    assert!(app.overview_settle_allowed(epoch));
+    assert!(app.begin_overview_refresh().is_none());
+    assert!(app.overview.as_ref().unwrap().pending);
+}
+
+#[test]
+fn overview_settle_is_superseded_by_a_newer_action() {
+    let mut app = overview_app();
+    let first = app.begin_overview_settle().unwrap();
+    let second = app.begin_overview_settle().unwrap();
+    assert_ne!(first, second);
+    assert!(!app.overview_settle_allowed(first));
+    assert!(app.overview_settle_allowed(second));
+    assert!(!app.overview_settle_allowed(second.wrapping_add(7)));
+}
+
+#[test]
+fn overview_settle_is_ignored_on_the_trace_screen() {
+    let mut app = overview_app();
+    let epoch = app.begin_overview_settle().unwrap();
+    select_named(&mut app, "old");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.screen, Screen::Trace);
+    assert!(!app.overview_settle_allowed(epoch));
+    assert!(app.begin_overview_settle().is_none());
+}
+
+#[test]
+fn overview_settle_is_ignored_when_refresh_is_paused_or_disabled() {
+    let mut app = overview_app();
+    let epoch = app.begin_overview_settle().unwrap();
+    app.paused = true;
+    assert!(!app.overview_settle_allowed(epoch));
+    app.paused = false;
+    assert!(app.overview_settle_allowed(epoch));
+    app.cli.no_watch = true;
+    assert!(!app.overview_settle_allowed(epoch));
+}
+
+#[test]
+fn overview_settle_delays_are_fixed_and_increasing() {
+    use crate::overview::{OVERVIEW_REFRESH_INTERVAL, OVERVIEW_SETTLE_DELAYS};
+    assert!(
+        OVERVIEW_SETTLE_DELAYS
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+    );
+    assert!(
+        OVERVIEW_SETTLE_DELAYS
+            .iter()
+            .all(|delay| *delay < OVERVIEW_REFRESH_INTERVAL)
+    );
+}
+
+#[test]
 fn entering_a_trace_discards_the_in_flight_overview_load() {
     let mut app = overview_app();
     app.overview.as_mut().unwrap().in_flight = true;
@@ -9974,6 +10073,33 @@ fn overview_a_marks_only_visible_upgradable_rows() {
     key(&mut app, KeyCode::Char('a'));
     assert_eq!(app.marked.len(), 1);
     assert!(app.marked.keys().all(|id| id.name == "other"));
+}
+
+#[test]
+fn overview_f_requests_reconcile_for_marked_or_highlighted_resources_but_not_headers() {
+    let mut app = overview_app();
+    select_named(&mut app, "old");
+    let UiAction::Reconcile(targets) = key(&mut app, KeyCode::Char('f')) else {
+        panic!("expected reconcile");
+    };
+    let names: Vec<_> = targets.iter().map(|t| t.identity.name.as_str()).collect();
+    assert_eq!(names, ["old"]);
+
+    key(&mut app, KeyCode::Char('a'));
+    let UiAction::Reconcile(targets) = key(&mut app, KeyCode::Char('f')) else {
+        panic!("expected reconcile");
+    };
+    let mut names: Vec<_> = targets.iter().map(|t| t.identity.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["old", "other"]);
+
+    app.marked.clear();
+    app.set_selection(0);
+    assert!(
+        app.selected_node()
+            .is_some_and(|n| n.role == NodeRole::Header)
+    );
+    assert!(matches!(key(&mut app, KeyCode::Char('f')), UiAction::None));
 }
 
 #[test]
@@ -10798,7 +10924,7 @@ fn help_describes_which_screen_each_key_belongs_to() {
         "overview: open the trace",
         "overview: mark every visible upgradable resource",
         "overview: review revision upgrades",
-        "trace: request immediate reconcile",
+        "  f                 request immediate reconcile",
         "trace: delete resource",
         "trace: kubectl edit",
         "go back to it",
