@@ -45,7 +45,7 @@ Overview discovery and listing are read-only API requests, so they run with
 checks above unchanged, and `--readonly` disables all three. Delete, finalizer
 removal, and edit are not available there. The tree's kind header rows are
 synthetic and are never a target for any mutation. The overview needs the
-Crossplane CLI only to open a trace. See [Overview](keys.md#overview-view).
+Crossplane CLI only to open a trace. See [Overview](keys.md#overview).
 
 ## Sensitive Data
 

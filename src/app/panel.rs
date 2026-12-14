@@ -3,12 +3,17 @@ use super::render::{HEADER_LABEL_WIDTH, bordered_block, header_lines, truncate_e
 use super::upgrade::UpgradeInfo;
 use super::*;
 
-/// Content rows of the overview status panel. The panel reserves them all from the first frame,
-/// so the table does not move when data arrives.
-pub(super) const OVERVIEW_PANEL_ROWS: u16 = 4;
-
-/// Terminals narrower than this show one label/value pair per row.
+/// Terminals narrower than this drop `Scope` and show one label/value pair per row.
 const TWO_PAIR_MIN_WIDTH: u16 = 100;
+
+/// Content rows of the overview summary panel for a terminal `width` columns wide. Wide
+/// terminals pair `Scope | Resources` and `Upgrades | Health` and show `Selected` alone, so
+/// three rows. Narrow ones show `Resources`, `Upgrades`, `Health`, and `Selected`, so four.
+/// The panel reserves all of them from the first frame, so the table does not move when
+/// data arrives.
+pub(super) const fn overview_panel_row_count(width: u16) -> u16 {
+    if width >= TWO_PAIR_MIN_WIDTH { 3 } else { 4 }
+}
 
 /// One panel row: a label/value pair, and optionally a second pair at a fixed column.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -17,16 +22,21 @@ pub(super) struct PanelRow {
     pub(super) right: Option<HeaderRow>,
 }
 
-/// The rows of the overview status panel, a pure projection of what the app already holds.
+impl PanelRow {
+    fn single(left: HeaderRow) -> Self {
+        Self { left, right: None }
+    }
+}
+
+/// The rows of the overview summary panel, a pure projection of what the app already holds.
 /// `left_value_width` is the room for a left-hand value when second pairs are shown, and
-/// `None` when they are dropped.
+/// `None` on a narrow terminal, which also drops `Scope`.
 pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) -> Vec<PanelRow> {
     let Some(overview) = &app.overview else {
         return Vec::new();
     };
     let wide = left_value_width.is_some();
     let sep = if app.config.ui.ascii { " | " } else { " · " };
-    let context = HeaderRow::new("Context", text::sanitize(&app.kube_context), Tone::Name);
     let types = (overview.type_count > 0).then(|| format!("({} types)", overview.type_count));
     let groups = if overview.scope.groups.is_empty() {
         "all groups".to_owned()
@@ -48,9 +58,14 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
         spans: scope,
     };
     let Some(snapshot) = &app.snapshot else {
-        return vec![PanelRow {
-            left: context,
-            right: wide.then_some(scope),
+        let loading = HeaderRow::new("Resources", "loading...", Tone::Subtle);
+        return vec![if wide {
+            PanelRow {
+                left: scope,
+                right: Some(loading),
+            }
+        } else {
+            PanelRow::single(loading)
         }];
     };
     let counts = overview.counts;
@@ -59,65 +74,62 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
     } else {
         counts.xrs.to_string()
     };
+    let managed = if counts.managed > 0 {
+        format!("{sep}{} managed", counts.managed)
+    } else {
+        String::new()
+    };
     let resources = HeaderRow::new(
         "Resources",
-        {
-            let managed = if counts.managed > 0 {
-                format!("{sep}{} managed", counts.managed)
-            } else {
-                String::new()
-            };
-            format!(
-                "{of_total} XRs{managed}{sep}{} roots{sep}{} kinds",
-                counts.roots, counts.kinds
-            )
-        },
+        format!(
+            "{of_total} XRs{managed}{sep}{} roots{sep}{} kinds",
+            counts.roots, counts.kinds
+        ),
         Tone::Revision,
     );
-    let health = if counts.need_attention == 0 {
-        HeaderRow::new("Health", "all healthy", Tone::Healthy)
+    let mut health_spans = vec![if counts.need_attention == 0 {
+        ("all healthy".to_owned(), Tone::Healthy)
     } else {
-        HeaderRow::new(
-            "Health",
+        (
             format!("{} need attention", counts.need_attention),
             Tone::Lag,
         )
+    }];
+    if counts.paused > 0 {
+        health_spans.push((format!("{sep}{} paused", counts.paused), Tone::Resource));
+    }
+    let health = HeaderRow {
+        label: "Health",
+        spans: health_spans,
     };
     let upgrades = HeaderRow {
         label: "Upgrades",
         spans: upgrade_summary(app, sep),
     };
-    let paused = HeaderRow::new(
-        "Paused",
-        counts.paused.to_string(),
-        if counts.paused > 0 {
-            Tone::Resource
-        } else {
-            Tone::Revision
-        },
-    );
-    let mut rows = vec![
-        PanelRow {
-            left: context,
-            right: wide.then_some(scope),
-        },
-        PanelRow {
-            left: resources,
-            right: wide.then_some(health),
-        },
-        PanelRow {
-            left: upgrades,
-            right: wide.then_some(paused),
-        },
-    ];
-    rows.push(PanelRow {
-        left: HeaderRow {
-            label: "Selected",
-            spans: selected_summary(app, snapshot),
-        },
-        right: None,
+    let selected = PanelRow::single(HeaderRow {
+        label: "Selected",
+        spans: selected_summary(app, snapshot),
     });
-    rows
+    if wide {
+        vec![
+            PanelRow {
+                left: scope,
+                right: Some(resources),
+            },
+            PanelRow {
+                left: upgrades,
+                right: Some(health),
+            },
+            selected,
+        ]
+    } else {
+        vec![
+            PanelRow::single(resources),
+            PanelRow::single(upgrades),
+            PanelRow::single(health),
+            selected,
+        ]
+    }
 }
 
 fn upgrade_summary(app: &App, sep: &str) -> Vec<(String, Tone)> {
@@ -192,7 +204,7 @@ fn selected_summary(app: &App, snapshot: &Snapshot) -> Vec<(String, Tone)> {
 }
 
 pub(super) fn render_overview_panel(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
-    let block = bordered_block(" Overview ", &app.theme);
+    let block = bordered_block(" Summary ", &app.theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let width = usize::from(inner.width);

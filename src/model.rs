@@ -725,7 +725,8 @@ fn resource_health(
         };
     }
     match (ready, synced) {
-        (ConditionState::Missing, ConditionState::Missing) => Health::Unknown,
+        // Nothing reports a problem, so there is none to show (a ProviderConfig, say).
+        (ConditionState::Missing, ConditionState::Missing) => Health::Healthy,
         (ConditionState::False | ConditionState::Unknown, _)
         | (_, ConditionState::False | ConditionState::Unknown) => Health::Unhealthy,
         (ConditionState::True, ConditionState::True | ConditionState::Missing)

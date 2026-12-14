@@ -161,7 +161,7 @@ impl App {
             kube_context: cli
                 .context
                 .clone()
-                .unwrap_or_else(|| "current context".into()),
+                .unwrap_or_else(|| super::screen::UNKNOWN_CONTEXT.into()),
             modal: None,
             active_mutations: HashSet::new(),
             marked: HashMap::new(),

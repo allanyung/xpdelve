@@ -4,7 +4,7 @@
 
 - [Quick reference](#quick-reference)
 - [Main view](#main-view)
-- [Overview](#overview-view)
+- [Overview](#overview)
 - [Finding things](#finding-things)
 - [Command palette](#command-palette)
 - [Viewers](#viewers)
@@ -17,7 +17,7 @@
 ## Quick reference
 
 These tables cover both screens. Bare `xpdelve` opens the
-[overview](#overview-view), and `xpdelve Kind/name` opens that resource's trace.
+[overview](#overview), and `xpdelve Kind/name` opens that resource's trace.
 Keys that differ between them are listed under [Overview keys](#overview-keys).
 
 ### Move and expand
@@ -123,7 +123,7 @@ Write actions are hidden by `--readonly`.
 ## Main view
 
 This section describes the trace screen. The overview screen shares its navigation,
-filtering, viewers, and palette. See [Overview](#overview-view) for the
+filtering, viewers, and palette. See [Overview](#overview) for the
 differences.
 
 ### Moving and expanding
@@ -243,7 +243,8 @@ Problematic resources display short status labels:
 - The `Unhealthy` health filter lists every resource that is not healthy, so it includes `Resuming` rows along with `Unknown` and `Warning` ones. The overview panel counts them under `need attention` for the same reason. `status:resuming` finds them.
 - `Deleted` does not require that xpdelve previously observed the object.
 - Successful statuses remain unchanged, and missing conditions alone are not
-  errors. Health colors retain their existing meanings.
+  errors. A resource that reports neither `Ready` nor `Synced` (a ProviderConfig,
+  for example) shows `-` and is treated as healthy. Health colors retain their existing meanings.
 
 ### Problem details
 
@@ -291,11 +292,10 @@ CLI. Press `t` on an XR to open its trace, which does need the CLI. See
 [Overview scope](configuration.md#overview) to limit which API groups appear.
 
 ```text
- Overview [read-only]                                                              xpdelve v0.0.0
-╭ Overview ───────────────────────────────────────────────────────────────────────────────────────╮
-│Context     example-cluster                     Scope       all groups (6 types)              │
-│Resources   4 XRs · 2 roots · 2 kinds          Health      1 need attention                  │
-│Upgrades    1 available · 0 marked              Paused      0                                 │
+ Overview  ctx:example-cluster [read-only]                                         xpdelve v0.0.0
+╭ Summary ─────────────────────────────────────────────────────────────────────────────────────╮
+│Scope       all groups (6 types)                Resources   4 XRs · 2 roots · 2 kinds         │
+│Upgrades    1 available · 0 marked              Health      1 need attention · 1 paused       │
 │Selected    db-orders  database-aws  rev 3 (1 behind latest 4)                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Resources [6/6] ─────────────────────────────────────────────────────────────────────────────╮
@@ -348,26 +348,30 @@ is not a composite resource. Rows are sorted by kind, API group,
 namespace, and name. Selection, expansion, and marks follow the resource's
 group, kind, namespace, and name, so they survive a refresh.
 
-### Status panel
+### Summary panel
 
-The panel above the table shows seven facts. On terminals 100 columns wide or
-more it puts two on a line.
+The top line reads `Overview  ctx:<context>`, with `[read-only]` when mutations are
+off. The context is the resolved kube context name, or the `--context` value before
+the client connects. The badge is left out when neither is known and when the line
+is too narrow to hold it whole.
+
+The bordered `Summary` panel below shows five facts. On terminals 100 columns wide
+or more it puts them in three rows, two to a line.
 
 | Row | Content |
 | --- | --- |
-| Context | Kubernetes context name |
 | Scope | API groups shown (`all groups` when unrestricted) and the number of XR types found |
 | Resources | `N XRs · M managed · R roots · K kinds`. `N` reads `N of T` when the scope hides some XRs, and `M managed` is left out when there are none |
-| Health | `all healthy` or the number of XRs and managed resources that need attention |
 | Upgrades | Resources with an upgrade available and the marked count, or `checking...` and `unavailable` while revisions load or fail |
-| Paused | Number of paused XRs |
+| Health | `all healthy` or the number of XRs and managed resources that need attention, followed by ` · P paused` when `P` XRs are paused |
 | Selected | The highlighted row: its name, Composition, and revision, or a header's kind and child count |
 
-Below 100 columns, Scope, Health, and Paused are dropped and each remaining row
-takes a full line. The panel is hidden when the terminal has fewer than 24
-rows. Before the first load completes, only Context (and Scope on wide
-terminals) shows. The panel always reserves its rows, so the table does not
-move when data arrives.
+The wide rows are `Scope | Resources`, `Upgrades | Health`, and `Selected`. Below
+100 columns the panel drops `Scope` and shows one fact per row: `Resources`,
+`Upgrades`, `Health`, `Selected`, so it grows from three rows to four. The panel
+is hidden when the terminal has fewer than 24 rows. Before the first load
+completes, only `Scope` (wide) and a `Resources loading...` placeholder show. The
+panel always reserves its rows, so the table does not move when data arrives.
 
 ### Columns
 
@@ -391,7 +395,7 @@ so the tree still reads correctly. Other siblings are hidden. The filter combine
 with the `/` text filter, the kind filter, the health filter, and `:exclude`: a
 resource must pass all of them to show, and only its ancestors are kept
 regardless. Like the text filter, it ignores collapsed rows while it is on. The
-table title shows `upgradable`, and the status panel's Upgrades row does not
+table title shows `upgradable`, and the summary panel's Upgrades row does not
 change.
 
 Toggling keeps the highlighted resource when it still shows, and otherwise
@@ -561,7 +565,9 @@ xpdelve session.
 ### Health picker
 
 The health picker offers `All`, `Unhealthy`, and `Healthy`. `Unhealthy` includes
-warning and unknown states so resources requiring attention are not omitted.
+warning and unknown states so resources requiring attention are not omitted. A
+resource that reports neither `Ready` nor `Synced` counts as healthy, so `Healthy`
+lists it and `Unhealthy` does not.
 Matching resources retain their ancestor paths for tree context. Health filters
 combine with text and kind filters, remain active across trace refreshes, and
 are cleared with the other filters by Esc from the main view.

@@ -123,7 +123,7 @@ reference to the first parent that reaches it, and cycles with no root are
 seeded in key order, so the result is the same on every load. Nested XRs from
 groups outside the scope still resolve under an included root. Only roots are
 filtered by scope. The count of distinct XRs before filtering is kept for the
-status panel, and the number of managed resources placed is kept beside it.
+summary panel, and the number of managed resources placed is kept beside it.
 
 Ordinary resource health preserves xpdig's Ready/Synced priority and its
 Crossplane v2 missing-condition exception. Package and package-revision roots
@@ -131,13 +131,17 @@ retain their Installed/Healthy, image/version, and desired-state semantics.
 
 ## UI
 
-The overview screen has a one-line header (`Overview`), a bordered status panel, and
-the resource table. The panel shows Context, Scope, Resources, Health, Upgrades,
-Paused, and Selected. It is a pure projection of state the app already holds, so
-rendering stays free of side effects. Its four content rows are reserved from the
-first frame so the table does not move when data arrives. Terminals of 100
-columns or more put two facts on a row. Narrower terminals drop Scope, Health,
-and Paused. Terminals shorter than 24 rows hide the panel.
+The overview screen has a one-line header, a bordered `Summary` panel, and the
+resource table. The header reads `Overview  ctx:<context>` and mirrors how a trace
+shows `<resource>  ns:<namespace>`: the same badge styling, dropped when the line
+is too narrow. The panel shows Scope, Resources, Upgrades, Health (with the paused
+count appended), and Selected. It is a pure projection of state the app already
+holds, so rendering stays free of side effects. Its content rows are reserved from
+the first frame so the table does not move when data arrives. Terminals of 100
+columns or more use three rows (`Scope | Resources`, `Upgrades | Health`,
+`Selected`). Narrower terminals drop Scope and use four rows. `overview_panel_row_count`
+decides, and `screen_layout` places everything else from it. Terminals shorter than
+24 rows hide the panel.
 
 The overview's `v` filter shows only resources with an upgrade available. It passes a per-node predicate, built from the revision inventory, into `Snapshot::visible_indices`, which retains matches and their ancestors as the health filter does. The visible-row cache keys on the flag and, only while the flag is on, the revision stamp.
 
@@ -175,7 +179,7 @@ structured NotFound/404 trace errors; `Forbidden` and `Unauthorized` use structu
 trace errors, map to warning health, and add a readable access summary to the details; `Creating` uses the reason on a false
 readiness/health condition, without masking reconciliation/installation failures. `Resuming` covers the moment after an unpause, when Crossplane still reports `Synced=False` with reason
 `ReconcilePaused` until its next reconcile. It has the same rank as `Creating`, applies only to unpaused non-package resources whose `ReconcilePaused` reason is the only problem, and uses neutral Unknown health instead of red.
-Successful status text and health colors are unchanged. Diagnostic text is
+A resource that reports neither `Ready` nor `Synced` is treated as healthy, with status `-`, so it never counts toward the unhealthy filter or the overview's attention count. Successful status text and health colors are unchanged. Diagnostic text is
 projected separately and remains searchable by find, plain-text filters, and
 `status:` filters. Enter opens snapshot-local problem details in a persistent,
 wrapped text modal. Its footer hint appears only when the selected row has

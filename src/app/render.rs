@@ -8,7 +8,7 @@ use super::footer::{
     main_footer_groups, overview_footer_groups, slot_region_width, upgrade_footer_groups,
 };
 use super::inspector::{HeaderRow, InspectorHeader, inspector_header};
-use super::panel::{OVERVIEW_PANEL_ROWS, render_overview_panel};
+use super::panel::{overview_panel_row_count, render_overview_panel};
 use super::selection::*;
 use super::state::chosen_finalizers;
 use super::upgrade::{UpgradeInfo, UpgradeInfos};
@@ -132,12 +132,13 @@ pub(super) struct ScreenLayout {
     pub(super) status: Rect,
 }
 
-/// Terminals shorter than this drop the status panel. Together with the one-third cap it
+/// Terminals shorter than this drop the summary panel. Together with the one-third cap it
 /// leaves the table at least 13 rows.
 const PANEL_MIN_TERMINAL_HEIGHT: u16 = 24;
 
 /// Where every region of the main screen sits, or `None` when the terminal is too small.
-/// `panel_rows` is the number of content rows the status panel wants; zero means no panel.
+/// `panel_rows` is the number of content rows the summary panel wants (see
+/// `overview_panel_row_count`: 3 from 100 columns, 4 below); zero means no panel.
 /// This is the only place that decides where the resource table is.
 pub(super) fn screen_layout(area: Rect, panel_rows: u16) -> Option<ScreenLayout> {
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
@@ -165,7 +166,7 @@ pub(super) fn screen_layout(area: Rect, panel_rows: u16) -> Option<ScreenLayout>
     })
 }
 
-/// The table area of a screen without a status panel.
+/// The table area of a screen without a summary panel.
 #[cfg(test)]
 pub(super) fn resource_tree_area(area: Rect) -> Option<Rect> {
     screen_layout(area, 0).map(|layout| layout.table)
@@ -173,7 +174,7 @@ pub(super) fn resource_tree_area(area: Rect) -> Option<Rect> {
 
 impl App {
     pub(super) fn screen_layout(&self, area: Rect) -> Option<ScreenLayout> {
-        screen_layout(area, self.panel_rows())
+        screen_layout(area, self.panel_rows(area.width))
     }
 
     pub(super) fn tree_area(&self, area: Rect) -> Option<Rect> {
@@ -194,9 +195,9 @@ impl App {
         }
     }
 
-    fn panel_rows(&self) -> u16 {
+    fn panel_rows(&self, width: u16) -> u16 {
         if self.screen == Screen::Overview {
-            OVERVIEW_PANEL_ROWS
+            overview_panel_row_count(width)
         } else {
             0
         }
@@ -284,25 +285,38 @@ pub(super) fn render_header(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
     } else {
         text::sanitize(&app.resource).to_string()
     };
-    // Before the first trace, show the requested namespace so the badge does
-    // not appear late. Without one the kubeconfig default applies and there is
-    // nothing to show.
+    // The overview shows the kube context where a trace shows its namespace. Before the first
+    // trace, show the requested namespace so the badge does not appear late. Without one the
+    // kubeconfig default applies and there is nothing to show.
     let root_namespace = match app.snapshot.as_ref().and_then(|s| s.nodes.first()) {
         _ if overview => None,
         Some(root) => Some(root.identity.namespace.as_deref()),
         None => app.trace_namespace.as_deref().map(Some),
     };
-    let namespace = root_namespace
-        .map(|namespace| match namespace {
-            Some(namespace) => (text::sanitize(namespace).to_string(), app.theme.namespace()),
-            None => ("<cluster>".to_owned(), app.theme.subtle()),
+    let badge = if overview {
+        app.overview_context().map(|context| {
+            (
+                "ctx:",
+                text::sanitize(&context).to_string(),
+                app.theme.namespace(),
+            )
         })
-        // Unlike the update notice, the badge is dropped as soon as the left side
-        // no longer fits whole.
-        .filter(|(value, _)| {
-            let left = 1 + resource.width() + "  ns:".width() + value.width() + readonly.width();
-            usize::from(area.width) >= left + app_version_width + update_width
-        });
+    } else {
+        root_namespace.map(|namespace| match namespace {
+            Some(namespace) => (
+                "ns:",
+                text::sanitize(namespace).to_string(),
+                app.theme.namespace(),
+            ),
+            None => ("ns:", "<cluster>".to_owned(), app.theme.subtle()),
+        })
+    }
+    // Unlike the update notice, the badge is dropped as soon as the left side
+    // no longer fits whole.
+    .filter(|(prefix, value, _)| {
+        let left = 1 + resource.width() + 2 + prefix.width() + value.width() + readonly.width();
+        usize::from(area.width) >= left + app_version_width + update_width
+    });
     let regions = Layout::horizontal([
         Constraint::Min(0),
         Constraint::Length((app_version_width + update_width) as u16),
@@ -312,9 +326,9 @@ pub(super) fn render_header(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
         Span::raw(" "),
         Span::styled(resource, app.theme.resource_title()),
     ];
-    if let Some((value, style)) = namespace {
+    if let Some((prefix, value, style)) = badge {
         left.push(Span::raw("  "));
-        left.push(Span::styled("ns:", app.theme.subtle()));
+        left.push(Span::styled(prefix, app.theme.subtle()));
         left.push(Span::styled(value, style));
     }
     left.push(Span::styled(

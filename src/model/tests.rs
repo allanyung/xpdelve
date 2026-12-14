@@ -121,7 +121,7 @@ fn health_filter_retains_ancestors_and_treats_nonhealthy_states_as_unhealthy() {
                 }]
             },
             {"object": condition_object("Warning", "warning", "False", Some("Warning"))},
-            {"object": {"apiVersion":"example.io/v1","kind":"Unknown","metadata":{"name":"unknown"}}},
+            {"object": condition_object("Unknown", "unknown", "Unknown", None)},
             {"object": healthy_object("Healthy", "healthy")}
         ]
     });
@@ -1039,4 +1039,57 @@ fn upgradable_predicate_keeps_matches_and_ancestors_and_composes_with_other_filt
             .is_empty(),
         "no flags means nothing matches"
     );
+}
+
+#[test]
+fn a_resource_reporting_neither_ready_nor_synced_is_healthy_and_never_needs_attention() {
+    let provider_config = serde_json::json!(
+        {"apiVersion":"aws.upbound.io/v1beta1","kind":"ProviderConfig","metadata":{"name":"default"}}
+    );
+    let trace = serde_json::json!({
+        "object": healthy_object("Root", "root"),
+        "children": [
+            {"object": provider_config},
+            {"object": condition_object("Waiting", "waiting", "Unknown", None)},
+            {"object": {"apiVersion":"example.io/v1","kind":"OnlySynced","metadata":{"name":"s"},
+                "status":{"conditions":[{"type":"Synced","status":"False","reason":"ReconcileError"}]}}}
+        ]
+    });
+    let snapshot = Snapshot::parse(trace.to_string().as_bytes()).unwrap();
+    let config = &snapshot.nodes[1];
+    assert_eq!(config.status, "-");
+    assert_eq!(config.health, Health::Healthy);
+    assert!(HealthFilter::Healthy.matches(config.health));
+    assert!(!HealthFilter::Unhealthy.matches(config.health));
+    assert_eq!(
+        snapshot.nodes[2].health,
+        Health::Unhealthy,
+        "Ready=Unknown still counts"
+    );
+    assert_eq!(snapshot.nodes[3].health, Health::Unhealthy);
+
+    let only_configs = serde_json::json!({
+        "object": healthy_object("Root", "root"),
+        "children": [
+            {"object": {"apiVersion":"a.io/v1","kind":"ProviderConfig","metadata":{"name":"a"}}},
+            {"object": {"apiVersion":"a.io/v1","kind":"ProviderConfig","metadata":{"name":"b"}}}
+        ]
+    });
+    let snapshot = Snapshot::parse(only_configs.to_string().as_bytes()).unwrap();
+    let visible = |filter| {
+        snapshot.visible_indices(&HashSet::new(), &HashSet::new(), None, None, filter, None)
+    };
+    assert!(visible(HealthFilter::Unhealthy).is_empty());
+    assert_eq!(visible(HealthFilter::Healthy), vec![0, 1, 2]);
+}
+
+#[test]
+fn package_kinds_without_conditions_keep_their_unknown_health() {
+    let node = {
+        let trace = serde_json::json!({"object": {
+            "apiVersion": "pkg.crossplane.io/v1", "kind": "Provider", "metadata": {"name": "p"}
+        }});
+        Snapshot::parse(trace.to_string().as_bytes()).unwrap().nodes[0].clone()
+    };
+    assert_eq!(node.health, Health::Unknown);
 }

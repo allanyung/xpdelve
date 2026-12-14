@@ -106,7 +106,7 @@ immediately; reloading an unchanged value preserves that column's session toggle
 ## Overview
 
 `[overview] api_groups` limits which composite resources the
-[overview](keys.md#overview-view) shows as roots. It has no effect on a trace
+[overview](keys.md#overview) shows as roots. It has no effect on a trace
 opened with `xpdelve Kind/name`.
 
 ```toml
@@ -133,7 +133,7 @@ The overview reads its scope once at startup. `:reload` does not change the scop
 a running overview, so restart xpdelve after you edit `api_groups`.
 
 The scope filters roots only. An XR from another group still appears when an
-included root references it. The status panel's Resources row shows
+included root references it. The summary panel's Resources row shows
 `N of M XRs` when the scope hides some XRs.
 
 ## Extra columns

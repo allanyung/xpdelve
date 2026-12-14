@@ -90,7 +90,7 @@ xpdelve --context development ObjectStorage/example
 With no resource, xpdelve opens the overview on a terminal. It needs both
 stdin and stdout to be terminals. Without a terminal, `xpdelve` prints help.
 With `Kind/name`, it opens that resource's trace, as before. See
-[Overview](#overview-view).
+[Overview](#overview).
 
 By default, configuration is read from `$XDG_CONFIG_HOME/xpdelve/config.toml`, or
 `~/.config/xpdelve/config.toml` when `XDG_CONFIG_HOME` is unset; use
@@ -124,8 +124,8 @@ objects are left out). XRs that no other XR references are roots. Nested XRs and
 managed resources hang under the XR that references them, and a resource
 referenced by several parents appears once. Roots are grouped under a header row
 for each kind. Groups and root XRs start expanded, and nested XRs start
-collapsed. The status panel above the table reports the context, scope, counts,
-health, available upgrades, and paused XRs.
+collapsed. The summary panel above the table reports the scope, counts, available
+upgrades, health, and paused XRs, and the top line shows the kube context.
 
 xpdelve finds the XR types through API discovery, lists them across all
 namespaces, then lists every kind of managed resource that those XRs reference,
@@ -141,7 +141,7 @@ its trace, which needs the Crossplane CLI. Press Esc in that trace, after any
 marks and filters are cleared, to return to the overview. In the overview, `Space` marks, `a` marks every visible XR with an upgrade,
 `u` reviews upgrades, `p` pauses or unpauses, and `f` requests a reconcile. Upgrades use the same guarded
 patch as the trace's upgrade view. Delete, finalizer removal, edit, and
-`:upgrade` are available only in a trace. See [docs/keys.md](docs/keys.md#overview-view)
+`:upgrade` are available only in a trace. See [docs/keys.md](docs/keys.md#overview)
 for the full guide.
 
 #### Overview scope

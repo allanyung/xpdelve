@@ -10731,6 +10731,37 @@ fn managed_resources_are_counted_apart_and_shown_in_the_resources_row() {
 }
 
 #[test]
+fn managed_resources_without_conditions_do_not_need_attention_or_colour_the_group() {
+    let mut app = overview_app();
+    let config = serde_json::json!({"object": {
+        "apiVersion": "mr.example.io/v1", "kind": "ProviderConfig",
+        "metadata": {"name": "default", "uid": "pc-uid"}
+    }});
+    let waiting = serde_json::json!({"object": {
+        "apiVersion": "mr.example.io/v1", "kind": "Bucket",
+        "metadata": {"name": "waiting", "uid": "w-uid", "namespace": "apps"},
+        "status": {"conditions": [{"type": "Ready", "status": "Unknown"}]}
+    }});
+    let load = |children: Vec<serde_json::Value>| {
+        let top = xr_json("top", "XDb", true, false, &children);
+        OverviewLoad {
+            snapshot: Snapshot::project_forest(vec![serde_json::from_value(top).unwrap()]).unwrap(),
+            type_count: 1,
+            listed: 1,
+            total: 1,
+            skipped: Vec::new(),
+        }
+    };
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.apply_overview(generation, Ok(load(vec![config.clone()])));
+    assert_eq!(app.overview.as_ref().unwrap().counts.need_attention, 0);
+    let header = &app.snapshot.as_ref().unwrap().nodes[0];
+    assert_eq!(header.health, Health::Healthy);
+    app.apply_overview(generation, Ok(load(vec![config, waiting])));
+    assert_eq!(app.overview.as_ref().unwrap().counts.need_attention, 1);
+}
+
+#[test]
 fn headers_roll_up_the_health_of_managed_resources() {
     let mut app = managed_overview_app();
     key(&mut app, KeyCode::Char(']'));
@@ -10909,12 +10940,20 @@ fn the_overview_screen_alone_reserves_a_panel_and_tree_consumers_follow_it() {
     let area = Rect::new(0, 0, 150, 42);
     let overview = overview_app();
     let table = overview.tree_area(area).unwrap();
-    assert_eq!(table.y, 7);
+    assert_eq!(table.y, 6);
     assert_eq!(overview.tree_viewport(area), usize::from(table.height) - 3);
     assert_eq!(
         overview.screen_layout(area).unwrap().panel,
-        Some(Rect::new(0, 1, 150, 6))
+        Some(Rect::new(0, 1, 150, 5))
     );
+    let narrow = Rect::new(0, 0, 99, 42);
+    assert_eq!(
+        overview.screen_layout(narrow).unwrap().panel,
+        Some(Rect::new(0, 1, 99, 6))
+    );
+    assert_eq!(overview.tree_area(narrow).unwrap().y, 7);
+    assert_eq!(panel::overview_panel_row_count(100), 3);
+    assert_eq!(panel::overview_panel_row_count(99), 4);
     assert!(overview.tree_area(Rect::new(0, 0, 150, 20)).unwrap().y == 1);
 
     let trace = app();
@@ -11129,7 +11168,7 @@ fn panel_tones(row: &inspector::HeaderRow) -> Vec<inspector::Tone> {
 }
 
 #[test]
-fn panel_rows_while_loading_show_only_the_context_row() {
+fn panel_rows_while_loading_fill_only_scope_and_a_resources_placeholder() {
     let cli = Cli::parse_from(["xpdelve", "--context", "prod"]);
     let template = app();
     let app = App::new_overview(
@@ -11141,61 +11180,45 @@ fn panel_rows_while_loading_show_only_the_context_row() {
     assert_eq!(
         panel_lines(&app, Some(40)),
         [(
-            "Context prod".to_owned(),
-            Some("Scope all groups".to_owned())
+            "Scope all groups".to_owned(),
+            Some("Resources loading...".to_owned())
         )]
     );
-    assert_eq!(panel_lines(&app, None).len(), 1);
-    let bare = {
-        let cli = Cli::parse_from(["xpdelve"]);
-        App::new_overview(
-            template.config.clone(),
-            config::default_path(),
-            &cli,
-            template.theme.clone(),
-        )
-    };
-    assert_eq!(panel_lines(&bare, None)[0].0, "Context current context");
+    assert_eq!(
+        panel_lines(&app, None),
+        [("Resources loading...".to_owned(), None)]
+    );
+    let area = Rect::new(0, 0, 150, 30);
+    assert_eq!(app.tree_area(area).unwrap().y, 6, "the table does not jump");
 }
 
 #[test]
 fn panel_rows_once_loaded_report_resources_health_upgrades_and_the_selection() {
     let mut app = overview_app();
-    app.kube_context = "prod".into();
     app.set_selection(0);
     let rows = panel_lines(&app, Some(40));
-    assert_eq!(rows.len(), 4);
     assert_eq!(
-        rows[0],
-        (
-            "Context prod".to_owned(),
-            Some("Scope all groups (2 types)".to_owned())
-        )
+        rows,
+        [
+            (
+                "Scope all groups (2 types)".to_owned(),
+                Some("Resources 3 XRs · 3 roots · 2 kinds".to_owned())
+            ),
+            (
+                "Upgrades 2 available · 0 marked".to_owned(),
+                Some("Health all healthy".to_owned())
+            ),
+            ("Selected XApp.example.io  1 resource".to_owned(), None),
+        ]
     );
     assert_eq!(
-        rows[1],
-        (
-            "Resources 3 XRs · 3 roots · 2 kinds".to_owned(),
-            Some("Health 3 need attention".to_owned())
-        )
-    );
-    assert_eq!(
-        rows[2],
-        (
-            "Upgrades 2 available · 0 marked".to_owned(),
-            Some("Paused 0".to_owned())
-        )
-    );
-    assert_eq!(
-        rows[3],
-        ("Selected XApp.example.io  1 resource".to_owned(), None)
-    );
-    assert_eq!(
-        panel_lines(&app, None)
-            .iter()
-            .map(|(_, right)| right.is_none())
-            .collect::<Vec<_>>(),
-        [true; 4]
+        panel_lines(&app, None),
+        [
+            ("Resources 3 XRs · 3 roots · 2 kinds".to_owned(), None),
+            ("Upgrades 2 available · 0 marked".to_owned(), None),
+            ("Health all healthy".to_owned(), None),
+            ("Selected XApp.example.io  1 resource".to_owned(), None),
+        ]
     );
 }
 
@@ -11246,9 +11269,9 @@ fn panel_upgrades_row_reports_checking_unavailable_and_marks() {
     use inspector::Tone;
     let mut app = overview_app();
     app.revisions = RevisionDiscovery::loading();
-    assert_eq!(panel_lines(&app, None)[2].0, "Upgrades checking...");
+    assert_eq!(panel_lines(&app, None)[1].0, "Upgrades checking...");
     app.revisions = RevisionDiscovery::failed();
-    assert_eq!(panel_lines(&app, None)[2].0, "Upgrades unavailable");
+    assert_eq!(panel_lines(&app, None)[1].0, "Upgrades unavailable");
     app.revisions = RevisionDiscovery::loaded(upgrade::RevisionIndex::new(vec![
         revision("db-1", "db", 1, "XDb"),
         revision("db-3", "db", 3, "XDb"),
@@ -11256,15 +11279,15 @@ fn panel_upgrades_row_reports_checking_unavailable_and_marks() {
     ]));
     key(&mut app, KeyCode::Char('a'));
     let rows = panel::overview_panel_rows(&app, None);
-    assert_eq!(panel_text(&rows[2]).0, "Upgrades 2 available · 2 marked");
-    assert_eq!(panel_tones(&rows[2].left)[0], Tone::Resource);
+    assert_eq!(panel_text(&rows[1]).0, "Upgrades 2 available · 2 marked");
+    assert_eq!(panel_tones(&rows[1].left)[0], Tone::Resource);
     app.marked.clear();
     app.revisions = RevisionDiscovery::loaded(upgrade::RevisionIndex::new(vec![
         revision("db-1", "db", 1, "XDb"),
         revision("db-1", "db", 1, "XApp"),
     ]));
     let rows = panel::overview_panel_rows(&app, None);
-    assert_eq!(panel_tones(&rows[2].left)[0], Tone::Revision);
+    assert_eq!(panel_tones(&rows[1].left)[0], Tone::Revision);
 }
 
 #[test]
@@ -11273,12 +11296,9 @@ fn panel_scope_lists_configured_groups_and_keeps_the_type_count_when_truncating(
     app.overview.as_mut().unwrap().scope.groups =
         vec!["a.example.io".into(), "*.b.example.io".into()];
     let wide = panel_lines(&app, Some(60));
-    assert_eq!(
-        wide[0].1.as_deref(),
-        Some("Scope a.example.io, *.b.example.io (2 types)")
-    );
+    assert_eq!(wide[0].0, "Scope a.example.io, *.b.example.io (2 types)");
     let tight = panel_lines(&app, Some(24));
-    let scope = tight[0].1.as_deref().unwrap();
+    let scope = tight[0].0.as_str();
     assert!(
         scope.contains('…') && scope.ends_with("(2 types)"),
         "{scope}"
@@ -11303,13 +11323,9 @@ fn panel_health_and_paused_use_warning_tones_only_when_they_apply() {
         }),
     );
     let rows = panel::overview_panel_rows(&app, Some(40));
-    let right = rows[1].right.as_ref().unwrap();
+    let health = rows[1].right.as_ref().unwrap();
     assert_eq!(panel_text(&rows[1]).1.unwrap(), "Health all healthy");
-    assert_eq!(panel_tones(right), [Tone::Healthy]);
-    assert_eq!(
-        panel_tones(rows[2].right.as_ref().unwrap()),
-        [Tone::Revision]
-    );
+    assert_eq!(panel_tones(health), [Tone::Healthy]);
 
     let paused = xr_json("p", "XDb", false, true, &[]);
     app.apply_overview(
@@ -11324,20 +11340,23 @@ fn panel_health_and_paused_use_warning_tones_only_when_they_apply() {
         }),
     );
     let rows = panel::overview_panel_rows(&app, Some(40));
+    assert_eq!(panel_text(&rows[0]).0, "Scope all groups (1 types)");
     assert_eq!(
         panel_text(&rows[0]).1.unwrap(),
-        "Scope all groups (1 types)"
-    );
-    assert_eq!(
-        panel_text(&rows[1]).0,
         "Resources 1 of 3 XRs · 1 roots · 1 kinds"
     );
-    assert_eq!(panel_text(&rows[1]).1.unwrap(), "Health 1 need attention");
-    assert_eq!(panel_tones(rows[1].right.as_ref().unwrap()), [Tone::Lag]);
-    assert_eq!(panel_text(&rows[2]).1.unwrap(), "Paused 1");
     assert_eq!(
-        panel_tones(rows[2].right.as_ref().unwrap()),
-        [Tone::Resource]
+        panel_text(&rows[1]).1.unwrap(),
+        "Health 1 need attention · 1 paused"
+    );
+    assert_eq!(
+        panel_tones(rows[1].right.as_ref().unwrap()),
+        [Tone::Lag, Tone::Resource]
+    );
+    let narrow = panel::overview_panel_rows(&app, None);
+    assert_eq!(
+        panel_text(&narrow[2]).0,
+        "Health 1 need attention · 1 paused"
     );
 }
 
@@ -11345,41 +11364,95 @@ fn panel_health_and_paused_use_warning_tones_only_when_they_apply() {
 fn the_panel_renders_above_the_table_and_collapses_with_the_terminal() {
     let app = overview_app();
     let wide = render_to_string(&app, 150, 30);
-    let lines: Vec<_> = wide.lines().collect();
-    assert!(lines[1].contains("Overview"), "{wide}");
-    for label in [
-        "Context",
-        "Scope",
-        "Resources",
-        "Health",
-        "Upgrades",
-        "Paused",
-        "Selected",
-    ] {
+    let lines: Vec<_> = wide.lines().map(|line| line.trim_matches('"')).collect();
+    assert!(lines[1].starts_with("╭ Summary "), "{wide}");
+    for label in ["Scope", "Resources", "Upgrades", "Health", "Selected"] {
         assert!(wide.contains(label), "{label}: {wide}");
     }
-    assert!(lines[7].contains("Resources [5/5]"), "{wide}");
+    for gone in ["Context", "Paused"] {
+        assert!(!wide.contains(gone), "{gone}: {wide}");
+    }
+    assert!(lines[6].contains("Resources [5/5]"), "{wide}");
     let column = |line: &str, label: &str| line[..line.find(label).unwrap()].chars().count();
-    let scope = column(lines[2], "Scope");
-    assert_eq!(column(lines[3], "Health"), scope);
-    assert_eq!(column(lines[4], "Paused"), scope);
+    assert_eq!(column(lines[2], "Resources"), column(lines[3], "Health"));
+    assert!(lines[2].contains("Scope") && lines[3].contains("Upgrades"));
+    assert!(lines[4].contains("Selected"));
 
     let narrow = render_to_string(&app, 99, 30);
-    assert!(narrow.contains("Context") && narrow.contains("Selected"));
-    for label in ["Scope", "Health", "Paused"] {
-        assert!(!narrow.contains(label), "{label}: {narrow}");
+    let lines: Vec<_> = narrow.lines().map(|line| line.trim_matches('"')).collect();
+    for (row, label) in ["Resources", "Upgrades", "Health", "Selected"]
+        .iter()
+        .enumerate()
+    {
+        assert!(lines[2 + row].contains(label), "{label}: {narrow}");
     }
+    assert!(!narrow.contains("Scope"), "{narrow}");
+    assert!(lines[7].contains("Resources [5/5]"), "{narrow}");
     let short = render_to_string(&app, 150, 23);
     assert!(
-        !short.contains("Context") && short.contains("Resources [5/5]"),
+        !short.contains("Summary") && short.contains("Resources [5/5]"),
         "{short}"
     );
+}
+
+fn header_line(app: &App, width: u16) -> String {
+    render_to_string(app, width, 30)
+        .lines()
+        .next()
+        .unwrap()
+        .trim_matches('"')
+        .to_owned()
+}
+
+#[test]
+fn the_overview_header_shows_the_context_badge_like_a_trace_shows_its_namespace() {
+    let mut app = overview_app();
+    app.config.read_only = true;
+    app.kube_context = "prod".into();
+    let line = header_line(&app, 100);
+    assert!(
+        line.starts_with(" Overview  ctx:prod [read-only]"),
+        "{line}"
+    );
+    assert!(
+        line.trim_end()
+            .ends_with(concat!("xpdelve v", env!("CARGO_PKG_VERSION")))
+    );
+    app.config.read_only = false;
+    assert!(header_line(&app, 100).starts_with(" Overview  ctx:prod "));
+    assert!(!header_line(&app, 100).contains("[read-only]"));
+}
+
+#[test]
+fn the_overview_header_falls_back_to_the_cli_context_and_then_to_no_badge() {
+    let template = app();
+    let build = |args: &[&str]| {
+        let cli = Cli::parse_from(args);
+        App::new_overview(
+            template.config.clone(),
+            config::default_path(),
+            &cli,
+            template.theme.clone(),
+        )
+    };
+    let given = build(&["xpdelve", "--context", "dev"]);
+    assert!(header_line(&given, 100).starts_with(" Overview  ctx:dev"));
+    let bare = build(&["xpdelve"]);
+    let line = header_line(&bare, 100);
+    assert!(!line.contains("ctx:"), "{line}");
+    assert!(line.starts_with(" Overview"), "{line}");
+    let mut resolved = build(&["xpdelve", "--context", "dev"]);
+    resolved.kube_context = "resolved".into();
+    assert!(header_line(&resolved, 100).contains("ctx:resolved"));
+    let mut tiny = build(&["xpdelve", "--context", "a-very-long-context-name-indeed"]);
+    tiny.config.read_only = true;
+    assert!(!header_line(&tiny, 50).contains("ctx:"));
 }
 
 #[test]
 fn the_panel_is_absent_on_the_trace_screen() {
     let rendered = render_to_string(&app(), 150, 30);
-    for label in ["Context", "Selected", "Upgrades"] {
+    for label in ["Summary", "Selected", "Upgrades"] {
         assert!(!rendered.contains(label), "{label}");
     }
 }
@@ -11396,7 +11469,7 @@ fn mouse_hit_testing_follows_the_table_below_the_panel() {
     let mut app = overview_app();
     let area = Rect::new(0, 0, 150, 30);
     let body = Block::bordered().inner(app.tree_area(area).unwrap());
-    assert_eq!(body.y, 8);
+    assert_eq!(body.y, 7);
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
@@ -11485,7 +11558,7 @@ fn overview_page_size_matches_the_viewport_under_the_panel() {
     app.apply_overview(generation, Ok(overview_load(&refs)));
     let area = Rect::new(0, 0, 120, 30);
     let viewport = app.tree_viewport(area);
-    assert_eq!(viewport, 30 - 3 - 6 - 3);
+    assert_eq!(viewport, 30 - 3 - 5 - 3);
     app.set_selection(0);
     press(&mut app, KeyCode::PageDown, area);
     assert_eq!(app.selection.visible_index, viewport);

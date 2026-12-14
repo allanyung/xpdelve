@@ -5,6 +5,8 @@ use crate::overview::{Scope, SkippedType};
 
 pub(super) const OVERVIEW_ONLY: &str = "Only available in the overview";
 
+pub(super) const UNKNOWN_CONTEXT: &str = "current context";
+
 pub(super) const OVERVIEW_TRACE_HINT: &str = "Open the trace from an XR row";
 
 pub(super) const OVERVIEW_UNAVAILABLE: &str =
@@ -26,7 +28,7 @@ pub(super) struct OverviewLoad {
     pub(super) skipped: Vec<SkippedType>,
 }
 
-/// What the overview status panel reports about one load.
+/// What the overview summary panel reports about one load.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct OverviewCounts {
     pub(super) xrs: usize,
@@ -270,6 +272,19 @@ impl App {
         self.loading = false;
         self.generation = self.generation.wrapping_add(1);
         UiAction::LeaveTrace
+    }
+
+    /// The kube context for the header badge: the resolved name once connected, else the
+    /// `--context` value, else nothing.
+    pub(super) fn overview_context(&self) -> Option<String> {
+        (!self.kube_context.is_empty() && self.kube_context != UNKNOWN_CONTEXT)
+            .then(|| self.kube_context.clone())
+            .or_else(|| {
+                self.cli
+                    .context
+                    .clone()
+                    .filter(|context| !context.is_empty())
+            })
     }
 
     pub(super) fn overview_auto_refresh_enabled(&self) -> bool {
