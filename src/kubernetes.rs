@@ -186,6 +186,13 @@ impl Kubernetes {
     }
 
     pub async fn connect(kubeconfig: Option<&Path>, context: Option<&str>) -> Result<Arc<Self>> {
+        overview::connect_within(Self::connect_unbounded(kubeconfig, context)).await
+    }
+
+    async fn connect_unbounded(
+        kubeconfig: Option<&Path>,
+        context: Option<&str>,
+    ) -> Result<Arc<Self>> {
         let context_name = resolved_context(
             context,
             match kubeconfig {
@@ -216,6 +223,16 @@ impl Kubernetes {
             last_refresh: Mutex::new(Some(Instant::now())),
             context: context_name,
         }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_tests(client: Client, context: &str) -> Arc<Self> {
+        Arc::new(Self {
+            discovery: RwLock::new(Discovery::new(client.clone())),
+            client,
+            last_refresh: Mutex::new(None),
+            context: Some(context.to_owned()),
+        })
     }
 
     pub fn context_name(&self) -> Option<String> {
@@ -416,24 +433,36 @@ impl Kubernetes {
     /// The composite resource types and the catalog of every other served kind, from one
     /// aggregated discovery request, because only that response carries resource categories.
     pub async fn discover(&self) -> Result<OverviewDiscovery> {
-        let request = http::Request::get("/apis")
+        let (named, core) = futures_util::future::join(
+            self.aggregated_discovery("/apis"),
+            self.aggregated_discovery("/api"),
+        )
+        .await;
+        let named = named?;
+        if named.get("kind").and_then(Value::as_str) != Some("APIGroupDiscoveryList") {
+            bail!("the overview needs a cluster that supports aggregated API discovery");
+        }
+        let mut resources = overview::parse_aggregated_discovery(&named);
+        if let Ok(core) = core
+            && core.get("kind").and_then(Value::as_str) == Some("APIGroupDiscoveryList")
+        {
+            resources.extend(overview::parse_core_discovery(&core));
+        }
+        Ok(OverviewDiscovery::from_resources(resources))
+    }
+
+    async fn aggregated_discovery(&self, path: &str) -> Result<Value> {
+        let request = http::Request::get(path)
             .header(
                 http::header::ACCEPT,
                 "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList",
             )
             .body(Vec::new())
             .context("failed to build the discovery request")?;
-        let list: Value = self
-            .client
+        self.client
             .request(request)
             .await
-            .context("failed to fetch API discovery")?;
-        if list.get("kind").and_then(Value::as_str) != Some("APIGroupDiscoveryList") {
-            bail!("the overview needs a cluster that supports aggregated API discovery");
-        }
-        Ok(OverviewDiscovery::from_resources(
-            overview::parse_aggregated_discovery(&list),
-        ))
+            .context("failed to fetch API discovery")
     }
 
     /// Lists every instance of `types` cluster-wide. A type that cannot be listed is
@@ -463,25 +492,27 @@ impl Kubernetes {
         selector: Option<&str>,
         deadline: tokio::time::Instant,
     ) -> OverviewFetch {
-        overview::list_bounded(
-            types,
-            OVERVIEW_REQUEST_TIMEOUT,
-            Some(deadline),
-            |xr_type| async move {
-                self.list_type(&xr_type, selector).await.map_err(|error| {
-                    text::sanitize(&format_error(&error))
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned()
-                })
-            },
-        )
+        overview::list_bounded(types, Some(deadline), |xr_type| async move {
+            self.list_type(&xr_type, selector).await.map_err(|error| {
+                if api_status_code(&error) == Some(403) {
+                    return overview::NOT_READABLE_REASON.to_owned();
+                }
+                text::sanitize(&format_error(&error))
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+        })
         .await
     }
 
     async fn list_type(&self, xr_type: &XrType, selector: Option<&str>) -> Result<Vec<Value>> {
-        let api_version = format!("{}/{}", xr_type.group, xr_type.version);
+        let api_version = if xr_type.group.is_empty() {
+            xr_type.version.clone()
+        } else {
+            format!("{}/{}", xr_type.group, xr_type.version)
+        };
         let resource = ApiResource {
             group: xr_type.group.clone(),
             version: xr_type.version.clone(),
@@ -495,16 +526,37 @@ impl Kubernetes {
         if let Some(selector) = selector {
             params = params.labels(selector);
         }
+        let metadata_only = overview::lists_metadata_only(xr_type);
         loop {
-            let list = api.list(&params).await?;
-            for mut item in list.items {
-                item.metadata.managed_fields = None;
-                let mut object = serde_json::to_value(item)?;
+            let (items, next) = if metadata_only {
+                let list = page(api.list_metadata(&params)).await?;
+                let items = list
+                    .items
+                    .into_iter()
+                    .map(|item| json!({"metadata": item.metadata}))
+                    .collect::<Vec<_>>();
+                (items, list.metadata.continue_)
+            } else {
+                let list = page(api.list(&params)).await?;
+                let items = list
+                    .items
+                    .into_iter()
+                    .map(|mut item| {
+                        item.metadata.managed_fields = None;
+                        serde_json::to_value(item)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                (items, list.metadata.continue_)
+            };
+            for mut object in items {
+                if metadata_only && let Some(metadata) = object["metadata"].as_object_mut() {
+                    metadata.remove("managedFields");
+                }
                 object["apiVersion"] = Value::String(api_version.clone());
                 object["kind"] = Value::String(xr_type.kind.clone());
                 objects.push(object);
             }
-            match list.metadata.continue_.filter(|token| !token.is_empty()) {
+            match next.filter(|token| !token.is_empty()) {
                 Some(token) => params = params.continue_token(&token),
                 None => return Ok(objects),
             }
@@ -781,6 +833,17 @@ impl Kubernetes {
         let resolved = find(&refreshed);
         *self.discovery.write().await = refreshed;
         resolved.ok_or_else(|| anyhow!("Kubernetes API does not serve {what}"))
+    }
+}
+
+/// One page of a list under [`OVERVIEW_REQUEST_TIMEOUT`], so a kind with many pages is not
+/// cut off by one budget for all of them.
+async fn page<T>(request: impl Future<Output = Result<T, kube::Error>>) -> Result<T> {
+    match tokio::time::timeout(OVERVIEW_REQUEST_TIMEOUT, request).await {
+        Ok(result) => Ok(result?),
+        Err(_) => Err(anyhow!(overview::request_timeout_reason(
+            OVERVIEW_REQUEST_TIMEOUT
+        ))),
     }
 }
 
@@ -1213,5 +1276,331 @@ mod format_error_tests {
     fn other_errors_keep_their_context_chain() {
         let error = anyhow!("inner").context("outer");
         assert_eq!(format_error(&error), "outer: inner");
+    }
+}
+
+/// A scripted API server for tests: a `Client` whose requests are answered by a closure and
+/// recorded, so no cluster or network is involved.
+#[cfg(test)]
+pub(crate) mod fake {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
+
+    use kube::Client;
+    use kube::client::Body;
+    use serde_json::Value;
+
+    /// What the fake answers a request with.
+    pub(crate) enum Reply {
+        Json(u16, Value),
+        /// Answers after a pause, for timeout tests.
+        Delayed(std::time::Duration, u16, Value),
+        /// Never answers, for timeout tests.
+        Hang,
+    }
+
+    type Handler = dyn Fn(&http::Uri, &http::HeaderMap) -> Reply + Send + Sync;
+
+    #[derive(Clone)]
+    pub(crate) struct FakeApi {
+        requests: Arc<Mutex<Vec<String>>>,
+        handler: Arc<Handler>,
+    }
+
+    impl FakeApi {
+        pub(crate) fn new(
+            handler: impl Fn(&http::Uri, &http::HeaderMap) -> Reply + Send + Sync + 'static,
+        ) -> Self {
+            Self {
+                requests: Arc::default(),
+                handler: Arc::new(handler),
+            }
+        }
+
+        /// A fake that answers every request with an empty 404.
+        pub(crate) fn empty() -> Self {
+            Self::new(|_, _| Reply::Json(404, serde_json::json!({})))
+        }
+
+        /// Every `path?query` requested so far, in order.
+        pub(crate) fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        pub(crate) fn client(&self) -> Client {
+            Client::new(self.clone(), "default")
+        }
+    }
+
+    impl tower_service::Service<http::Request<Body>> for FakeApi {
+        type Response = http::Response<Body>;
+        type Error = std::convert::Infallible;
+        type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+        fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, request: http::Request<Body>) -> Self::Future {
+            let uri = request.uri().clone();
+            self.requests.lock().unwrap().push(
+                uri.path_and_query()
+                    .map_or_else(|| uri.to_string(), ToString::to_string),
+            );
+            let reply = (self.handler)(&uri, request.headers());
+            Box::pin(async move {
+                match reply {
+                    Reply::Json(status, body) => Ok(http::Response::builder()
+                        .status(status)
+                        .header(http::header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                        .unwrap()),
+                    Reply::Delayed(pause, status, body) => {
+                        tokio::time::sleep(pause).await;
+                        Ok(http::Response::builder()
+                            .status(status)
+                            .header(http::header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                            .unwrap())
+                    }
+                    Reply::Hang => std::future::pending().await,
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_fake_records_requests_and_answers_with_json() {
+        let api = FakeApi::new(|uri, _| {
+            if uri.path() == "/apis" {
+                Reply::Json(200, serde_json::json!({"kind": "Hello"}))
+            } else {
+                Reply::Json(404, serde_json::json!({}))
+            }
+        });
+        let request = http::Request::get("/apis?limit=1")
+            .body(Vec::new())
+            .unwrap();
+        let value: Value = api.client().request(request).await.unwrap();
+        assert_eq!(value["kind"], "Hello");
+        assert_eq!(api.requests(), ["/apis?limit=1"]);
+    }
+}
+
+#[cfg(test)]
+mod core_group_tests {
+    use super::fake::{FakeApi, Reply};
+    use super::*;
+    use crate::overview::{ManagedKind, NOT_READABLE_REASON};
+    use serde_json::json;
+
+    fn core_kind(kind: &str, plural: &str) -> ManagedKind {
+        ManagedKind {
+            group: String::new(),
+            version: "v1".into(),
+            kind: kind.into(),
+            plural: plural.into(),
+            namespaced: true,
+        }
+    }
+
+    fn far() -> tokio::time::Instant {
+        tokio::time::Instant::now() + Duration::from_secs(60)
+    }
+
+    fn forbidden() -> Value {
+        json!({"kind": "Status", "apiVersion": "v1", "status": "Failure",
+               "message": "secrets is forbidden", "reason": "Forbidden", "code": 403})
+    }
+
+    fn object(name: &str) -> Value {
+        json!({"metadata": {"name": name, "namespace": "ns", "uid": format!("{name}-uid"),
+                            "managedFields": [{"manager": "x"}]},
+               "data": {"password": "aHVudGVyMg=="}})
+    }
+
+    #[tokio::test]
+    async fn discovery_merges_the_core_group_and_survives_it_failing() {
+        let named = json!({"kind": "APIGroupDiscoveryList", "items": [{
+            "metadata": {"name": "mr.io"},
+            "versions": [{"version": "v1", "resources": [
+                {"resource": "buckets", "responseKind": {"kind": "Bucket"}, "scope": "Namespaced"}
+            ]}]
+        }]});
+        let core = json!({"kind": "APIGroupDiscoveryList", "items": [{
+            "versions": [{"version": "v1", "resources": [
+                {"resource": "configmaps", "responseKind": {"kind": "ConfigMap"}, "scope": "Namespaced"}
+            ]}]
+        }]});
+        let api = FakeApi::new({
+            let (named, core) = (named.clone(), core);
+            move |uri, _| match uri.path() {
+                "/apis" => Reply::Json(200, named.clone()),
+                "/api" => Reply::Json(200, core.clone()),
+                _ => Reply::Json(404, json!({})),
+            }
+        });
+        let found = Kubernetes::for_tests(api.client(), "c")
+            .discover()
+            .await
+            .unwrap();
+        assert!(found.catalog.get("", "ConfigMap").is_some());
+        assert!(found.catalog.get("mr.io", "Bucket").is_some());
+        let mut requests = api.requests();
+        requests.sort();
+        assert_eq!(requests, ["/api", "/apis"]);
+
+        let broken_core = FakeApi::new(move |uri, _| match uri.path() {
+            "/apis" => Reply::Json(200, named.clone()),
+            _ => Reply::Json(
+                500,
+                json!({"kind": "Status", "code": 500, "message": "boom"}),
+            ),
+        });
+        let found = Kubernetes::for_tests(broken_core.client(), "c")
+            .discover()
+            .await
+            .unwrap();
+        assert!(found.catalog.get("", "ConfigMap").is_none());
+        assert!(found.catalog.get("mr.io", "Bucket").is_some());
+    }
+
+    #[tokio::test]
+    async fn core_kinds_are_listed_at_api_v1_with_the_label_selector() {
+        let api = FakeApi::new(|uri, _| {
+            assert_eq!(uri.path(), "/api/v1/configmaps");
+            Reply::Json(
+                200,
+                json!({"apiVersion": "v1", "kind": "ConfigMapList", "metadata": {},
+                       "items": [object("one"), object("two")]}),
+            )
+        });
+        let fetch = Kubernetes::for_tests(api.client(), "c")
+            .list_managed(
+                &[core_kind("ConfigMap", "configmaps")],
+                Some("crossplane.io/composite"),
+                far(),
+            )
+            .await;
+        assert!(fetch.skipped.is_empty(), "{:?}", fetch.skipped);
+        assert_eq!(fetch.objects.len(), 2);
+        assert_eq!(fetch.objects[0]["apiVersion"], "v1");
+        assert_eq!(fetch.objects[0]["kind"], "ConfigMap");
+        assert!(fetch.objects[0]["metadata"].get("managedFields").is_none());
+        assert!(api.requests()[0].contains("labelSelector=crossplane.io%2Fcomposite"));
+    }
+
+    #[tokio::test]
+    async fn secrets_are_listed_metadata_only_and_never_carry_data() {
+        let api = FakeApi::new(|uri, headers| {
+            assert_eq!(uri.path(), "/api/v1/secrets");
+            let accept = headers
+                .get(http::header::ACCEPT)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            assert!(accept.contains("PartialObjectMetadataList"), "{accept}");
+            Reply::Json(
+                200,
+                json!({"apiVersion": "meta.k8s.io/v1", "kind": "PartialObjectMetadataList",
+                       "metadata": {}, "items": [object("db-password")]}),
+            )
+        });
+        let fetch = Kubernetes::for_tests(api.client(), "c")
+            .list_managed(&[core_kind("Secret", "secrets")], None, far())
+            .await;
+        assert!(fetch.skipped.is_empty(), "{:?}", fetch.skipped);
+        let [secret] = fetch.objects.as_slice() else {
+            panic!("{:?}", fetch.objects);
+        };
+        assert!(secret.get("data").is_none() && secret.get("stringData").is_none());
+        assert!(!secret.to_string().contains("aHVudGVyMg"));
+        assert_eq!(secret["apiVersion"], "v1");
+        assert_eq!(secret["kind"], "Secret");
+        assert_eq!(secret["metadata"]["name"], "db-password");
+        assert!(secret["metadata"].get("managedFields").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_forbidden_kind_is_skipped_as_not_readable() {
+        let api = FakeApi::new(|uri, _| match uri.path() {
+            "/api/v1/secrets" => Reply::Json(403, forbidden()),
+            _ => Reply::Json(
+                200,
+                json!({"apiVersion": "v1", "kind": "ConfigMapList", "metadata": {}, "items": [object("ok")]}),
+            ),
+        });
+        let fetch = Kubernetes::for_tests(api.client(), "c")
+            .list_managed(
+                &[
+                    core_kind("ConfigMap", "configmaps"),
+                    core_kind("Secret", "secrets"),
+                ],
+                None,
+                far(),
+            )
+            .await;
+        assert_eq!(fetch.objects.len(), 1);
+        let [skipped] = fetch.skipped.as_slice() else {
+            panic!("{:?}", fetch.skipped);
+        };
+        assert_eq!(
+            (skipped.kind.as_str(), skipped.reason.as_str()),
+            ("Secret", NOT_READABLE_REASON)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_page_gets_its_own_request_timeout() {
+        let page = |continue_token: Option<&str>, names: &[&str]| {
+            let mut metadata = json!({});
+            if let Some(token) = continue_token {
+                metadata["continue"] = json!(token);
+            }
+            json!({"apiVersion": "g.io/v1", "kind": "SlowList", "metadata": metadata,
+                   "items": names.iter().map(|name| object(name)).collect::<Vec<_>>()})
+        };
+        let kind = ManagedKind {
+            group: "g.io".into(),
+            version: "v1".into(),
+            kind: "Slow".into(),
+            plural: "slows".into(),
+            namespaced: true,
+        };
+        let pages = |second: Duration| {
+            let (first, rest) = (page(Some("t1"), &["a"]), page(None, &["b"]));
+            FakeApi::new(move |uri, _| {
+                if uri.query().unwrap_or_default().contains("continue=t1") {
+                    Reply::Delayed(second, 200, rest.clone())
+                } else {
+                    Reply::Delayed(Duration::from_secs(10), 200, first.clone())
+                }
+            })
+        };
+        let long = tokio::time::Instant::now() + Duration::from_secs(120);
+        let started = tokio::time::Instant::now();
+        let slow_but_steady = Kubernetes::for_tests(pages(Duration::from_secs(10)).client(), "c")
+            .list_managed(std::slice::from_ref(&kind), None, long)
+            .await;
+        assert!(
+            slow_but_steady.skipped.is_empty(),
+            "{:?}",
+            slow_but_steady.skipped
+        );
+        assert_eq!(slow_but_steady.objects.len(), 2);
+        assert!(
+            started.elapsed() >= Duration::from_secs(20),
+            "more than one request budget in total"
+        );
+
+        let stuck = Kubernetes::for_tests(pages(Duration::from_secs(30)).client(), "c")
+            .list_managed(&[kind], None, long)
+            .await;
+        assert!(stuck.objects.is_empty());
+        let [skipped] = stuck.skipped.as_slice() else {
+            panic!("{:?}", stuck.skipped);
+        };
+        assert_eq!(skipped.reason, "timed out after 15s");
     }
 }

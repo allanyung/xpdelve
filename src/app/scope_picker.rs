@@ -15,6 +15,15 @@ pub(super) enum ScopeRow {
     Manual(String),
 }
 
+/// `N types · M XRs` for a group the load fetched, `N types` for the rest.
+pub(super) fn group_counts(summary: &GroupSummary) -> String {
+    let types = crate::text::counted(summary.types, "type");
+    match summary.xrs {
+        Some(xrs) => format!("{types} · {}", crate::text::counted(xrs, "XR")),
+        None => types,
+    }
+}
+
 /// What is checked in the picker. Every entry also covers its subgroups.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct ScopeSelection {
@@ -180,7 +189,7 @@ mod tests {
         .map(|(group, types, xrs)| GroupSummary {
             group: (*group).into(),
             types: *types,
-            xrs: *xrs,
+            xrs: Some(*xrs),
         })
         .collect()
     }

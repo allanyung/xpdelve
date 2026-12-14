@@ -157,6 +157,10 @@ const HELP: &[HelpEntry] = &[
     entry(OVERVIEW, "  :ctx              switch kube context"),
     entry(OVERVIEW, "  :scope            change the API group scope"),
     entry(
+        OVERVIEW,
+        "  :skipped          list kinds the last load left out",
+    ),
+    entry(
         OVERVIEW | UPGRADE,
         "  :upgradable       toggle upgradable filter (v)",
     ),

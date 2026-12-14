@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -54,8 +55,9 @@ pub fn select_xr_types(resources: impl IntoIterator<Item = DiscoveredResource>) 
 /// same shape as composite types.
 pub type ManagedKind = XrType;
 
-/// Every named-group resource type the cluster serves, from the same discovery response
-/// that finds the composite types. The first version listed for a kind is its preferred one.
+/// Every resource type the cluster serves, core group included, from the same discovery
+/// responses that find the composite types. The first version listed for a kind is its
+/// preferred one.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Catalog {
     kinds: BTreeMap<(String, String), ManagedKind>,
@@ -65,7 +67,7 @@ impl Catalog {
     pub fn from_resources(resources: &[DiscoveredResource]) -> Self {
         let mut kinds = BTreeMap::new();
         for resource in resources {
-            if resource.group.is_empty() || resource.plural.contains('/') {
+            if resource.plural.contains('/') {
                 continue;
             }
             kinds
@@ -122,8 +124,8 @@ fn api_group(api_version: &str) -> &str {
 /// The distinct kinds referenced from the composites' `spec.crossplane.resourceRefs` that
 /// are worth listing, resolved through `catalog`. `Usage` and `ClusterUsage` and the
 /// composite types themselves are left out, and a kind the cluster does not serve is
-/// reported as skipped. Core group kinds such as `Secret` are never listed, on purpose, and
-/// are not reported either: they are no anomaly. Both lists are sorted by kind, then group.
+/// reported as skipped. Core group kinds such as `ConfigMap` are listed like any other.
+/// Both lists are sorted by kind, then group.
 pub fn managed_kinds(
     xrs: &[Value],
     xr_types: &[XrType],
@@ -151,9 +153,6 @@ pub fn managed_kinds(
                 continue;
             }
             let group = api_group(api_version);
-            if group.is_empty() {
-                continue;
-            }
             if !composite.contains(&(group, kind)) {
                 referenced.insert((kind.to_owned(), group.to_owned()));
             }
@@ -167,7 +166,7 @@ pub fn managed_kinds(
             None => skipped.push(SkippedType {
                 kind,
                 group,
-                reason: "kind not served".into(),
+                reason: KIND_NOT_SERVED_REASON.into(),
             }),
         }
     }
@@ -182,9 +181,12 @@ pub const MANAGED_LABEL_SELECTOR: Option<&str> = Some("crossplane.io/composite")
 /// Upper bound on in-flight list requests while fetching every XR type.
 pub const OVERVIEW_CONCURRENCY: usize = 8;
 pub const OVERVIEW_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
-/// The longest one list or discovery request may take, paging included. A type or kind that
-/// exceeds it is skipped.
+/// The longest one discovery request or one page of a list may take. A type or kind with a
+/// page that exceeds it is skipped, however many pages came before.
 pub const OVERVIEW_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// The longest a connection may take to be made, API discovery included. A switch to an
+/// unreachable cluster fails after this instead of waiting on the network.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// The longest a whole load (discovery, XR listing, managed listing) may take.
 pub const OVERVIEW_LOAD_DEADLINE: Duration = Duration::from_secs(25);
 /// Extra overview refreshes after a successful action, measured from when it finished. The
@@ -219,14 +221,77 @@ pub fn request_timeout_reason(timeout: Duration) -> String {
 
 pub const DEADLINE_REASON: &str = "load deadline reached";
 
+pub const KIND_NOT_SERVED_REASON: &str = "kind not served";
+
+/// The objects of the last load that listed each kind, by (group, kind). A kind a later load
+/// skips falls back to these, so one flapping kind does not empty the screen.
+pub type Retained = HashMap<(String, String), Arc<Vec<Value>>>;
+
+/// A skip that can heal on its own, as opposed to a kind that is forbidden, not served, or a
+/// truncation note.
+pub fn is_transient(reason: &str) -> bool {
+    reason != NOT_READABLE_REASON
+        && reason != KIND_NOT_SERVED_REASON
+        && reason != CLOSURE_TRUNCATED_REASON
+}
+
+/// Puts the retained objects of every transiently skipped kind back into `fetch.objects` and
+/// returns those kinds as stale, so they are no longer in `fetch.skipped`. A skipped kind
+/// with nothing retained stays skipped.
+pub fn reuse_stale(fetch: &mut OverviewFetch, retained: &Retained) -> Vec<SkippedType> {
+    let mut stale = Vec::new();
+    let mut unresolved = Vec::new();
+    for skipped in std::mem::take(&mut fetch.skipped) {
+        let key = (skipped.group.clone(), skipped.kind.clone());
+        match retained.get(&key).filter(|_| is_transient(&skipped.reason)) {
+            Some(objects) => {
+                fetch.objects.extend(objects.iter().cloned());
+                stale.push(skipped);
+            }
+            None => unresolved.push(skipped),
+        }
+    }
+    fetch.skipped = unresolved;
+    stale
+}
+
+/// Groups `objects` by (group, kind) for the kinds in `keep`, which prunes everything no
+/// longer referenced.
+pub fn retain_listed(objects: &[Value], keep: &BTreeSet<(String, String)>) -> Retained {
+    let mut by_kind: HashMap<(String, String), Vec<Value>> = HashMap::new();
+    for object in objects {
+        let (Some(api_version), Some(kind)) = (
+            object.get("apiVersion").and_then(Value::as_str),
+            object.get("kind").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let key = (api_group(api_version).to_owned(), kind.to_owned());
+        if keep.contains(&key) {
+            by_kind.entry(key).or_default().push(object.clone());
+        }
+    }
+    by_kind
+        .into_iter()
+        .map(|(key, objects)| (key, Arc::new(objects)))
+        .collect()
+}
+
+/// Why a kind that the API refused to list (HTTP 403) is skipped.
+pub const NOT_READABLE_REASON: &str = "not readable";
+
+/// Secrets are listed metadata only, so no `data` ever reaches this process.
+pub fn lists_metadata_only(kind: &ManagedKind) -> bool {
+    kind.group.is_empty() && kind.kind == "Secret"
+}
+
 /// Lists every type with at most [`OVERVIEW_CONCURRENCY`] requests in flight. `list` returns
-/// one type's objects or an error text. A request that takes longer than `request_timeout`
-/// is dropped, which cancels it, and the type is skipped. When `deadline` passes, every
-/// request still running or waiting is dropped and skipped with [`DEADLINE_REASON`], and
-/// what finished stays. Objects follow the order of `types`.
+/// one type's objects or an error text, and bounds its own requests (see
+/// [`OVERVIEW_REQUEST_TIMEOUT`]). When `deadline` passes, every request still running or
+/// waiting is dropped and skipped with [`DEADLINE_REASON`], and what finished stays.
+/// Objects follow the order of `types`.
 pub async fn list_bounded<F, Fut>(
     types: &[XrType],
-    request_timeout: Duration,
     deadline: Option<Instant>,
     list: F,
 ) -> OverviewFetch
@@ -235,14 +300,13 @@ where
     Fut: Future<Output = Result<Vec<Value>, String>>,
 {
     // Futures are built up front because a closure-mapped stream of borrowed items does not
-    // satisfy the higher-ranked bounds of `tokio::spawn`. The request timer starts when a
-    // request is first polled, not when it is built, so waiting for a slot costs nothing.
+    // satisfy the higher-ranked bounds of `tokio::spawn`.
     let requests: Vec<_> = types
         .iter()
         .enumerate()
         .map(|(index, xr_type)| {
             let request = list(xr_type.clone());
-            async move { (index, tokio::time::timeout(request_timeout, request).await) }
+            async move { (index, request.await) }
         })
         .collect();
     let mut stream = futures_util::stream::iter(requests).buffer_unordered(OVERVIEW_CONCURRENCY);
@@ -260,10 +324,7 @@ where
             None => stream.next().await,
         };
         let Some((index, result)) = next else { break };
-        results[index] = Some(match result {
-            Ok(result) => result,
-            Err(_) => Err(request_timeout_reason(request_timeout)),
-        });
+        results[index] = Some(result);
     }
     drop(stream);
 
@@ -302,6 +363,35 @@ pub async fn discover_within<T, E: std::fmt::Display>(
     }
 }
 
+/// Runs the connect under [`CONNECT_TIMEOUT`].
+pub async fn connect_within<T>(
+    connect: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    tokio::time::timeout(CONNECT_TIMEOUT, connect)
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow::anyhow!(
+                "timed out connecting after {}s",
+                CONNECT_TIMEOUT.as_secs()
+            ))
+        })
+}
+
+/// Runs the CompositionRevision discovery under [`OVERVIEW_REQUEST_TIMEOUT`], so its
+/// refreshing flag is always released.
+pub async fn revisions_within<T>(
+    discovery: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    tokio::time::timeout(OVERVIEW_REQUEST_TIMEOUT, discovery)
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow::anyhow!(
+                "revision discovery {}",
+                request_timeout_reason(OVERVIEW_REQUEST_TIMEOUT)
+            ))
+        })
+}
+
 /// The XR list is all or nothing: without it nothing can be placed, so a deadline during it
 /// fails the load and the previous snapshot stays.
 pub fn xr_fetch_or_timeout(fetch: OverviewFetch) -> Result<OverviewFetch, String> {
@@ -312,8 +402,18 @@ pub fn xr_fetch_or_timeout(fetch: OverviewFetch) -> Result<OverviewFetch, String
     }
 }
 
-/// Reads an `APIGroupDiscoveryList` (aggregated discovery v2). Malformed entries are skipped.
+/// Reads the `/apis` `APIGroupDiscoveryList` (aggregated discovery v2). Malformed entries,
+/// including a group without a name, are skipped.
 pub fn parse_aggregated_discovery(list: &Value) -> Vec<DiscoveredResource> {
+    parse_discovery(list, None)
+}
+
+/// Reads the `/api` list, whose one group is the core group and has no name.
+pub fn parse_core_discovery(list: &Value) -> Vec<DiscoveredResource> {
+    parse_discovery(list, Some(""))
+}
+
+fn parse_discovery(list: &Value, unnamed_group: Option<&str>) -> Vec<DiscoveredResource> {
     let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     let mut resources = Vec::new();
     for group in list
@@ -322,7 +422,11 @@ pub fn parse_aggregated_discovery(list: &Value) -> Vec<DiscoveredResource> {
         .into_iter()
         .flatten()
     {
-        let Some(group_name) = group.pointer("/metadata/name").and_then(Value::as_str) else {
+        let Some(group_name) = group
+            .pointer("/metadata/name")
+            .and_then(Value::as_str)
+            .or(unnamed_group)
+        else {
             continue;
         };
         for version in group
@@ -449,34 +553,140 @@ pub struct GroupSummary {
     pub group: String,
     /// XR types in the group.
     pub types: usize,
-    /// XR objects of those types.
-    pub xrs: usize,
+    /// XR objects of those types. Only known when the load fetched every type of the group,
+    /// so a group outside the scope has none.
+    pub xrs: Option<usize>,
 }
 
-/// Every XR group on the cluster with its type and XR counts, sorted by group name. XR
-/// objects are counted before any scope filter.
-pub fn group_summaries(types: &[XrType], xrs: &[Value]) -> Vec<GroupSummary> {
-    let mut groups: BTreeMap<String, GroupSummary> = BTreeMap::new();
+/// Every XR group on the cluster with its type count, sorted by group name. Types come from
+/// discovery for every group, but XR objects exist only for what `fetched` covers, so a group
+/// gets an XR count only when all of its types were fetched.
+pub fn group_summaries(
+    types: &[XrType],
+    fetched: &BTreeSet<(String, String)>,
+    xrs: &[Value],
+) -> Vec<GroupSummary> {
+    let mut groups: BTreeMap<String, (GroupSummary, bool)> = BTreeMap::new();
     for ty in types {
-        groups
-            .entry(ty.group.clone())
-            .or_insert_with(|| GroupSummary {
-                group: ty.group.clone(),
-                types: 0,
-                xrs: 0,
-            })
-            .types += 1;
+        let (summary, complete) = groups.entry(ty.group.clone()).or_insert_with(|| {
+            (
+                GroupSummary {
+                    group: ty.group.clone(),
+                    types: 0,
+                    xrs: None,
+                },
+                true,
+            )
+        });
+        summary.types += 1;
+        *complete &= fetched.contains(&(ty.group.clone(), ty.kind.clone()));
+    }
+    for (summary, complete) in groups.values_mut() {
+        summary.xrs = complete.then_some(0);
     }
     for object in xrs {
         let group = object
             .get("apiVersion")
             .and_then(Value::as_str)
             .map_or("", api_group);
-        if let Some(summary) = groups.get_mut(group) {
-            summary.xrs += 1;
+        if let Some(count) = groups
+            .get_mut(group)
+            .and_then(|(summary, _)| summary.xrs.as_mut())
+        {
+            *count += 1;
         }
     }
-    groups.into_values().collect()
+    groups.into_values().map(|(summary, _)| summary).collect()
+}
+
+/// The most rounds of XR listing one load runs: the scope's types first, then the nested XR
+/// types they reference, and so on.
+pub const SCOPE_CLOSURE_MAX_ROUNDS: usize = 8;
+
+pub const CLOSURE_TRUNCATED_REASON: &str = "scope closure truncated";
+
+/// The XR types that `xrs` reference through `spec.crossplane.resourceRefs` and that are not
+/// in `fetched` yet, in the order of `all`.
+pub fn closure_step(
+    xrs: &[Value],
+    all: &[XrType],
+    fetched: &BTreeSet<(String, String)>,
+) -> Vec<XrType> {
+    let mut referenced: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for xr in xrs {
+        for reference in xr
+            .pointer("/spec/crossplane/resourceRefs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(api_version), Some(kind)) = (
+                reference.get("apiVersion").and_then(Value::as_str),
+                reference.get("kind").and_then(Value::as_str),
+            ) {
+                referenced.insert((api_group(api_version), kind));
+            }
+        }
+    }
+    all.iter()
+        .filter(|ty| {
+            referenced.contains(&(ty.group.as_str(), ty.kind.as_str()))
+                && !fetched.contains(&(ty.group.clone(), ty.kind.clone()))
+        })
+        .cloned()
+        .collect()
+}
+
+/// What the scoped XR listing fetched.
+#[derive(Clone, Debug, Default)]
+pub struct ScopedFetch {
+    pub fetch: OverviewFetch,
+    /// Every XR type that was asked for, as (group, kind).
+    pub fetched: BTreeSet<(String, String)>,
+}
+
+/// Lists the XR types the scope covers, then repeatedly the XR types that the fetched XRs
+/// reference and that are not fetched yet, up to [`SCOPE_CLOSURE_MAX_ROUNDS`] rounds. The
+/// unlimited scope covers every type, so it is one round. A round that hits the load
+/// deadline ends the listing. If types are still pending after the last round, a skip note
+/// says the closure was truncated.
+pub async fn fetch_scoped_xrs<F, Fut>(all: &[XrType], scope: &Scope, mut list: F) -> ScopedFetch
+where
+    F: FnMut(Vec<XrType>) -> Fut,
+    Fut: Future<Output = OverviewFetch>,
+{
+    let mut result = ScopedFetch::default();
+    let mut next: Vec<XrType> = all
+        .iter()
+        .filter(|ty| scope.includes(&ty.group))
+        .cloned()
+        .collect();
+    for round in 0..SCOPE_CLOSURE_MAX_ROUNDS {
+        if next.is_empty() {
+            return result;
+        }
+        result
+            .fetched
+            .extend(next.iter().map(|ty| (ty.group.clone(), ty.kind.clone())));
+        let fetch = list(std::mem::take(&mut next)).await;
+        let deadline_hit = fetch.deadline_hit;
+        let fresh_from = result.fetch.objects.len();
+        result.fetch.objects.extend(fetch.objects);
+        result.fetch.skipped.extend(fetch.skipped);
+        result.fetch.deadline_hit |= deadline_hit;
+        if deadline_hit {
+            return result;
+        }
+        next = closure_step(&result.fetch.objects[fresh_from..], all, &result.fetched);
+        if round + 1 == SCOPE_CLOSURE_MAX_ROUNDS && !next.is_empty() {
+            result.fetch.skipped.push(SkippedType {
+                kind: "nested XR types".into(),
+                group: String::new(),
+                reason: CLOSURE_TRUNCATED_REASON.into(),
+            });
+        }
+    }
+    result
 }
 
 pub struct Forest {
@@ -637,6 +847,7 @@ pub fn build_forest(xrs: Vec<Value>, managed: Vec<Value>, scope: &Scope) -> Fore
             object: objects[node].take().unwrap_or(Value::Null),
             error: None,
             children: kids,
+            composite: Some(is_xr[node]),
         });
     }
 
@@ -1041,6 +1252,7 @@ mod tests {
             }),
             error: None,
             children: forest.roots,
+            composite: None,
         };
         let snapshot = Snapshot::project(root).unwrap();
         assert_eq!(snapshot.nodes.len(), 4);
@@ -1127,8 +1339,57 @@ mod tests {
         }
     }
 
+    fn core_discovery_fixture() -> Value {
+        json!({
+            "kind": "APIGroupDiscoveryList",
+            "items": [{
+                "metadata": {"creationTimestamp": null},
+                "versions": [{"version": "v1", "resources": [
+                    {"resource": "configmaps", "responseKind": {"kind": "ConfigMap"}, "scope": "Namespaced"},
+                    {"resource": "secrets", "responseKind": {"kind": "Secret"}, "scope": "Namespaced"},
+                    {"resource": "namespaces", "responseKind": {"kind": "Namespace"}, "scope": "Cluster",
+                     "subresources": [{"subresource": "status", "responseKind": {"kind": "Namespace"}}]}
+                ]}]
+            }]
+        })
+    }
+
     #[test]
-    fn catalog_keeps_the_first_version_and_skips_subresources_and_core() {
+    fn the_core_list_has_one_unnamed_group_and_the_named_list_skips_unnamed_ones() {
+        let core = parse_core_discovery(&core_discovery_fixture());
+        let got: Vec<_> = core
+            .iter()
+            .map(|r| (r.group.as_str(), r.kind.as_str(), r.version.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("", "ConfigMap", "v1"),
+                ("", "Secret", "v1"),
+                ("", "Namespace", "v1")
+            ]
+        );
+        assert!(parse_aggregated_discovery(&core_discovery_fixture()).is_empty());
+    }
+
+    #[test]
+    fn the_catalog_merges_the_core_group_and_xr_selection_still_ignores_it() {
+        let mut resources = parse_aggregated_discovery(&discovery_fixture());
+        resources.extend(parse_core_discovery(&core_discovery_fixture()));
+        let found = OverviewDiscovery::from_resources(resources);
+        assert_eq!(found.catalog.len(), 5);
+        let configmap = found.catalog.get("", "ConfigMap").unwrap();
+        assert_eq!(
+            (configmap.version.as_str(), configmap.plural.as_str()),
+            ("v1", "configmaps")
+        );
+        assert!(!found.catalog.get("", "Namespace").unwrap().namespaced);
+        assert_eq!(found.xr_types.len(), 1, "core kinds are never XR types");
+        assert!(found.xr_types.iter().all(|ty| !ty.group.is_empty()));
+    }
+
+    #[test]
+    fn catalog_keeps_the_first_version_and_skips_subresources() {
         let catalog = Catalog::from_resources(&parse_aggregated_discovery(&discovery_fixture()));
         assert_eq!(catalog.len(), 2);
         let bucket = catalog.get("example.org", "Bucket").unwrap();
@@ -1166,7 +1427,6 @@ mod tests {
                 reference("protection.crossplane.io", "Usage", None, "u"),
                 reference("protection.crossplane.io", "ClusterUsage", None, "cu"),
                 reference("gone.io", "Vanished", None, "v"),
-                reference("", "Secret", None, "s"),
                 json!({"kind": "NoVersion", "name": "x"}),
             ],
         )];
@@ -1190,33 +1450,75 @@ mod tests {
     }
 
     #[test]
-    fn core_group_kinds_are_neither_listed_nor_reported_as_skipped() {
+    fn core_group_kinds_are_listed_like_any_other_and_unserved_ones_are_reported() {
+        let core_ref = |kind: &str| json!({"apiVersion": "v1", "kind": kind, "name": "x"});
         let xrs = vec![xr(
             "a.io",
             "Root",
             None,
             "r",
             &[
-                reference("", "Secret", None, "s"),
-                json!({"apiVersion": "v1", "kind": "ServiceAccount", "name": "sa"}),
+                core_ref("Secret"),
+                core_ref("ConfigMap"),
+                core_ref("ConfigMap"),
+                core_ref("Ghost"),
             ],
         )];
-        let (kinds, skipped) = managed_kinds(&xrs, &[], &Catalog::default());
-        assert!(kinds.is_empty() && skipped.is_empty());
-
-        let mixed = vec![xr(
-            "a.io",
-            "Root",
-            None,
-            "r",
-            &[
-                reference("", "Secret", None, "s"),
-                reference("gone.io", "Vanished", None, "v"),
-            ],
-        )];
-        let (_, skipped) = managed_kinds(&mixed, &[], &Catalog::default());
+        let catalog = Catalog::from_resources(&parse_core_discovery(&core_discovery_fixture()));
+        let (kinds, skipped) = managed_kinds(&xrs, &[], &catalog);
+        let got: Vec<_> = kinds
+            .iter()
+            .map(|k| (k.group.as_str(), k.kind.as_str()))
+            .collect();
+        assert_eq!(got, [("", "ConfigMap"), ("", "Secret")]);
         assert_eq!(skipped.len(), 1);
-        assert_eq!(skipped[0].reason, "kind not served");
+        assert_eq!(
+            (skipped[0].kind.as_str(), skipped[0].reason.as_str()),
+            ("Ghost", "kind not served")
+        );
+        assert!(lists_metadata_only(&kinds[1]) && !lists_metadata_only(&kinds[0]));
+        let named_secret = ManagedKind {
+            group: "x.io".into(),
+            ..kinds[1].clone()
+        };
+        assert!(!lists_metadata_only(&named_secret));
+    }
+
+    #[test]
+    fn core_group_objects_appear_under_their_xr_and_read_as_healthy() {
+        let core = |kind: &str, name: &str| json!({"apiVersion": "v1", "kind": kind, "metadata": {"name": name, "namespace": "ns"}});
+        let refs: Vec<Value> = ["ConfigMap", "Service", "ServiceAccount", "Secret"]
+            .iter()
+            .map(|kind| json!({"apiVersion": "v1", "kind": kind, "name": "x", "namespace": "ns"}))
+            .collect();
+        let mut root = xr("a.io", "Root", Some("ns"), "r", &refs);
+        root["status"] = json!({"conditions": [
+            {"type": "Ready", "status": "True"}, {"type": "Synced", "status": "True"}
+        ]});
+        let managed = ["ConfigMap", "Service", "ServiceAccount", "Secret"]
+            .iter()
+            .map(|kind| core(kind, "x"))
+            .collect();
+        let forest = build_forest(vec![root], managed, &Scope::default());
+        assert_eq!((forest.total, forest.managed), (1, 4));
+        let snapshot = projected(forest);
+        let kinds: Vec<_> = snapshot
+            .nodes
+            .iter()
+            .skip(2)
+            .map(|n| n.identity.kind.as_str())
+            .collect();
+        assert_eq!(kinds, ["ConfigMap", "Service", "ServiceAccount", "Secret"]);
+        for node in snapshot.nodes.iter().skip(2) {
+            assert!(node.identity.group.is_empty() && !node.is_composite());
+            assert_eq!(
+                node.health,
+                crate::model::Health::Healthy,
+                "{}",
+                node.identity.kind
+            );
+            assert_eq!(node.status, "-");
+        }
     }
 
     #[test]
@@ -1359,26 +1661,371 @@ mod tests {
         json!({ "metadata": { "name": name } })
     }
 
+    fn fetched_set(types: &[&XrType]) -> BTreeSet<(String, String)> {
+        types
+            .iter()
+            .map(|ty| (ty.group.clone(), ty.kind.clone()))
+            .collect()
+    }
+
     #[test]
-    fn group_summaries_count_types_and_xrs_per_group_whatever_the_scope() {
-        let types = [
+    fn group_summaries_count_types_for_every_group_and_xrs_only_for_fetched_ones() {
+        let (two, one, uno) = (
             xr_type("b.io", "Two"),
             xr_type("a.io", "One"),
             xr_type("a.io", "Uno"),
-        ];
+        );
+        let types = [two.clone(), one.clone(), uno.clone()];
         let xrs = vec![
             xr("a.io", "One", None, "x", &[]),
             xr("a.io", "Uno", None, "y", &[]),
             xr("b.io", "Two", Some("ns"), "z", &[]),
             xr("other.io", "Unknown", None, "w", &[]),
         ];
-        let summaries = group_summaries(&types, &xrs);
-        let got: Vec<_> = summaries
+        let got = |fetched: &BTreeSet<(String, String)>| -> Vec<(String, usize, Option<usize>)> {
+            group_summaries(&types, fetched, &xrs)
+                .into_iter()
+                .map(|s| (s.group, s.types, s.xrs))
+                .collect()
+        };
+        assert_eq!(
+            got(&fetched_set(&[&one, &uno, &two])),
+            [("a.io".into(), 2, Some(2)), ("b.io".into(), 1, Some(1))]
+        );
+        assert_eq!(
+            got(&fetched_set(&[&one, &uno])),
+            [("a.io".into(), 2, Some(2)), ("b.io".into(), 1, None)],
+            "an unfetched group still has its type count"
+        );
+        assert_eq!(
+            got(&fetched_set(&[&one, &two])),
+            [("a.io".into(), 2, None), ("b.io".into(), 1, Some(1))],
+            "a half-fetched group has no honest XR count"
+        );
+        assert!(group_summaries(&[], &BTreeSet::new(), &xrs).is_empty());
+    }
+
+    fn nested(group: &str, kind: &str, name: &str, children: &[(&str, &str)]) -> Value {
+        let refs: Vec<Value> = children
             .iter()
-            .map(|s| (s.group.as_str(), s.types, s.xrs))
+            .map(|(g, k)| reference(g, k, None, "child"))
             .collect();
-        assert_eq!(got, [("a.io", 2, 2), ("b.io", 1, 1)]);
-        assert!(group_summaries(&[], &xrs).is_empty());
+        xr(group, kind, None, name, &refs)
+    }
+
+    /// Lists from a table of objects per kind and records each round's kinds.
+    async fn closure(
+        all: &[XrType],
+        scope: &Scope,
+        objects: &[(&str, Vec<Value>)],
+    ) -> (ScopedFetch, Vec<Vec<String>>) {
+        let rounds = std::cell::RefCell::new(Vec::new());
+        let scoped = fetch_scoped_xrs(all, scope, |types| {
+            rounds
+                .borrow_mut()
+                .push(types.iter().map(|ty| ty.kind.clone()).collect::<Vec<_>>());
+            let found: Vec<Value> = types
+                .iter()
+                .flat_map(|ty| {
+                    objects
+                        .iter()
+                        .filter(|(kind, _)| *kind == ty.kind)
+                        .flat_map(|(_, objects)| objects.clone())
+                })
+                .collect();
+            async move {
+                OverviewFetch {
+                    objects: found,
+                    ..OverviewFetch::default()
+                }
+            }
+        })
+        .await;
+        (scoped, rounds.into_inner())
+    }
+
+    fn scope_of(entries: &[&str]) -> Scope {
+        Scope::parse(&entries.iter().map(|e| (*e).to_owned()).collect::<Vec<_>>()).unwrap()
+    }
+
+    fn kinded(group: &str, kind: &str, name: &str) -> Value {
+        json!({"apiVersion": format!("{group}/v1"), "kind": kind, "metadata": {"name": name}})
+    }
+
+    fn retained_of(items: &[(&str, &str, &[&str])]) -> Retained {
+        items
+            .iter()
+            .map(|(group, kind, names)| {
+                (
+                    ((*group).to_owned(), (*kind).to_owned()),
+                    Arc::new(names.iter().map(|name| kinded(group, kind, name)).collect()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_transiently_skipped_kind_falls_back_to_its_retained_objects_and_is_flagged_stale() {
+        let skip = |kind: &str, group: &str, reason: &str| SkippedType {
+            kind: kind.into(),
+            group: group.into(),
+            reason: reason.into(),
+        };
+        let mut fetch = OverviewFetch {
+            objects: vec![kinded("a.io", "Fresh", "f")],
+            skipped: vec![
+                skip("Slow", "a.io", "timed out after 15s"),
+                skip("Late", "a.io", DEADLINE_REASON),
+                skip("Broken", "a.io", "500 internal"),
+                skip("Never", "a.io", "timed out after 15s"),
+                skip("Secret", "", NOT_READABLE_REASON),
+                skip("Ghost", "a.io", KIND_NOT_SERVED_REASON),
+            ],
+            deadline_hit: false,
+        };
+        let retained = retained_of(&[
+            ("a.io", "Slow", &["s1", "s2"]),
+            ("a.io", "Late", &["l1"]),
+            ("a.io", "Broken", &["b1"]),
+            ("", "Secret", &["old-secret"]),
+            ("a.io", "Ghost", &["g1"]),
+        ]);
+        let stale = reuse_stale(&mut fetch, &retained);
+        let stale_names: Vec<_> = stale.iter().map(|s| s.kind.as_str()).collect();
+        assert_eq!(stale_names, ["Slow", "Late", "Broken"]);
+        let left: Vec<_> = fetch.skipped.iter().map(|s| s.kind.as_str()).collect();
+        assert_eq!(
+            left,
+            ["Never", "Secret", "Ghost"],
+            "no data, forbidden, or not served stay skipped"
+        );
+        let names: BTreeSet<_> = fetch
+            .objects
+            .iter()
+            .filter_map(|o| o.pointer("/metadata/name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names, BTreeSet::from(["f", "s1", "s2", "l1", "b1"]));
+        assert!(!is_transient(NOT_READABLE_REASON) && !is_transient(CLOSURE_TRUNCATED_REASON));
+        assert!(is_transient("timed out after 15s") && is_transient(DEADLINE_REASON));
+    }
+
+    #[test]
+    fn retained_objects_are_pruned_to_the_kinds_still_referenced() {
+        let objects = vec![
+            kinded("a.io", "Keep", "k1"),
+            kinded("a.io", "Keep", "k2"),
+            kinded("a.io", "Dropped", "d"),
+            json!({"kind": "NoVersion"}),
+            kinded("", "Secret", "s"),
+        ];
+        let keep: BTreeSet<(String, String)> = [("a.io", "Keep"), ("", "Secret")]
+            .iter()
+            .map(|(g, k)| ((*g).to_owned(), (*k).to_owned()))
+            .collect();
+        let retained = retain_listed(&objects, &keep);
+        assert_eq!(retained.len(), 2);
+        assert_eq!(retained[&("a.io".to_owned(), "Keep".to_owned())].len(), 2);
+        assert!(!retained.contains_key(&("a.io".to_owned(), "Dropped".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn the_unlimited_scope_lists_every_type_in_one_round() {
+        let all = [xr_type("a.io", "A"), xr_type("b.io", "B")];
+        let objects = [
+            ("A", vec![nested("a.io", "A", "a", &[("b.io", "B")])]),
+            ("B", vec![]),
+        ];
+        let (scoped, rounds) = closure(&all, &Scope::default(), &objects).await;
+        assert_eq!(rounds, [["A", "B"]]);
+        assert_eq!(scoped.fetched.len(), 2);
+        assert_eq!(scoped.fetch.objects.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_scope_fetches_only_its_groups_and_the_nested_types_they_reference() {
+        let all = [
+            xr_type("in.io", "Top"),
+            xr_type("out.io", "Mid"),
+            xr_type("deep.io", "Leaf"),
+            xr_type("far.io", "Unrelated"),
+        ];
+        let objects = [
+            (
+                "Top",
+                vec![nested("in.io", "Top", "top", &[("out.io", "Mid")])],
+            ),
+            (
+                "Mid",
+                vec![nested("out.io", "Mid", "mid", &[("deep.io", "Leaf")])],
+            ),
+            ("Leaf", vec![nested("deep.io", "Leaf", "leaf", &[])]),
+            ("Unrelated", vec![nested("far.io", "Unrelated", "u", &[])]),
+        ];
+        let (scoped, rounds) = closure(&all, &scope_of(&["in.io"]), &objects).await;
+        assert_eq!(rounds, [vec!["Top"], vec!["Mid"], vec!["Leaf"]]);
+        let names: Vec<_> = scoped
+            .fetch
+            .objects
+            .iter()
+            .filter_map(|o| o.pointer("/metadata/name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names, ["top", "mid", "leaf"]);
+        assert!(
+            !scoped
+                .fetched
+                .contains(&("far.io".into(), "Unrelated".into()))
+        );
+        assert!(scoped.fetch.skipped.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_cycle_between_types_ends_and_each_type_is_fetched_once() {
+        let all = [xr_type("a.io", "A"), xr_type("b.io", "B")];
+        let objects = [
+            ("A", vec![nested("a.io", "A", "a", &[("b.io", "B")])]),
+            ("B", vec![nested("b.io", "B", "b", &[("a.io", "A")])]),
+        ];
+        let (scoped, rounds) = closure(&all, &scope_of(&["a.io"]), &objects).await;
+        assert_eq!(rounds, [vec!["A"], vec!["B"]]);
+        assert_eq!(scoped.fetched.len(), 2);
+        assert!(scoped.fetch.skipped.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_closure_stops_at_the_round_cap_and_says_so() {
+        let count = SCOPE_CLOSURE_MAX_ROUNDS + 4;
+        let group = |index: usize| {
+            if index == 0 {
+                "a.io".to_owned()
+            } else {
+                format!("g{index}.io")
+            }
+        };
+        let kind = |index: usize| format!("K{index}");
+        let all: Vec<XrType> = (0..count)
+            .map(|index| xr_type(&group(index), &kind(index)))
+            .collect();
+        let owned: Vec<(String, Vec<Value>)> = (0..count)
+            .map(|index| {
+                let next = (index + 1 < count).then(|| (group(index + 1), kind(index + 1)));
+                let children: Vec<(&str, &str)> =
+                    next.iter().map(|(g, k)| (g.as_str(), k.as_str())).collect();
+                (
+                    kind(index),
+                    vec![nested(&group(index), &kind(index), "n", &children)],
+                )
+            })
+            .collect();
+        let objects: Vec<(&str, Vec<Value>)> = owned
+            .iter()
+            .map(|(kind, objects)| (kind.as_str(), objects.clone()))
+            .collect();
+        let (scoped, rounds) = closure(&all, &scope_of(&["a.io"]), &objects).await;
+        assert_eq!(rounds.len(), SCOPE_CLOSURE_MAX_ROUNDS);
+        assert_eq!(scoped.fetched.len(), SCOPE_CLOSURE_MAX_ROUNDS);
+        let note = scoped.fetch.skipped.last().unwrap();
+        assert_eq!(note.reason, CLOSURE_TRUNCATED_REASON);
+
+        let (scoped, rounds) = closure(&all, &scope_of(&["none.example"]), &objects).await;
+        assert!(rounds.is_empty() && scoped.fetched.is_empty());
+        let (scoped, rounds) = closure(&all, &Scope::default(), &objects).await;
+        assert_eq!(rounds.len(), 1, "unlimited never needs the closure");
+        assert!(scoped.fetch.skipped.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_deadline_in_a_round_ends_the_listing_and_is_reported() {
+        let all = [xr_type("a.io", "A"), xr_type("b.io", "B")];
+        let scoped = fetch_scoped_xrs(&all, &scope_of(&["a.io"]), |types| async move {
+            OverviewFetch {
+                objects: vec![nested("a.io", "A", "a", &[("b.io", "B")])],
+                skipped: vec![SkippedType {
+                    kind: types[0].kind.clone(),
+                    group: types[0].group.clone(),
+                    reason: DEADLINE_REASON.into(),
+                }],
+                deadline_hit: true,
+            }
+        })
+        .await;
+        assert!(scoped.fetch.deadline_hit);
+        assert_eq!(
+            scoped.fetched.len(),
+            1,
+            "no further round after the deadline"
+        );
+    }
+
+    #[test]
+    fn type_selection_by_scope_uses_the_group_and_its_subgroups() {
+        let all = [
+            xr_type("db.nn.nl", "A"),
+            xr_type("x.db.nn.nl", "B"),
+            xr_type("other.io", "C"),
+        ];
+        let scope = scope_of(&["db.nn.nl"]);
+        let chosen: Vec<_> = all
+            .iter()
+            .filter(|ty| scope.includes(&ty.group))
+            .map(|ty| ty.kind.as_str())
+            .collect();
+        assert_eq!(chosen, ["A", "B"]);
+    }
+
+    fn projected(forest: Forest) -> Snapshot {
+        Snapshot::project_forest(forest.roots).unwrap()
+    }
+
+    #[test]
+    fn composites_are_the_objects_that_came_from_the_xr_list() {
+        let bare_xr = xr(
+            "a.io",
+            "X",
+            None,
+            "bare",
+            &[reference("m.io", "M", None, "mr")],
+        );
+        let mut managed = xr("m.io", "M", None, "mr", &[]);
+        managed["spec"]["compositionRef"] = json!({"name": "looks-like-an-xr"});
+        let forest = build_forest(vec![bare_xr], vec![managed], &Scope::default());
+        let snapshot = projected(forest);
+        let flag = |name: &str| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|node| node.identity.name == name)
+                .map(|node| node.is_composite())
+        };
+        assert_eq!(
+            flag("bare"),
+            Some(true),
+            "an XR with no composition is still an XR"
+        );
+        assert_eq!(
+            flag("mr"),
+            Some(false),
+            "a managed resource is not, whatever its spec says"
+        );
+        assert!(!snapshot.nodes[0].is_composite(), "headers never are");
+    }
+
+    #[test]
+    fn trace_built_nodes_still_infer_the_composite_from_the_composition_ref() {
+        let node = |object: Value| TraceNode {
+            object,
+            error: None,
+            children: Vec::new(),
+            composite: None,
+        };
+        let with_ref = node(json!({
+            "apiVersion": "a.io/v1", "kind": "X", "metadata": {"name": "x"},
+            "spec": {"compositionRef": {"name": "c"}}
+        }));
+        let without = node(json!({
+            "apiVersion": "a.io/v1", "kind": "M", "metadata": {"name": "m"}
+        }));
+        assert!(Snapshot::project(with_ref).unwrap().nodes[0].is_composite());
+        assert!(!Snapshot::project(without).unwrap().nodes[0].is_composite());
     }
 
     #[test]
@@ -1387,6 +2034,30 @@ mod tests {
         assert_eq!(OVERVIEW_LOAD_DEADLINE, Duration::from_secs(25));
         assert!(OVERVIEW_REQUEST_TIMEOUT < OVERVIEW_LOAD_DEADLINE);
         assert!(OVERVIEW_LOAD_DEADLINE < OVERVIEW_REFRESH_INTERVAL);
+        assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(20));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_that_never_answers_fails_after_the_connect_timeout() {
+        let started = Instant::now();
+        let error = connect_within::<()>(std::future::pending())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "timed out connecting after 20s");
+        assert_eq!(started.elapsed(), CONNECT_TIMEOUT);
+        assert_eq!(connect_within(async { Ok(3) }).await.unwrap(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn revision_discovery_times_out_with_its_own_message() {
+        let error = revisions_within::<()>(std::future::pending())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "revision discovery timed out after 15s");
+        let failed = revisions_within::<()>(async { Err(anyhow::anyhow!("boom")) })
+            .await
+            .unwrap_err();
+        assert_eq!(failed.to_string(), "boom");
     }
 
     async fn fake_list(xr_type: XrType, delays: &[(&str, u64)]) -> Result<Vec<Value>, String> {
@@ -1410,44 +2081,24 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn one_slow_type_is_skipped_while_the_others_succeed() {
-        let types = [typed("A"), typed("Slow"), typed("Broken"), typed("B")];
-        let fetch = list_bounded(&types, OVERVIEW_REQUEST_TIMEOUT, None, |ty| {
-            fake_list(ty, &[("Slow", 60)])
-        })
-        .await;
+    async fn a_failing_type_is_skipped_while_the_others_succeed() {
+        let types = [typed("A"), typed("Broken"), typed("B")];
+        let fetch = list_bounded(&types, None, |ty| fake_list(ty, &[])).await;
         assert_eq!(fetched_names(&fetch), ["A", "B"]);
         let skipped: Vec<_> = fetch
             .skipped
             .iter()
             .map(|s| (s.kind.as_str(), s.reason.as_str()))
             .collect();
-        assert_eq!(
-            skipped,
-            [("Slow", "timed out after 15s"), ("Broken", "forbidden")]
-        );
+        assert_eq!(skipped, [("Broken", "forbidden")]);
         assert!(!fetch.deadline_hit);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_request_timer_starts_when_a_request_runs_not_when_it_queues() {
-        let types: Vec<_> = (0..20).map(|i| typed(&format!("K{i}"))).collect();
-        let started = Instant::now();
-        let fetch = list_bounded(&types, OVERVIEW_REQUEST_TIMEOUT, None, |ty| async move {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            Ok(vec![object_named(&ty.kind)])
-        })
-        .await;
-        assert!(fetch.skipped.is_empty(), "{:?}", fetch.skipped);
-        assert_eq!(fetch.objects.len(), 20);
-        assert!(started.elapsed() >= Duration::from_secs(30));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_deadline_during_listing_keeps_what_finished_and_skips_the_rest() {
         let types = [typed("Fast"), typed("Late1"), typed("Late2")];
         let deadline = Instant::now() + Duration::from_secs(5);
-        let fetch = list_bounded(&types, OVERVIEW_REQUEST_TIMEOUT, Some(deadline), |ty| {
+        let fetch = list_bounded(&types, Some(deadline), |ty| {
             fake_list(ty, &[("Late1", 12), ("Late2", 12)])
         })
         .await;
@@ -1469,18 +2120,12 @@ mod tests {
     async fn a_deadline_during_the_xr_list_fails_the_load() {
         let types = [typed("Fast"), typed("Late")];
         let deadline = Instant::now() + Duration::from_secs(5);
-        let fetch = list_bounded(&types, OVERVIEW_REQUEST_TIMEOUT, Some(deadline), |ty| {
-            fake_list(ty, &[("Late", 12)])
-        })
-        .await;
+        let fetch = list_bounded(&types, Some(deadline), |ty| fake_list(ty, &[("Late", 12)])).await;
         assert_eq!(
             xr_fetch_or_timeout(fetch).unwrap_err(),
             "overview load timed out"
         );
-        let complete = list_bounded(&types, OVERVIEW_REQUEST_TIMEOUT, None, |ty| {
-            fake_list(ty, &[])
-        })
-        .await;
+        let complete = list_bounded(&types, None, |ty| fake_list(ty, &[])).await;
         assert_eq!(xr_fetch_or_timeout(complete).unwrap().objects.len(), 2);
     }
 

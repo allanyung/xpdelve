@@ -574,6 +574,7 @@ impl App {
             Some(
                 Modal::Delete { .. }
                 | Modal::PauseChoice { .. }
+                | Modal::HiddenMarks { .. }
                 | Modal::UpgradeReview { .. }
                 | Modal::Finalizers { .. }
                 | Modal::FinalizerReview { .. }
@@ -691,6 +692,15 @@ impl App {
                     let action = UiAction::UpgradeRevisions(plans.clone());
                     self.modal = None;
                     return action;
+                }
+                _ => {}
+            },
+            Modal::HiddenMarks { bulk, .. } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
+                KeyCode::Enter => {
+                    let bulk = bulk.clone();
+                    self.modal = None;
+                    return self.apply_bulk(bulk);
                 }
                 _ => {}
             },
@@ -1199,7 +1209,7 @@ impl App {
             }
             (KeyCode::Char('p'), _) => return self.request_pause_toggle(),
             (KeyCode::Char('f'), KeyModifiers::NONE) => return self.request_reconcile(),
-            (KeyCode::Char('r'), _) => return UiAction::Refresh,
+            (KeyCode::Char('r'), _) => return self.refresh_or_reconnect(),
             _ => match nav::nav_key(key) {
                 Some(nav::Nav::Line(step)) => self.move_selection(step),
                 Some(nav::Nav::Page(step)) => self.move_selection(step * page_size.cast_signed()),

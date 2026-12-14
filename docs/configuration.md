@@ -136,9 +136,11 @@ a resource or with `version`, `info`, or `completion`.
 The overview reads its scope once at startup. `:reload` does not re-read it, so
 restart xpdelve after you edit `scope`.
 
-The scope filters roots only. An XR from another group still appears when an
-included root references it. The summary panel's Resources row shows
-`N of M XRs` when the scope hides some XRs.
+The scope limits what each load fetches: only the XR types of the covered groups are
+listed, plus the XR types that those XRs reference, so a nested XR from another group still
+appears under an included root. An in-scope XR whose parent is outside the scope appears as
+a root, because the parent is not fetched. The summary panel's Resources row shows
+`N of M XRs`, where M counts the XRs that were fetched.
 
 ## Extra columns
 

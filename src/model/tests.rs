@@ -121,7 +121,7 @@ fn health_filter_retains_ancestors_and_treats_nonhealthy_states_as_unhealthy() {
                 }]
             },
             {"object": condition_object("Warning", "warning", "False", Some("Warning"))},
-            {"object": condition_object("Unknown", "unknown", "Unknown", None)},
+            {"object": {"apiVersion":"example.io/v1","kind":"Unknown","metadata":{"name":"unknown"}}},
             {"object": healthy_object("Healthy", "healthy")}
         ]
     });
@@ -651,6 +651,7 @@ fn root_node(api_version: &str, kind: &str, name: &str, ready: &str) -> TraceNod
         }),
         error: None,
         children: Vec::new(),
+        composite: None,
     }
 }
 
@@ -1042,45 +1043,19 @@ fn upgradable_predicate_keeps_matches_and_ancestors_and_composes_with_other_filt
 }
 
 #[test]
-fn a_resource_reporting_neither_ready_nor_synced_is_healthy_and_never_needs_attention() {
-    let provider_config = serde_json::json!(
-        {"apiVersion":"aws.upbound.io/v1beta1","kind":"ProviderConfig","metadata":{"name":"default"}}
-    );
+fn a_trace_keeps_unknown_health_for_resources_without_conditions() {
     let trace = serde_json::json!({
         "object": healthy_object("Root", "root"),
         "children": [
-            {"object": provider_config},
-            {"object": condition_object("Waiting", "waiting", "Unknown", None)},
-            {"object": {"apiVersion":"example.io/v1","kind":"OnlySynced","metadata":{"name":"s"},
-                "status":{"conditions":[{"type":"Synced","status":"False","reason":"ReconcileError"}]}}}
+            {"object": {"apiVersion":"aws.upbound.io/v1beta1","kind":"ProviderConfig","metadata":{"name":"default"}}},
+            {"object": condition_object("Waiting", "waiting", "Unknown", None)}
         ]
     });
     let snapshot = Snapshot::parse(trace.to_string().as_bytes()).unwrap();
-    let config = &snapshot.nodes[1];
-    assert_eq!(config.status, "-");
-    assert_eq!(config.health, Health::Healthy);
-    assert!(HealthFilter::Healthy.matches(config.health));
-    assert!(!HealthFilter::Unhealthy.matches(config.health));
-    assert_eq!(
-        snapshot.nodes[2].health,
-        Health::Unhealthy,
-        "Ready=Unknown still counts"
-    );
-    assert_eq!(snapshot.nodes[3].health, Health::Unhealthy);
-
-    let only_configs = serde_json::json!({
-        "object": healthy_object("Root", "root"),
-        "children": [
-            {"object": {"apiVersion":"a.io/v1","kind":"ProviderConfig","metadata":{"name":"a"}}},
-            {"object": {"apiVersion":"a.io/v1","kind":"ProviderConfig","metadata":{"name":"b"}}}
-        ]
-    });
-    let snapshot = Snapshot::parse(only_configs.to_string().as_bytes()).unwrap();
-    let visible = |filter| {
-        snapshot.visible_indices(&HashSet::new(), &HashSet::new(), None, None, filter, None)
-    };
-    assert!(visible(HealthFilter::Unhealthy).is_empty());
-    assert_eq!(visible(HealthFilter::Healthy), vec![0, 1, 2]);
+    assert_eq!(snapshot.nodes[1].status, "-");
+    assert_eq!(snapshot.nodes[1].health, Health::Unknown);
+    assert!(HealthFilter::Unhealthy.matches(snapshot.nodes[1].health));
+    assert_eq!(snapshot.nodes[2].health, Health::Unhealthy);
 }
 
 #[test]
@@ -1092,4 +1067,225 @@ fn package_kinds_without_conditions_keep_their_unknown_health() {
         Snapshot::parse(trace.to_string().as_bytes()).unwrap().nodes[0].clone()
     };
     assert_eq!(node.health, Health::Unknown);
+}
+
+mod overview_health {
+    use super::*;
+
+    fn node(
+        api_version: &str,
+        kind: &str,
+        name: &str,
+        composite: bool,
+        spec: serde_json::Value,
+        ready: Option<&str>,
+    ) -> TraceNode {
+        let mut object = serde_json::json!({
+            "apiVersion": api_version, "kind": kind, "metadata": {"name": name}, "spec": spec,
+        });
+        if let Some(ready) = ready {
+            object["status"] = serde_json::json!({"conditions": [
+                {"type": "Ready", "status": ready}, {"type": "Synced", "status": "True"}
+            ]});
+        }
+        TraceNode {
+            object,
+            error: None,
+            children: Vec::new(),
+            composite: Some(composite),
+        }
+    }
+
+    fn health_of(roots: Vec<TraceNode>, name: &str) -> Health {
+        let snapshot = Snapshot::project_forest(roots).unwrap();
+        snapshot
+            .nodes
+            .iter()
+            .find(|node| node.identity.name == name)
+            .unwrap()
+            .health
+    }
+
+    fn under(mut parent: TraceNode, children: Vec<TraceNode>) -> TraceNode {
+        parent.children = children;
+        parent
+    }
+
+    fn mr(name: &str, ready: Option<&str>) -> TraceNode {
+        node(
+            "s3.aws.io/v1",
+            "Bucket",
+            name,
+            false,
+            serde_json::json!({"providerConfigRef": {"name": "default"}}),
+            ready,
+        )
+    }
+
+    fn xr(children: Vec<TraceNode>) -> TraceNode {
+        under(
+            node(
+                "x.io/v1",
+                "XDb",
+                "xr",
+                true,
+                serde_json::json!({}),
+                Some("True"),
+            ),
+            children,
+        )
+    }
+
+    #[test]
+    fn a_resource_that_reports_nothing_is_healthy_unless_it_is_expected_to_report() {
+        let plain = |kind: &str| node("c.io/v1", kind, "r", false, serde_json::json!({}), None);
+        let cases: [(&str, Vec<TraceNode>, &str, Health); 8] = [
+            (
+                "provider config",
+                vec![plain("ProviderConfig")],
+                "r",
+                Health::Healthy,
+            ),
+            (
+                "environment config",
+                vec![plain("EnvironmentConfig")],
+                "r",
+                Health::Healthy,
+            ),
+            ("config map", vec![plain("ConfigMap")], "r", Health::Healthy),
+            (
+                "managed resource with a provider config, siblings report",
+                vec![mr("quiet", None), mr("loud", Some("True"))],
+                "quiet",
+                Health::Unknown,
+            ),
+            (
+                "managed resource with a provider config, nobody reports",
+                vec![mr("quiet", None)],
+                "quiet",
+                Health::Unknown,
+            ),
+            (
+                "same kind reports without a provider config",
+                vec![
+                    node(
+                        "c.io/v1",
+                        "Thing",
+                        "quiet",
+                        false,
+                        serde_json::json!({}),
+                        None,
+                    ),
+                    node(
+                        "c.io/v1",
+                        "Thing",
+                        "loud",
+                        false,
+                        serde_json::json!({}),
+                        Some("True"),
+                    ),
+                ],
+                "quiet",
+                Health::Unknown,
+            ),
+            (
+                "composite without conditions",
+                vec![node(
+                    "x.io/v1",
+                    "XDb",
+                    "quiet",
+                    true,
+                    serde_json::json!({}),
+                    None,
+                )],
+                "quiet",
+                Health::Unknown,
+            ),
+            (
+                "a reported Ready=False stays unhealthy",
+                vec![node(
+                    "c.io/v1",
+                    "Thing",
+                    "bad",
+                    false,
+                    serde_json::json!({}),
+                    Some("False"),
+                )],
+                "bad",
+                Health::Unhealthy,
+            ),
+        ];
+        for (label, children, name, expected) in cases {
+            let roots = vec![xr(children)];
+            assert_eq!(health_of(roots, name), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn counts_the_header_roll_up_and_the_health_filter_use_the_settled_health() {
+        let quiet_config = node(
+            "c.io/v1",
+            "ProviderConfig",
+            "default",
+            false,
+            serde_json::json!({}),
+            None,
+        );
+        let quiet_mr = mr("quiet", None);
+        let snapshot = Snapshot::project_forest(vec![xr(vec![quiet_config, quiet_mr])]).unwrap();
+        let by_name = |name: &str| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|node| node.identity.name == name)
+                .unwrap()
+        };
+        assert_eq!(by_name("default").health, Health::Healthy);
+        assert_eq!(by_name("quiet").health, Health::Unknown);
+        assert_eq!(
+            snapshot.nodes[0].health,
+            Health::Unknown,
+            "the header takes the worst"
+        );
+        let unhealthy: Vec<_> = snapshot
+            .visible_indices(
+                &HashSet::new(),
+                &HashSet::new(),
+                None,
+                None,
+                HealthFilter::Unhealthy,
+                None,
+            )
+            .into_iter()
+            .map(|index| snapshot.nodes[index].identity.name.clone())
+            .collect();
+        assert!(unhealthy.contains(&"quiet".to_owned()), "{unhealthy:?}");
+        assert!(!unhealthy.contains(&"default".to_owned()), "{unhealthy:?}");
+    }
+
+    #[test]
+    fn two_groups_roll_up_separately() {
+        let other = node(
+            "y.io/v1",
+            "YApp",
+            "y",
+            true,
+            serde_json::json!({}),
+            Some("True"),
+        );
+        let snapshot = Snapshot::project_forest(vec![xr(vec![mr("quiet", None)]), other]).unwrap();
+        let headers: Vec<_> = snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.role == NodeRole::Header)
+            .map(|node| (node.identity.kind.clone(), node.health))
+            .collect();
+        assert_eq!(
+            headers,
+            [
+                ("XDb".to_owned(), Health::Unknown),
+                ("YApp".to_owned(), Health::Healthy)
+            ]
+        );
+    }
 }

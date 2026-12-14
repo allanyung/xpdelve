@@ -40,7 +40,7 @@ listed here works the same on both screens.
 | `Ctrl+D`, `Ctrl+X`, `e` | Delete, remove finalizers, edit | Not available |
 | `:upgrade` | Open the revision upgrade view | Not offered |
 | `:upgradable` | Offered in the upgrade view only | Toggle the upgradable filter |
-| `:ctx`, `:scope` | Not offered | Open the context or scope picker |
+| `:ctx`, `:scope`, `:skipped` | Not offered | Open the context picker, the scope picker, or the skipped kinds report |
 
 ### Move and expand
 
@@ -114,6 +114,7 @@ Write actions are hidden by `--readonly`.
 | `:upgradable` | Overview: toggle the upgrades-available-only filter |
 | `:ctx` | Overview: switch kube context |
 | `:scope` | Overview: change the API group scope |
+| `:skipped` | Overview: list the kinds the last load left out |
 | `:composition` | Inspect the Composition |
 | `:xrd` | Inspect the XRD |
 | `:upgrade` | Open the revision upgrade view (trace only) |
@@ -258,8 +259,11 @@ Problematic resources display short status labels:
 - The `Unhealthy` health filter lists every resource that is not healthy, so it includes `Resuming` rows along with `Unknown` and `Warning` ones. The overview panel counts them under `need attention` for the same reason. `status:resuming` finds them.
 - `Deleted` does not require that xpdelve previously observed the object.
 - Successful statuses remain unchanged, and missing conditions alone are not
-  errors. A resource that reports neither `Ready` nor `Synced` (a ProviderConfig,
-  for example) shows `-` and is treated as healthy. Health colors retain their existing meanings.
+  errors. A resource that reports neither `Ready` nor `Synced` shows `-`. In a trace its
+  health is `Unknown`. In the overview it counts as healthy (a ProviderConfig, an
+  EnvironmentConfig, a ConfigMap) unless it is expected to report: it is a composite, it has
+  `spec.providerConfigRef`, or another object of the same kind reports a condition. Those stay
+  `Unknown`. Health colors retain their existing meanings.
 
 ### Problem details
 
@@ -488,7 +492,8 @@ The overview refreshes every 30 seconds, one load at a time. If a load fails, th
 previous list stays on screen and the status line shows the error. A load gives up after 25 seconds,
 and no single request may take longer than 15, so one hung request cannot stall a
 refresh: a slow kind is skipped (`timed out after 15s`) and listing stops at the
-deadline with what it has (`load deadline reached`). `r` refreshes
+deadline with what it has (`load deadline reached`). Connecting to a cluster gives up after
+20 seconds (`timed out connecting after 20s`). `r` refreshes
 now. `P` pauses automatic refresh of the current screen, and `--no-watch` starts
 with it off. `--watch-interval` sets the trace interval only. After a successful pause, unpause, reconcile, or upgrade the overview also refreshes
 3 and 8 seconds after the action finished, so a row does not show a transitional
@@ -504,9 +509,23 @@ Crossplane puts on composed resources. Each refresh therefore reads every
 referenced managed resource kind. On a large cluster that is a few seconds of
 list calls and tens of megabytes. A kind that cannot be listed, for example because
 RBAC denies it, is skipped, and so is a referenced kind the cluster does not
-serve. Core group kinds such as `Secret` are deliberately never listed and are not
-reported. The status line reports
-`N of M types skipped` with the first reason (`1 of 1 type skipped` when there is one).
+serve. Core group kinds that XRs reference, such as `ServiceAccount` and `ConfigMap`, are
+listed like any other. A `Secret` is listed by metadata only, so its `data` never reaches
+xpdelve, and a kind that RBAC forbids is skipped as `not readable`.
+
+### Skipped kinds
+
+A load that leaves kinds out never writes to the status line. The Resources row of the
+summary panel carries a marker instead, and it stays until a load lists everything:
+`⚠ N kinds skipped` (warning color) for kinds with nothing to show, `⚠ N kinds stale` for kinds
+whose objects come from an earlier load because this one failed or timed out, and
+`M not readable` (subtle) for kinds RBAC forbids. A kind that is skipped keeps the objects
+of its last successful listing, so one flapping kind does not empty the screen. Each page of
+a long list gets the 15 second request timeout, and the whole load keeps its 25 second
+deadline. Rows you expanded or collapsed stay as you left them across a load that skipped
+a kind, and are tidied up after a clean one.
+
+`:skipped` opens a text report of every skipped, stale, and unreadable kind with its reason.
 
 ### Overview footer
 
@@ -525,7 +544,9 @@ the slots are dropped below 92 columns.
 ### Changing the scope
 
 `:scope` opens a checklist of the API groups that have composite resources on the
-cluster, with the XR type and XR counts of each, whatever the current scope. It lists
+cluster, with the XR type count of each from discovery, whatever the current scope, and
+the XR count (`N types · M XRs`) for the groups the last load fetched. A group outside the
+scope shows `N types` only, because xpdelve does not list its XRs. It lists
 the groups from the last load, or says `Loading API groups...` until the first load
 lands. The first row, `All groups (no limit)`, is checked when the scope is unlimited.
 Otherwise the groups the current scope covers are checked. Every scope entry also
@@ -558,11 +579,20 @@ loading rules), sorted by name, each with its cluster. The context in use is mar
 `●` (`*` in ASCII mode). Plain characters filter by a case-insensitive substring of the
 name or cluster, so `q`, `j`, and `k` are typed text here, unlike in the other pickers.
 Backspace deletes, Up and Down or Ctrl+K and Ctrl+J move, Enter switches, and Esc
-cancels. Choosing the context already in use only closes the picker.
+cancels. Choosing the context already in use closes the picker. While a switch is still
+connecting it cancels that switch (`Switch cancelled`), and when no client exists because
+the startup connect failed it connects again.
 
 The switch is only available on the overview, so `:ctx` is not offered in the palette
 anywhere else. It is refused while a change such as a pause is still running, and
 before the first connection attempt has finished.
+
+While a switch is connecting, `t`, pause, reconcile, upgrade, delete, finalizer removal,
+and edit are refused with `Switching context; wait for it to finish`, because their
+result would land on the wrong cluster. Describe, YAML, events, and the inspector still
+work, and their results are dropped if the switch commits first. If the startup connect
+fails, the overview shows `Not connected: <reason>. Press r to retry.`; `r`, or `:ctx`
+on the context in use, starts a new connect.
 
 xpdelve keeps the current view and client usable while it connects, with the status
 `Connecting to <context>...`. On success it starts over on the new cluster: the
@@ -648,12 +678,13 @@ across trace refreshes.
 | `:upgradable` | Overview and upgrade view: toggle the upgrades-available-only filter, like `v` |
 | `:ctx` | Overview only: open the [context picker](#switching-contexts) |
 | `:scope` | Overview only: open the [scope picker](#changing-the-scope) |
+| `:skipped` | Overview only: open the [skipped kinds report](#skipped-kinds) |
 | `:skin` | Open the built-in theme picker; applying a theme also saves it to the active configuration file |
 | `:reload` | Reload the active configuration file, preserving command-line overrides and session state |
 | `:quit` | Exit xpdelve through the normal shutdown path |
 
 The palette offers only the commands that work on the current screen: `:upgrade` on a
-trace, `:upgradable` on the overview and in the upgrade view, `:ctx` and `:scope` on the
+trace, `:upgradable` on the overview and in the upgrade view, `:ctx`, `:scope`, and `:skipped` on the
 overview, and every other command everywhere. Commands appear once you type.
 
 Esc while the palette is open closes it without changing the current kind.
@@ -671,9 +702,10 @@ xpdelve session.
 ### Health picker
 
 The health picker offers `All`, `Unhealthy`, and `Healthy`. `Unhealthy` includes
-warning and unknown states so resources requiring attention are not omitted. A
-resource that reports neither `Ready` nor `Synced` counts as healthy, so `Healthy`
-lists it and `Unhealthy` does not.
+warning and unknown states so resources requiring attention are not omitted. In the
+overview a resource that reports neither `Ready` nor `Synced` counts as healthy unless it is
+expected to report (see [Problem statuses](#status-labels)), so `Healthy` lists it and
+`Unhealthy` does not.
 Matching resources retain their ancestor paths for tree context. Health filters
 combine with text and kind filters, remain active across trace refreshes, and
 are cleared with the other filters by Esc from the main view.
@@ -840,6 +872,13 @@ read-only mode disables applying. The upgrade view has its own right-click menu;
 unpausing removes it. When every target is unpaused it pauses them, when every
 target is paused it unpauses them, and for a mix it asks whether to pause all or
 unpause all. Resources already in the requested state are skipped.
+
+When `p` or `f` would act on marked resources and some of them are not visible, because a
+filter hides them or they sit under a collapsed row, xpdelve first asks
+`N of M marked resources are hidden. Apply to all M?`. `Enter` applies, and `Esc` cancels.
+A highlighted resource with no marks never asks. Delete, finalizer removal, and upgrade
+already list their targets in their own review, so they do not need this step. This
+applies in the trace and the overview.
 
 Bulk delete and pause run one resource at a time, each with its own UID and
 resourceVersion checks. A failure does not stop the others; the error view lists

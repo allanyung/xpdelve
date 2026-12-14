@@ -131,15 +131,16 @@ xpdelve finds the XR types through API discovery, lists them across all
 namespaces, then lists every kind of managed resource that those XRs reference,
 and refreshes every 30 seconds. Each refresh therefore reads every referenced
 managed resource kind. `r` refreshes now, `P` pauses automatic refresh, and
-`--no-watch` turns it off. A kind you cannot list is skipped and counted in the
-status line. The table adds `NAMESPACE`, `UPGRADE`,
+`--no-watch` turns it off. A kind you cannot list is skipped, and a marker on the
+Resources row of the summary panel counts it. `:skipped` lists them with the reasons. The table adds `NAMESPACE`, `UPGRADE`,
 `CURRENT`, `LATEST`, and `COMPOSITION` columns so you can see which XRs have a
 newer Composition revision.
 
 Press Enter on a resource to see its problem details. Press `t` on an XR to open
 its trace, which needs the Crossplane CLI. Press Esc in that trace, after any
 marks and filters are cleared, to return to the overview. In the overview, `Space` marks, `a` marks every visible XR with an upgrade,
-`u` reviews upgrades, `p` pauses or unpauses, and `f` requests a reconcile. Upgrades use the same guarded
+`u` reviews upgrades, `p` pauses or unpauses, and `f` requests a reconcile; `p` and `f` ask first when
+marked resources are hidden by a filter or a collapsed row. Upgrades use the same guarded
 patch as the trace's upgrade view. Delete, finalizer removal, edit, and
 `:upgrade` are available only in a trace. See [docs/keys.md](docs/keys.md#overview)
 for the full guide.
@@ -275,6 +276,7 @@ Type these after `:`. Details are in [Command palette, filtering, and exclusion]
 | `:upgradable` | Overview: toggle the upgrades-available-only filter (same as `v`) |
 | `:ctx` | Overview: switch to another kubeconfig context (type to filter, `Enter` to switch) |
 | `:scope` | Overview: choose which API groups (and their subgroups) the overview shows (type to filter, `Space` toggles, `Enter` applies) |
+| `:skipped` | Overview: list the kinds the last load skipped, showed stale, or could not read |
 | `:skin` | Open the theme picker |
 | `:reload` | Reload the active configuration file |
 | `:quit` | Close xpdelve |

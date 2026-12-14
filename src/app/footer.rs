@@ -54,8 +54,6 @@ pub(super) fn fit_hints(groups: &[Vec<Hint>], width: usize) -> String {
 
 /// The overview screen's footer. Like the trace footer, it never depends on the selection.
 pub(super) fn overview_footer_groups(read_only: bool) -> HintGroups {
-    // Kept in this order as the line narrows: the essentials, then Space, p, u and a,
-    // then f, then s and E, then Left/Right, then t, and v last.
     let navigation = vec![hint("Left/Right:collapse/expand", 3), hint("Space:mark", 9)];
     let discovery = vec![
         hint("::command", 10),
@@ -155,8 +153,6 @@ pub(super) fn slot_region_width(terminal_width: u16) -> Option<u16> {
 }
 
 pub(super) fn upgrade_footer_groups() -> HintGroups {
-    // Kept in this order as the line narrows: Space and Enter, then a and u, then the
-    // palette, filter, and refresh, then Left/Right, and v last.
     vec![
         vec![
             hint("Space:mark", 9),

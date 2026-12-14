@@ -279,6 +279,7 @@ impl App {
         );
         maybe_add_command(&mut entries, query, "ctx", PaletteAction::SwitchContext);
         maybe_add_command(&mut entries, query, "scope", PaletteAction::ChangeScope);
+        maybe_add_command(&mut entries, query, "skipped", PaletteAction::ShowSkipped);
         maybe_add_command(
             &mut entries,
             query,
@@ -447,6 +448,13 @@ impl App {
             return UiAction::None;
         }
         if current == Some(context) {
+            if self.connection.cancel_switch_if_pending() {
+                self.status = "Switch cancelled".into();
+                return UiAction::None;
+            }
+            if self.kubernetes.is_none() {
+                return self.begin_reconnect(Some(context.to_owned()));
+            }
             return UiAction::None;
         }
         let epoch = self.connection.begin_switch(context.to_owned());
@@ -455,6 +463,44 @@ impl App {
             epoch,
             context: context.to_owned(),
         }
+    }
+
+    /// `r` and `:ctx` on the current context when no client exists: connect again under a
+    /// new epoch, so the failed attempt can no longer land.
+    pub(super) fn begin_reconnect(&mut self, context: Option<String>) -> UiAction {
+        let epoch = self.connection.begin_reconnect();
+        let label = context
+            .clone()
+            .or_else(|| self.overview_context())
+            .unwrap_or_else(|| "the cluster".to_owned());
+        self.status = text::sanitize(&format!("Connecting to {label}..."));
+        self.kubernetes_status = "Connecting to Kubernetes".into();
+        if let Some(overview) = self.overview.as_mut() {
+            overview.pending = true;
+        }
+        self.loading = self.screen == Screen::Overview;
+        UiAction::Reconnect { epoch, context }
+    }
+
+    /// `r`: refresh, or reconnect when the overview has no client to refresh with.
+    pub(super) fn refresh_or_reconnect(&mut self) -> UiAction {
+        if self.screen == Screen::Overview
+            && self.kubernetes.is_none()
+            && self.connection.initial_done
+            && !self.connection.is_switching()
+        {
+            return self.begin_reconnect(None);
+        }
+        UiAction::Refresh
+    }
+
+    /// `:skipped`: lists the kinds the last overview load left out, with the reasons.
+    pub(super) fn show_skipped(&mut self) {
+        let Some(overview) = &self.overview else {
+            return;
+        };
+        let report = text::sanitize(&overview.skipped_report());
+        self.modal = Some(Modal::text("Skipped kinds", report, ContentKind::Describe));
     }
 
     pub(super) fn open_exclude_picker(&mut self) {
@@ -496,6 +542,11 @@ impl App {
             PaletteAction::SwitchContext => {
                 self.leave_prompt();
                 self.open_context_picker();
+                return UiAction::None;
+            }
+            PaletteAction::ShowSkipped => {
+                self.leave_prompt();
+                self.show_skipped();
                 return UiAction::None;
             }
             PaletteAction::ToggleUpgradable => {
@@ -716,8 +767,13 @@ impl App {
     pub(super) fn ensure_writable(&mut self, change: Change) -> bool {
         if self.config.read_only {
             self.status = format!("{} is disabled in read-only mode", change.phrase());
+            return false;
         }
-        !self.config.read_only
+        if self.connection.is_switching() {
+            self.status = contexts::SWITCHING_STATUS.into();
+            return false;
+        }
+        true
     }
 
     pub(super) fn request_finalizers(&mut self) {
@@ -792,9 +848,46 @@ impl App {
             .map(|(target, _)| target)
             .collect();
         if targets.is_empty() {
-            UiAction::None
+            return UiAction::None;
+        }
+        self.confirm_hidden_or(BulkChange::Reconcile(targets))
+    }
+
+    /// Asks first when the marked resources include ones the view hides, because the user
+    /// cannot see everything that is about to change. A highlighted resource with no marks
+    /// never asks.
+    fn confirm_hidden_or(&mut self, bulk: BulkChange) -> UiAction {
+        let hidden = if self.marked.is_empty() {
+            0
         } else {
-            UiAction::Reconcile(targets)
+            self.hidden_marked_count(&self.visible_shared())
+        };
+        if hidden == 0 {
+            return self.apply_bulk(bulk);
+        }
+        self.modal = Some(Modal::HiddenMarks { bulk, hidden });
+        UiAction::None
+    }
+
+    /// Runs a bulk change that is confirmed or needs no confirmation. A pause over a mix of
+    /// paused and unpaused resources still asks which way to go.
+    pub(super) fn apply_bulk(&mut self, bulk: BulkChange) -> UiAction {
+        match bulk {
+            BulkChange::Reconcile(targets) => UiAction::Reconcile(targets),
+            BulkChange::Pause(targets, paused) => {
+                if paused == 0 {
+                    UiAction::SetPaused(targets, true)
+                } else if paused == targets.len() {
+                    UiAction::SetPaused(targets, false)
+                } else {
+                    self.modal = Some(Modal::PauseChoice {
+                        targets,
+                        paused,
+                        pause: true,
+                    });
+                    UiAction::None
+                }
+            }
         }
     }
 
@@ -804,22 +897,11 @@ impl App {
         }
         let entries = self.action_targets();
         let paused = entries.iter().filter(|(_, paused)| *paused).count();
-        let total = entries.len();
         let targets: Vec<_> = entries.into_iter().map(|(target, _)| target).collect();
-        if total == 0 {
-            UiAction::None
-        } else if paused == 0 {
-            UiAction::SetPaused(targets, true)
-        } else if paused == total {
-            UiAction::SetPaused(targets, false)
-        } else {
-            self.modal = Some(Modal::PauseChoice {
-                targets,
-                paused,
-                pause: true,
-            });
-            UiAction::None
+        if targets.is_empty() {
+            return UiAction::None;
         }
+        self.confirm_hidden_or(BulkChange::Pause(targets, paused))
     }
 
     pub(super) fn show_status(&mut self, identity: &Identity) {

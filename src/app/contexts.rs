@@ -69,6 +69,8 @@ pub(super) fn switch_refusal(
     }
 }
 
+pub(super) const SWITCHING_STATUS: &str = "Switching context; wait for it to finish";
+
 /// What a finished connection attempt means, given the app's latest connect epoch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ConnectionEvent {
@@ -105,6 +107,31 @@ impl Connection {
     pub(super) fn begin_switch(&mut self, context: String) -> u64 {
         self.epoch += 1;
         self.pending = Some(context);
+        self.epoch
+    }
+
+    /// A context switch is connecting. Every gate that must not run mid-switch asks this.
+    pub(super) fn is_switching(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Abandons the pending switch; its connect result is now stale. Returns whether there
+    /// was one.
+    pub(super) fn cancel_switch(&mut self) -> bool {
+        self.epoch += 1;
+        self.pending.take().is_some()
+    }
+
+    /// `cancel_switch` for callers that only act when a switch is pending.
+    pub(super) fn cancel_switch_if_pending(&mut self) -> bool {
+        self.is_switching() && self.cancel_switch()
+    }
+
+    /// Starts a fresh connect for the current context after the startup one failed.
+    pub(super) fn begin_reconnect(&mut self) -> u64 {
+        self.epoch += 1;
+        self.pending = None;
+        self.initial_done = false;
         self.epoch
     }
 
@@ -196,6 +223,23 @@ contexts:
                 .contains("Still connecting")
         );
         assert_eq!(switch_refusal(false, true), None);
+    }
+
+    #[test]
+    fn switching_is_one_predicate_that_cancel_and_reconnect_both_clear() {
+        let mut connection = Connection::default();
+        assert!(!connection.is_switching());
+        let switch = connection.begin_switch("a".into());
+        assert!(connection.is_switching());
+        assert!(connection.cancel_switch());
+        assert!(!connection.is_switching());
+        assert_eq!(connection.classify(switch, true), ConnectionEvent::Stale);
+        assert!(!connection.cancel_switch());
+        connection.initial_done = true;
+        let epoch = connection.begin_reconnect();
+        assert!(!connection.initial_done);
+        assert_eq!(connection.classify(epoch, false), ConnectionEvent::Initial);
+        assert!(connection.initial_done);
     }
 
     #[test]

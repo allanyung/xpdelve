@@ -253,6 +253,7 @@ enum PaletteAction {
     SwitchContext,
     ChangeScope,
     ToggleUpgradable,
+    ShowSkipped,
     OpenSkinPicker,
     OpenUpgradeView,
     OpenComposition,
@@ -275,7 +276,9 @@ impl PaletteAction {
             | Self::OpenXrd
             | Self::ReloadConfig
             | Self::Quit => true,
-            Self::SwitchContext | Self::ChangeScope => screen == HelpScreen::Overview,
+            Self::SwitchContext | Self::ChangeScope | Self::ShowSkipped => {
+                screen == HelpScreen::Overview
+            }
             Self::ToggleUpgradable => {
                 matches!(screen, HelpScreen::Overview | HelpScreen::UpgradeView)
             }
@@ -438,6 +441,11 @@ enum Modal {
         targets: Vec<Target>,
         paused: usize,
         pause: bool,
+    },
+    /// Marked resources the current view hides are about to be changed too.
+    HiddenMarks {
+        bulk: BulkChange,
+        hidden: usize,
     },
     Finalizers {
         targets: Vec<FinalizerTarget>,
@@ -737,6 +745,21 @@ mod state;
 mod terminal;
 mod upgrade;
 
+/// A change to every marked resource that has no review modal of its own.
+#[derive(Clone, Debug)]
+enum BulkChange {
+    Pause(Vec<Target>, usize),
+    Reconcile(Vec<Target>),
+}
+
+impl BulkChange {
+    fn total(&self) -> usize {
+        match self {
+            Self::Pause(targets, _) | Self::Reconcile(targets) => targets.len(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum UiAction {
     None,
@@ -759,6 +782,11 @@ enum UiAction {
     ConnectContext {
         epoch: u64,
         context: String,
+    },
+    /// Connect again after the startup connect failed; `None` is the `--context` default.
+    Reconnect {
+        epoch: u64,
+        context: Option<String>,
     },
 }
 

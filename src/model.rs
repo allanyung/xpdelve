@@ -21,6 +21,11 @@ pub struct TraceNode {
     pub error: Option<Value>,
     #[serde(default)]
     pub children: Vec<TraceNode>,
+    /// Whether this is a composite resource, when the producer knows. The overview forest
+    /// does, from which list each object came. Trace JSON does not carry it, so `None`
+    /// falls back to `spec.compositionRef`.
+    #[serde(skip)]
+    pub composite: Option<bool>,
 }
 
 #[derive(Clone, Debug, Eq)]
@@ -136,6 +141,9 @@ pub struct ProjectedNode {
     pub synced_last: Option<String>,
     pub paused: bool,
     pub is_package: bool,
+    composite: bool,
+    /// The object has a Ready or Synced condition, true or not.
+    reports_conditions: bool,
     pub package: Option<String>,
     pub version: Option<String>,
     pub state: Option<String>,
@@ -148,10 +156,11 @@ pub struct ProjectedNode {
 }
 
 impl ProjectedNode {
-    /// An XR, told from a managed resource by the Composition it references. Header rows are
-    /// never composite.
+    /// An XR rather than a managed resource. The overview knows this from the list the object
+    /// came from, a trace infers it from the Composition reference. Header rows are never
+    /// composite.
     pub fn is_composite(&self) -> bool {
-        self.role == NodeRole::Resource && crate::inspect::is_composite(&self.object)
+        self.role == NodeRole::Resource && self.composite
     }
 
     /// `lowered` must already be lowercase.
@@ -267,9 +276,11 @@ impl Snapshot {
             .sort_by_cached_key(|(kind, _)| (kind.kind.to_lowercase(), kind.group.to_lowercase()));
 
         let mut nodes = Vec::new();
+        let mut headers = Vec::new();
         let group_count = groups.len();
         for (group_index, (kind, members)) in groups.into_iter().enumerate() {
             let header = nodes.len();
+            headers.push(header);
             nodes.push(header_node(
                 &kind,
                 members.len(),
@@ -286,7 +297,11 @@ impl Snapshot {
                     &mut nodes,
                 )?;
             }
-            nodes[header].health = nodes[header + 1..]
+        }
+        settle_conditionless_health(&mut nodes);
+        for (position, &header) in headers.iter().enumerate() {
+            let end = headers.get(position + 1).copied().unwrap_or(nodes.len());
+            nodes[header].health = nodes[header + 1..end]
                 .iter()
                 .map(|node| node.health)
                 .max_by_key(|health| health.severity())
@@ -382,6 +397,32 @@ impl Snapshot {
     }
 }
 
+/// The overview's health for resources that report neither `Ready` nor `Synced`. Such an
+/// object is `Healthy` (status `-`), because nothing says it is wrong, unless it is expected
+/// to report: it is a composite, it has `spec.providerConfigRef` (a managed resource), or
+/// another object of its kind reports a condition, so this one lacking them is a signal.
+/// Those stay `Unknown`. A trace never calls this, so it keeps `Unknown` for all of them.
+fn settle_conditionless_health(nodes: &mut [ProjectedNode]) {
+    let reporting_kinds: HashSet<ResourceKind> = nodes
+        .iter()
+        .filter(|node| node.role == NodeRole::Resource && node.reports_conditions)
+        .map(|node| node.resource_kind.clone())
+        .collect();
+    for node in nodes {
+        let expected = node.composite
+            || node.object.pointer("/spec/providerConfigRef").is_some()
+            || reporting_kinds.contains(&node.resource_kind);
+        if node.role == NodeRole::Resource
+            && !node.reports_conditions
+            && !node.is_package
+            && node.health == Health::Unknown
+            && !expected
+        {
+            node.health = Health::Healthy;
+        }
+    }
+}
+
 fn project_node(
     mut node: TraceNode,
     parent: Option<usize>,
@@ -443,6 +484,8 @@ fn header_node(kind: &ResourceKind, child_count: usize, is_last_child: bool) -> 
         synced_last: None,
         paused: false,
         is_package: false,
+        composite: false,
+        reports_conditions: false,
         package: None,
         version: None,
         state: None,
@@ -569,6 +612,11 @@ fn resource_node(
         synced_last: synced_condition.transition(),
         paused,
         is_package: package_kind,
+        composite: node
+            .composite
+            .unwrap_or_else(|| crate::inspect::is_composite(&node.object)),
+        reports_conditions: ready_state != ConditionState::Missing
+            || synced_state != ConditionState::Missing,
         package,
         version,
         state: pointer_string(&node.object, "/spec/desiredState"),
@@ -732,8 +780,7 @@ fn resource_health(
         };
     }
     match (ready, synced) {
-        // Nothing reports a problem, so there is none to show (a ProviderConfig, say).
-        (ConditionState::Missing, ConditionState::Missing) => Health::Healthy,
+        (ConditionState::Missing, ConditionState::Missing) => Health::Unknown,
         (ConditionState::False | ConditionState::Unknown, _)
         | (_, ConditionState::False | ConditionState::Unknown) => Health::Unhealthy,
         (ConditionState::True, ConditionState::True | ConditionState::Missing)

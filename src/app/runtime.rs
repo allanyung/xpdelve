@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::contexts::ConnectionEvent;
 use super::events::{FRAME_INTERVAL, InputView, SPINNER_INTERVAL, WheelBatch, WheelInput};
 use super::render::render;
@@ -5,7 +7,8 @@ use super::state::ACTION_IN_PROGRESS;
 use super::terminal::TerminalGuard;
 use super::*;
 use crate::overview::{
-    OVERVIEW_LOAD_DEADLINE, OVERVIEW_REFRESH_INTERVAL, OVERVIEW_SETTLE_DELAYS, Scope, build_forest,
+    OVERVIEW_LOAD_DEADLINE, OVERVIEW_REFRESH_INTERVAL, OVERVIEW_SETTLE_DELAYS, Retained, Scope,
+    build_forest,
 };
 
 const KUBERNETES_UNAVAILABLE: &str = "Kubernetes client is unavailable";
@@ -53,7 +56,7 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
     let mut next_frame = time::Instant::now();
     let mut next_spinner = Instant::now();
     let mut dirty = true;
-    connect_kubernetes(cli, &sender);
+    connect_kubernetes(cli, 0, &sender);
     app.latest_release = crate::update::cached(&crate::update::cache_path());
     if app.config.update_check {
         start_update_check(&sender);
@@ -165,13 +168,13 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
                     AppEvent::TraceFinished { .. } => {}
                     AppEvent::OverviewSettle { epoch } => {
                         if app.overview_settle_allowed(epoch) {
-                            request_overview_refresh(&mut app, &sender);
+                            request_overview_refresh(&mut app, &sender, OverviewRefresh::Settle);
                         }
                     }
                     AppEvent::OverviewLoaded { generation, result } => {
                         app.apply_overview(generation, result);
                         if app.overview_refresh_due() {
-                            request_overview_refresh(&mut app, &sender);
+                            request_overview_refresh(&mut app, &sender, OverviewRefresh::Regular);
                         }
                     }
                     AppEvent::RevisionsLoaded { generation, result } => {
@@ -203,22 +206,20 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
                                         start_revision_discovery(&mut app, &sender);
                                     }
                                     if app.overview_refresh_due() {
-                                        request_overview_refresh(&mut app, &sender);
+                                        request_overview_refresh(&mut app, &sender, OverviewRefresh::Regular);
                                     }
                                 }
                                 Err(error) => {
                                     app.kubernetes_status = format!("Kubernetes actions unavailable: {error}");
-                                    if app.overview_refresh_due() {
-                                        app.status.clone_from(&app.kubernetes_status);
-                                        app.loading = false;
-                                    }
+                                    app.apply_connect_failure(&error);
                                 }
                             },
                             ConnectionEvent::Switched => {
-                                if let Ok(kubernetes) = result {
+                                if let Ok(kubernetes) = result
+                                    && app.commit_context_switch()
+                                {
                                     app.kubernetes = Some(kubernetes);
-                                    app.commit_context_switch();
-                                    request_overview_refresh(&mut app, &sender);
+                                    request_overview_refresh(&mut app, &sender, OverviewRefresh::Regular);
                                 }
                             }
                             ConnectionEvent::SwitchFailed(context) => {
@@ -267,7 +268,7 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
                 dirty = true;
             }
             _ = overview_refresh.tick(), if app.overview_auto_refresh_enabled() => {
-                request_overview_refresh(&mut app, &sender);
+                request_overview_refresh(&mut app, &sender, OverviewRefresh::Regular);
                 dirty = true;
             }
             _ = time::sleep(toast_delay), if toast_active => {
@@ -303,7 +304,7 @@ async fn handle_ui_action(
             if let Some(token) = active.take() {
                 token.cancel();
             }
-            request_overview_refresh(app, sender);
+            request_overview_refresh(app, sender, OverviewRefresh::Regular);
         }
         UiAction::CopyWithStatus(value) => {
             app.status = copy_osc52(&value).map_or_else(
@@ -322,6 +323,13 @@ async fn handle_ui_action(
         }
         UiAction::Inspect(target) => start_inspection(app, target, sender),
         UiAction::ConnectContext { epoch, context } => connect_context(cli, epoch, context, sender),
+        UiAction::Reconnect { epoch, context } => {
+            let mut cli = cli.clone();
+            if context.is_some() {
+                cli.context = context;
+            }
+            connect_kubernetes(&cli, epoch, sender);
+        }
         action => start_action(app, action, sender, cli),
     }
 }
@@ -343,7 +351,7 @@ pub(super) fn update_refresh_interval(refresh: &mut time::Interval, interval: Du
     }
 }
 
-fn connect_kubernetes(cli: &Cli, sender: &mpsc::Sender<AppEvent>) {
+fn connect_kubernetes(cli: &Cli, epoch: u64, sender: &mpsc::Sender<AppEvent>) {
     let kubeconfig = cli.kubeconfig.clone();
     let context = cli.context.clone();
     let sender = sender.clone();
@@ -358,16 +366,13 @@ fn connect_kubernetes(cli: &Cli, sender: &mpsc::Sender<AppEvent>) {
             .flatten()
         };
         let _ = sender
-            .send(AppEvent::ContextResolved {
-                epoch: 0,
-                name: named,
-            })
+            .send(AppEvent::ContextResolved { epoch, name: named })
             .await;
         let result = Kubernetes::connect(kubeconfig.as_deref(), context.as_deref())
             .await
             .map_err(|error| error.to_string());
         let _ = sender
-            .send(AppEvent::KubernetesReady { epoch: 0, result })
+            .send(AppEvent::KubernetesReady { epoch, result })
             .await;
     });
 }
@@ -398,7 +403,7 @@ fn start_update_check(sender: &mpsc::Sender<AppEvent>) {
     });
 }
 
-fn start_revision_discovery(app: &mut App, sender: &mpsc::Sender<AppEvent>) {
+pub(super) fn start_revision_discovery(app: &mut App, sender: &mpsc::Sender<AppEvent>) {
     // One discovery at a time; its result refreshes the cache.
     if app.revisions.is_refreshing() {
         return;
@@ -411,8 +416,7 @@ fn start_revision_discovery(app: &mut App, sender: &mpsc::Sender<AppEvent>) {
     };
     let sender = sender.clone();
     let task = tokio::spawn(async move {
-        let result = kubernetes
-            .composition_revisions()
+        let result = crate::overview::revisions_within(kubernetes.composition_revisions())
             .await
             .map_err(|error| crate::kubernetes::format_error(&error));
         let _ = sender
@@ -567,6 +571,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
             | UiAction::Refresh
             | UiAction::LeaveTrace
             | UiAction::ConnectContext { .. }
+            | UiAction::Reconnect { .. }
             | UiAction::DiscoverRevisions
             | UiAction::Inspect(..)
             | UiAction::Edit(_)
@@ -843,19 +848,43 @@ fn request_active_refresh(
 ) {
     match app.screen {
         Screen::Trace => request_refresh(app, cli, sender, active, cancel_active),
-        Screen::Overview => request_overview_refresh(app, sender),
+        Screen::Overview => request_overview_refresh(app, sender, OverviewRefresh::Regular),
     }
 }
 
-fn request_overview_refresh(app: &mut App, sender: &mpsc::Sender<AppEvent>) {
+/// Why an overview load starts. Only a settle refresh, the quick follow-ups after an action,
+/// skips the CompositionRevision discovery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum OverviewRefresh {
+    Regular,
+    Settle,
+}
+
+impl OverviewRefresh {
+    pub(super) const fn discovers_revisions(self) -> bool {
+        matches!(self, Self::Regular)
+    }
+}
+
+pub(super) fn request_overview_refresh(
+    app: &mut App,
+    sender: &mpsc::Sender<AppEvent>,
+    cause: OverviewRefresh,
+) {
     let Some((generation, kubernetes)) = app.begin_overview_refresh() else {
         return;
     };
-    start_revision_discovery(app, sender);
-    let scope = app.overview.as_ref().map(|overview| overview.scope.clone());
+    if cause.discovers_revisions() {
+        start_revision_discovery(app, sender);
+    }
+    let (scope, retained) = app
+        .overview
+        .as_ref()
+        .map(|overview| (overview.scope.clone(), overview.retained.clone()))
+        .unwrap_or_default();
     let sender = sender.clone();
     let task = tokio::spawn(async move {
-        let result = load_overview(&kubernetes, scope.unwrap_or_default()).await;
+        let result = load_overview(&kubernetes, scope, retained).await;
         let _ = sender
             .send(AppEvent::OverviewLoaded { generation, result })
             .await;
@@ -863,7 +892,11 @@ fn request_overview_refresh(app: &mut App, sender: &mpsc::Sender<AppEvent>) {
     app.attach_overview_load(task.abort_handle());
 }
 
-async fn load_overview(kubernetes: &Kubernetes, scope: Scope) -> Result<OverviewLoad, String> {
+pub(super) async fn load_overview(
+    kubernetes: &Kubernetes,
+    scope: Scope,
+    retained: Retained,
+) -> Result<OverviewLoad, String> {
     let deadline = tokio::time::Instant::now() + OVERVIEW_LOAD_DEADLINE;
     let discovery = crate::overview::discover_within(
         async {
@@ -881,20 +914,47 @@ async fn load_overview(kubernetes: &Kubernetes, scope: Scope) -> Result<Overview
         .iter()
         .filter(|xr_type| scope.includes(&xr_type.group))
         .count();
-    let xrs = crate::overview::xr_fetch_or_timeout(
-        kubernetes.list_xrs(&discovery.xr_types, deadline).await,
-    )?;
-    let groups = crate::overview::group_summaries(&discovery.xr_types, &xrs.objects);
+    let scoped =
+        crate::overview::fetch_scoped_xrs(&discovery.xr_types, &scope, |types| async move {
+            kubernetes.list_xrs(&types, deadline).await
+        })
+        .await;
+    let groups = crate::overview::group_summaries(
+        &discovery.xr_types,
+        &scoped.fetched,
+        &scoped.fetch.objects,
+    );
+    let fetched_types = scoped.fetched.len();
+    let scoped_fetched = scoped.fetched;
+    let mut xrs = crate::overview::xr_fetch_or_timeout(scoped.fetch)?;
+    let mut stale = crate::overview::reuse_stale(&mut xrs, &retained);
     let (kinds, unresolved) =
         crate::overview::managed_kinds(&xrs.objects, &discovery.xr_types, &discovery.catalog);
-    let managed = kubernetes
+    let mut managed = kubernetes
         .list_managed(&kinds, crate::overview::MANAGED_LABEL_SELECTOR, deadline)
         .await;
-    let listed = type_count + kinds.len() + unresolved.len();
+    stale.extend(crate::overview::reuse_stale(&mut managed, &retained));
+    let keep: BTreeSet<(String, String)> = scoped_fetched
+        .into_iter()
+        .chain(
+            kinds
+                .iter()
+                .map(|kind| (kind.group.clone(), kind.kind.clone())),
+        )
+        .collect();
+    let listed = fetched_types + kinds.len() + unresolved.len();
     let mut skipped = xrs.skipped;
     skipped.extend(unresolved);
     skipped.extend(managed.skipped);
     tokio::task::spawn_blocking(move || {
+        let retained = crate::overview::retain_listed(
+            &xrs.objects
+                .iter()
+                .chain(&managed.objects)
+                .cloned()
+                .collect::<Vec<_>>(),
+            &keep,
+        );
         let forest = build_forest(xrs.objects, managed.objects, &scope);
         let total = forest.total;
         Snapshot::project_forest(forest.roots)
@@ -906,6 +966,8 @@ async fn load_overview(kubernetes: &Kubernetes, scope: Scope) -> Result<Overview
                 listed,
                 total,
                 skipped,
+                stale,
+                retained,
             })
             .map_err(|error| error.to_string())
     })

@@ -16,6 +16,39 @@ pub(super) const fn overview_panel_row_count(width: u16) -> u16 {
     if width >= TWO_PAIR_MIN_WIDTH { 3 } else { 4 }
 }
 
+/// The persistent marker on the Resources row when the last load left kinds out: skipped
+/// kinds in the warning tone, kinds shown from an earlier load as stale, and kinds RBAC
+/// forbids, in the subtle tone, because they are no fault of the load.
+pub(super) fn skip_marker(
+    overview: &OverviewSession,
+    sep: &str,
+    ascii: bool,
+) -> Vec<(String, Tone)> {
+    let readable =
+        |kind: &&crate::overview::SkippedType| kind.reason != crate::overview::NOT_READABLE_REASON;
+    let skipped = overview.skipped.iter().filter(readable).count();
+    let unreadable = overview.skipped.len() - skipped;
+    let stale = overview.stale.len();
+    let icon = if ascii { "!" } else { "\u{26a0}" };
+    let mut marker = Vec::new();
+    if skipped > 0 {
+        marker.push((
+            format!("{sep}{icon} {} skipped", counted(skipped, "kind")),
+            Tone::Lag,
+        ));
+    }
+    if stale > 0 {
+        marker.push((
+            format!("{sep}{icon} {} stale", counted(stale, "kind")),
+            Tone::Lag,
+        ));
+    }
+    if unreadable > 0 {
+        marker.push((format!("{sep}{unreadable} not readable"), Tone::Subtle));
+    }
+    marker
+}
+
 /// One panel row: a label/value pair, and optionally a second pair at a fixed column.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct PanelRow {
@@ -75,7 +108,12 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
         spans: scope,
     };
     let Some(snapshot) = &app.snapshot else {
-        let loading = HeaderRow::new("Resources", "loading...", Tone::Subtle);
+        let waiting = if app.kubernetes.is_none() && app.connection.initial_done {
+            "not connected"
+        } else {
+            "loading..."
+        };
+        let loading = HeaderRow::new("Resources", waiting, Tone::Subtle);
         return vec![if wide {
             PanelRow {
                 left: scope,
@@ -101,15 +139,25 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
     } else {
         String::new()
     };
-    let resources = HeaderRow::new(
-        "Resources",
-        format!(
-            "{xrs}{managed}{sep}{}{sep}{}",
-            counted(counts.roots, "root"),
-            counted(counts.kinds, "kind")
-        ),
-        Tone::Revision,
+    let marker = skip_marker(overview, sep, app.config.ui.ascii);
+    let marker_width: usize = marker.iter().map(|(text, _)| text.width()).sum();
+    let figures = format!(
+        "{xrs}{managed}{sep}{}{sep}{}",
+        counted(counts.roots, "root"),
+        counted(counts.kinds, "kind")
     );
+    let figures = match left_value_width {
+        Some(budget) if marker_width > 0 => {
+            truncate_end(&figures, budget.saturating_sub(marker_width))
+        }
+        _ => figures,
+    };
+    let mut resource_spans = vec![(figures, Tone::Revision)];
+    resource_spans.extend(marker);
+    let resources = HeaderRow {
+        label: "Resources",
+        spans: resource_spans,
+    };
     let mut health_spans = vec![if counts.need_attention == 0 {
         ("all healthy".to_owned(), Tone::Healthy)
     } else {

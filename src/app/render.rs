@@ -83,6 +83,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
                 },
             ),
             Modal::PauseChoice { .. } => centered(area, 60, 10),
+            Modal::HiddenMarks { .. } => centered(area, 60, 7),
             Modal::UpgradeReview { plans, .. } => centered(
                 area,
                 100,
@@ -2366,6 +2367,7 @@ pub(super) fn palette_list_item<'a>(entry: &'a PaletteEntry, theme: &Theme) -> L
         | PaletteAction::OpenHealthPicker
         | PaletteAction::SwitchContext
         | PaletteAction::ChangeScope
+        | PaletteAction::ShowSkipped
         | PaletteAction::ToggleUpgradable
         | PaletteAction::OpenSkinPicker
         | PaletteAction::OpenUpgradeView
@@ -3148,6 +3150,38 @@ pub(super) fn render_modal(
                 regions[2],
             );
         }
+        Modal::HiddenMarks { bulk, hidden } => {
+            let (verb, total) = match bulk {
+                BulkChange::Pause(..) => (" Pause / Unpause ", bulk.total()),
+                BulkChange::Reconcile(_) => (" Reconcile ", bulk.total()),
+            };
+            let block = bordered_block(verb, theme);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            let regions =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::from(""),
+                    Line::styled(
+                        format!(
+                            "{hidden} of {total} marked {} {} hidden. Apply to all {total}?",
+                            crate::text::plural(total, "resource"),
+                            if *hidden == 1 { "is" } else { "are" },
+                        ),
+                        theme.title(),
+                    ),
+                ]),
+                regions[0],
+            );
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(" Enter:apply", theme.selected_option()),
+                    Span::styled("  Esc:cancel ", theme.subtle()),
+                ])),
+                regions[1],
+            );
+        }
         Modal::PauseChoice {
             targets,
             paused,
@@ -3464,11 +3498,7 @@ pub(super) fn render_modal(
                                     name_width,
                                 )),
                                 Span::styled(
-                                    format!(
-                                        "  {} · {}",
-                                        crate::text::counted(summary.types, "type"),
-                                        crate::text::counted(summary.xrs, "XR")
-                                    ),
+                                    format!("  {}", scope_picker::group_counts(summary)),
                                     theme.subtle(),
                                 ),
                             ])

@@ -1,7 +1,7 @@
 use super::runtime::ensure_trace_executable;
 use super::*;
 use crate::model::Health;
-use crate::overview::{GroupSummary, Scope, SkippedType};
+use crate::overview::{GroupSummary, Retained, Scope, SkippedType};
 
 pub(super) const UNKNOWN_CONTEXT: &str = "current context";
 
@@ -78,7 +78,12 @@ pub(super) struct OverviewLoad {
     /// Kinds the load tried to list, composite types and managed kinds together.
     pub(super) listed: usize,
     pub(super) total: usize,
+    /// Kinds that could not be listed and have no earlier objects to show.
     pub(super) skipped: Vec<SkippedType>,
+    /// Kinds that could not be listed whose objects from an earlier load are shown instead.
+    pub(super) stale: Vec<SkippedType>,
+    /// The objects of every kind this load listed, for the next load to fall back to.
+    pub(super) retained: Retained,
 }
 
 /// What the overview summary panel reports about one load.
@@ -122,13 +127,15 @@ pub(super) struct OverviewSession {
     pub(super) generation: u64,
     /// Bumped by every action that schedules follow-up refreshes, so older ones go stale.
     pub(super) settle_epoch: u64,
-    /// The load task that is running. It stays set after the overview screen is left, until
-    /// that task's result arrives, so two loads on one cluster never overlap.
+    /// The load task that is running. Opening a trace aborts it and frees the slot, so a load
+    /// starts at once when the overview returns. Two loads on one cluster never overlap.
     pub(super) load: Option<RunningLoad>,
     pub(super) pending: bool,
     /// The overview screen's view while a trace is open.
     pub(super) stash: Option<ViewStash>,
     pub(super) skipped: Vec<SkippedType>,
+    pub(super) stale: Vec<SkippedType>,
+    pub(super) retained: Retained,
     pub(super) type_count: usize,
     pub(super) scope_types: usize,
     /// Every XR group on the cluster, whatever the scope, once a load has delivered them.
@@ -151,20 +158,73 @@ impl OverviewSession {
     /// Switches to `scope` and cancels the load running for the old one, as a context switch
     /// does, so the generation moves on and the next load is the first for the new scope.
     pub(super) fn restart_for_scope(&mut self, scope: Scope) {
-        if let Some(RunningLoad {
-            task: Some(task), ..
-        }) = self.load.take()
-        {
-            task.abort();
-        }
+        self.cancel_load();
         self.scope = scope;
         self.pending = false;
         self.generation = self.generation.wrapping_add(1);
         self.settle_epoch = self.settle_epoch.wrapping_add(1);
     }
 
+    /// Aborts the running load and frees its slot, so the next load can start at once.
+    pub(super) fn cancel_load(&mut self) {
+        if let Some(RunningLoad {
+            task: Some(task), ..
+        }) = self.load.take()
+        {
+            task.abort();
+        }
+    }
+
     pub(super) fn in_flight(&self) -> bool {
         self.load.is_some()
+    }
+
+    /// The text of the `:skipped` modal: every kind the last load did not list fresh, with
+    /// its reason, in three groups.
+    pub(super) fn skipped_report(&self) -> String {
+        let section = |title: &str, kinds: Vec<&SkippedType>| -> String {
+            if kinds.is_empty() {
+                return String::new();
+            }
+            let mut kinds = kinds;
+            kinds.sort_by_key(|kind| (kind.kind.to_lowercase(), kind.group.to_lowercase()));
+            let mut text = format!("{title}\n");
+            for kind in kinds {
+                let label = if kind.group.is_empty() {
+                    kind.kind.clone()
+                } else {
+                    format!("{}.{}", kind.kind, kind.group)
+                };
+                text.push_str(&format!("  {label}: {}\n", kind.reason));
+            }
+            text.push('\n');
+            text
+        };
+        let unreadable = |kind: &&SkippedType| kind.reason == crate::overview::NOT_READABLE_REASON;
+        let missing: Vec<&SkippedType> = self.skipped.iter().filter(|k| !unreadable(k)).collect();
+        let forbidden: Vec<&SkippedType> = self.skipped.iter().filter(unreadable).collect();
+        let stale: Vec<&SkippedType> = self.stale.iter().collect();
+        let count = missing.len() + forbidden.len() + stale.len();
+        if count == 0 {
+            return "The last load listed every kind.\n".to_owned();
+        }
+        let mut text = format!(
+            "{count} of {} left out of the last load.\n\n",
+            crate::text::counted(self.listed, "kind")
+        );
+        text += &section("Skipped, nothing from an earlier load to show:", missing);
+        text += &section("Stale, objects from an earlier load are shown:", stale);
+        text += &section("Not readable, RBAC forbids listing them:", forbidden);
+        text.trim_end().to_owned() + "\n"
+    }
+
+    /// The last load left something out for a reason that can heal, so rows may be missing
+    /// that will come back. Kinds RBAC forbids do not count: they never come back.
+    pub(super) fn is_partial(&self) -> bool {
+        self.skipped
+            .iter()
+            .chain(&self.stale)
+            .any(|kind| crate::overview::is_transient(&kind.reason))
     }
 
     #[cfg(test)]
@@ -180,13 +240,16 @@ impl OverviewSession {
     /// `settle_epoch` make a result that already left the cancelled task, and any follow-up
     /// refresh, stale.
     fn reset_for_new_cluster(&mut self) {
+        self.cancel_load();
         let Self {
             generation,
             settle_epoch,
-            load,
+            load: _,
             pending,
             stash,
             skipped,
+            stale,
+            retained,
             type_count,
             scope_types,
             groups,
@@ -198,17 +261,13 @@ impl OverviewSession {
             seen,
             expansion,
         } = self;
-        if let Some(RunningLoad {
-            task: Some(task), ..
-        }) = load.take()
-        {
-            task.abort();
-        }
         *generation = generation.wrapping_add(1);
         *settle_epoch = settle_epoch.wrapping_add(1);
         *pending = false;
         *stash = None;
         skipped.clear();
+        stale.clear();
+        retained.clear();
         *type_count = 0;
         *scope_types = 0;
         groups.clear();
@@ -228,6 +287,8 @@ impl OverviewSession {
             pending: false,
             stash: None,
             skipped: Vec::new(),
+            stale: Vec::new(),
+            retained: Retained::new(),
             type_count: 0,
             scope_types: 0,
             groups: Vec::new(),
@@ -356,6 +417,10 @@ impl App {
     /// Opens the highlighted composite resource's trace. Headers and managed resources only
     /// set a status, since a trace starts at an XR.
     pub(super) fn open_selected_trace(&mut self) -> UiAction {
+        if self.connection.is_switching() {
+            self.status = contexts::SWITCHING_STATUS.into();
+            return UiAction::None;
+        }
         let Some(node) = self.selected_node().filter(|node| node.is_composite()) else {
             self.status = OVERVIEW_TRACE_HINT.into();
             return UiAction::None;
@@ -375,6 +440,7 @@ impl App {
         let Some(overview) = self.overview.as_mut() else {
             return;
         };
+        overview.cancel_load();
         overview.generation = overview.generation.wrapping_add(1);
         let mut parked = ViewStash::default();
         self.swap_view(&mut parked);
@@ -472,10 +538,16 @@ impl App {
     /// Commits a finished context switch as a fresh start on the new cluster. The caller has
     /// already stored the new client. Per-cluster state resets; theme, column toggles, ASCII,
     /// and the refresh pause stay.
-    pub(super) fn commit_context_switch(&mut self) {
+    pub(super) fn commit_context_switch(&mut self) -> bool {
         let Some(context) = self.connection.pending.take() else {
-            return;
+            return false;
         };
+        if self.screen != Screen::Overview {
+            self.status = text::sanitize(&format!(
+                "Switch to {context} abandoned: it can only finish on the overview"
+            ));
+            return false;
+        }
         self.cli.context = Some(context.clone());
         self.kube_context = context.clone();
         let paused = self.paused;
@@ -497,6 +569,20 @@ impl App {
         }
         self.kubernetes_status = "Kubernetes client ready".into();
         self.status = text::sanitize(&format!("Switched to {context}"));
+        true
+    }
+
+    /// The startup or a retried connect failed. On the overview the reason stays in the
+    /// status line with the way out, and nothing is left loading.
+    pub(super) fn apply_connect_failure(&mut self, error: &str) {
+        if self.screen != Screen::Overview {
+            return;
+        }
+        self.status = text::sanitize(&format!("Not connected: {error}. Press r to retry."));
+        self.loading = false;
+        if let Some(overview) = self.overview.as_mut() {
+            overview.pending = false;
+        }
     }
 
     /// A switch failed: say so and change nothing else.
@@ -533,8 +619,11 @@ impl App {
         let kubernetes = self.kubernetes.clone();
         let overview = self.overview.as_mut()?;
         let Some(kubernetes) = kubernetes.filter(|_| !overview.in_flight()) else {
-            overview.pending = true;
-            self.loading |= self.screen == Screen::Overview;
+            let failed_connect = self.kubernetes.is_none() && self.connection.initial_done;
+            if !failed_connect {
+                overview.pending = true;
+                self.loading |= self.screen == Screen::Overview;
+            }
             return None;
         };
         overview.pending = false;
@@ -612,18 +701,23 @@ impl App {
                 overview.total = load.total;
                 overview.counts = overview_counts(&load.snapshot);
                 overview.skipped = load.skipped;
-                let summary = skipped_summary(&overview.skipped, overview.listed);
+                overview.stale = load.stale;
+                overview.retained = load.retained;
+                let partial = overview.is_partial();
+                let previously_collapsed = self.collapsed.clone();
                 apply_default_collapse(
                     &load.snapshot,
                     overview.expansion,
                     &mut overview.seen,
                     &mut self.collapsed,
+                    partial,
                 );
                 self.apply_snapshot(load.snapshot);
-                match summary {
-                    Some(summary) => self.status = summary,
-                    None if was_failed => self.status.clear(),
-                    None => {}
+                if partial {
+                    self.collapsed.extend(previously_collapsed);
+                }
+                if was_failed {
+                    self.status.clear();
                 }
             }
             Err(error) => {
@@ -636,13 +730,16 @@ impl App {
 }
 
 /// Rows that were not in `seen` start collapsed when the current `level` collapses them.
-/// Afterwards `seen` is exactly the identities in `snapshot`, which prunes rows that are
-/// gone. A row the user opened or closed keeps that state, because it is already seen.
+/// After a clean load `seen` is exactly the identities in `snapshot`, which prunes rows that
+/// are gone. After a `partial` load, rows missing only because a kind failed to list stay in
+/// `seen`, so a row the user opened comes back as they left it. A row the user opened or
+/// closed keeps that state, because it is already seen.
 fn apply_default_collapse(
     snapshot: &Snapshot,
     level: Expansion,
     seen: &mut HashSet<Identity>,
     collapsed: &mut HashSet<Identity>,
+    partial: bool,
 ) {
     let mut now = HashSet::with_capacity(snapshot.nodes.len());
     for node in snapshot.nodes.iter() {
@@ -651,7 +748,11 @@ fn apply_default_collapse(
         }
         now.insert(node.identity.clone());
     }
-    *seen = now;
+    if partial {
+        seen.extend(now);
+    } else {
+        *seen = now;
+    }
 }
 
 /// A settle event runs only if it belongs to the latest action and automatic refresh is
@@ -665,14 +766,4 @@ fn settle_allowed(
     no_watch: bool,
 ) -> bool {
     latest_epoch == Some(epoch) && screen == Screen::Overview && !paused && !no_watch
-}
-
-fn skipped_summary(skipped: &[SkippedType], type_count: usize) -> Option<String> {
-    let first = skipped.first()?;
-    Some(text::sanitize(&format!(
-        "{} of {} skipped: {}",
-        skipped.len(),
-        crate::text::counted(type_count, "type"),
-        first.reason
-    )))
 }

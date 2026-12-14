@@ -26,8 +26,20 @@ groups and their subgroups: every entry is a suffix match on a dot boundary. The
 an error together with a resource or a reserved command. `Scope::parse` in
 `src/overview.rs` is the one place that validates and lowercases entries for both, at
 startup, not when the overview first loads. A single `*` means no limit. `:scope` changes the session scope from a picker built from
-`GroupSummary` rows (every XR group with its type and XR counts) that each load stores;
-applying it cancels the running load and bumps the generation, as a context switch does.
+`GroupSummary` rows (every XR group with its type count, and an XR count for the groups the
+load fetched) that each load stores; applying it cancels the running load and bumps the
+generation, as a context switch does.
+
+The scope also limits what a load fetches. `fetch_scoped_xrs` lists only the XR types whose
+group the scope covers, then repeats for the XR types that the fetched XRs reference
+through `resourceRefs` and that are not fetched yet, so nested XRs under an in-scope root
+still appear. It stops after `SCOPE_CLOSURE_MAX_ROUNDS` (8) rounds and adds a
+`scope closure truncated` skip note if types were still pending. Managed kinds come from
+the refs of every fetched XR. The unlimited scope covers every type, so it is one round,
+as before. `build_forest` still filters roots by scope as a safety net. An in-scope XR whose
+parent is out of scope is no longer reachable through a fetched parent, so it appears as a
+root. Types per group come from discovery for every group, but XR counts exist only for
+groups whose types were all fetched, and no request is made just for counts.
 
 The default source is `crossplane resource trace -o json`. A legacy `--cmd`
 string is parsed as shell words but never run through a shell. Structured
@@ -77,19 +89,32 @@ the first lands. Each load carries a generation, so a result from before a
 screen change is discarded. A failed load leaves the previous snapshot on screen
 and reports the error in the status line. The interval is a fixed 30 seconds.
 `P` and `--no-watch` stop the timer, and `r` loads immediately. A load is time-boxed: each
-discovery or list request, paging included, gets `OVERVIEW_REQUEST_TIMEOUT` (15 s) and a
-whole load gets `OVERVIEW_LOAD_DEADLINE` (25 s, below the 30 s interval). A type that
-exceeds its timeout is skipped as `timed out after 15s`. At the deadline, listing
+discovery request and each page of a paged list gets `OVERVIEW_REQUEST_TIMEOUT` (15 s)
+and a whole load gets `OVERVIEW_LOAD_DEADLINE` (25 s, below the 30 s interval). A type
+with a page that exceeds it is skipped as `timed out after 15s`. At the deadline, listing
 managed resources keeps what finished and skips the rest as `load deadline reached`,
 while discovery or XR listing hitting it fails the load, so the previous snapshot stays.
-Expired requests are dropped, which cancels them.
+Expired requests are dropped, which cancels them. The CompositionRevision discovery
+runs under the same request timeout, so its refreshing flag is always released, and
+`Kubernetes::connect`, discovery included, gets `CONNECT_TIMEOUT` (20 s) and fails with
+`timed out connecting after 20s`. Opening a trace aborts the running load and frees its
+slot, so `Esc` back starts the refresh at once.
+
+The session keeps the objects of the last load that listed each kind (`Retained`, an
+`Arc<Vec<Value>>` per (group, kind), pruned to the kinds still referenced). When a later load
+skips a kind for a reason that can heal (a timeout, the deadline, an error; not
+`not readable`, `kind not served`, or the closure note), `reuse_stale` puts those
+objects back and reports the kind as stale. This costs a second copy of the listed
+objects in memory. `seen` and the collapsed set are pruned only after a load with no such
+skips, so a flapping kind cannot reset the rows a user expanded.
 
 A successful action on the overview screen also schedules two settle refreshes, at
 `OVERVIEW_SETTLE_DELAYS` (3 s and 8 s after the action finished), because the first
 refresh often reads an object Crossplane is still reconciling. Each action bumps
 a `settle_epoch`, and an `AppEvent::OverviewSettle { epoch }` is ignored unless its
 epoch is the latest, the overview is the active screen, and automatic refresh is not
-paused or disabled. A settle refresh goes through `begin_overview_refresh`, so it
+paused or disabled. A settle refresh does not start the CompositionRevision discovery;
+regular, manual, and first loads do. A settle refresh goes through `begin_overview_refresh`, so it
 coalesces with a running load instead of overlapping it.
 
 The overview screen and the trace screen are never both live. Opening a trace moves
@@ -118,8 +143,14 @@ generation check, and it cannot free the slot of the new load, because the slot 
 the generation of the task that owns it. Two loads on one cluster still never overlap.
 Read-only content requests (describe, YAML, events, the inspector) carry a
 `ContentEpoch` that advances only when a switch commits, and their results are dropped
-when it differs. Mutations hold their own client and always report. On failure only
-the status changes.
+when it differs. `Connection::is_switching` is the one predicate every gate asks: while a
+switch is pending `t` and every mutation entry point (the ones behind `ensure_writable`)
+refuse with a status, so nothing starts on the old cluster and finishes on the new one,
+and `commit_context_switch` refuses unless the overview is the active screen. Choosing the
+context in use cancels a pending switch by bumping the epoch. After a failed startup
+connect there is no client: the overview does not sit loading, shows `Not connected`, and
+`r` or `:ctx` on the current context starts a new connect under a fresh epoch. On failure
+of a switch only the status changes.
 
 ## Domain model
 
@@ -147,15 +178,17 @@ reference with a namespace is exact. Without one, the parent's namespace is trie
 and then no namespace, so a cluster-scoped kind never gets an invented namespace.
 Children keep `resourceRefs` order. Only XRs can be roots, and they are the XRs no
 other XR references, so a managed resource nobody references is dropped. A managed
-resource is told from an XR in the projected tree by the Composition it references
-(`ProjectedNode::is_composite`), not by a new role, so the mutation guards stay
-the same for every `Resource` node. Every XR appears exactly
+resource is told from an XR in the projected tree by a flag the forest sets from which
+list the object came from (`TraceNode::composite`, read by `ProjectedNode::is_composite`),
+not by a new role, so the mutation guards stay the same for every `Resource` node. An XR
+with no Composition yet is still an XR, and `t` opens it. Trace JSON carries no such flag,
+so a trace-built node falls back to `spec.compositionRef`. Every XR appears exactly
 once. Breadth-first placement from the roots gives a node that several parents
 reference to the first parent that reaches it, and cycles with no root are
 seeded in key order, so the result is the same on every load. Nested XRs from
-groups outside the scope still resolve under an included root. Only roots are
-filtered by scope. The count of distinct XRs before filtering is kept for the
-summary panel, and the number of managed resources placed is kept beside it.
+groups outside the scope still resolve under an included root when a load fetched them
+(see the scope closure above). Only roots are filtered by scope. The count of distinct
+fetched XRs before filtering is kept for the summary panel, and the number of managed resources placed is kept beside it.
 
 Ordinary resource health preserves xpdig's Ready/Synced priority and its
 Crossplane v2 missing-condition exception. Package and package-revision roots
@@ -211,7 +244,7 @@ structured NotFound/404 trace errors; `Forbidden` and `Unauthorized` use structu
 trace errors, map to warning health, and add a readable access summary to the details; `Creating` uses the reason on a false
 readiness/health condition, without masking reconciliation/installation failures. `Resuming` covers the moment after an unpause, when Crossplane still reports `Synced=False` with reason
 `ReconcilePaused` until its next reconcile. It has the same rank as `Creating`, applies only to unpaused non-package resources whose `ReconcilePaused` reason is the only problem, and uses neutral Unknown health instead of red.
-A resource that reports neither `Ready` nor `Synced` is treated as healthy, with status `-`, so it never counts toward the unhealthy filter or the overview's attention count. Successful status text and health colors are unchanged. Diagnostic text is
+A resource that reports neither `Ready` nor `Synced` has `Unknown` health and status `-` in a trace. The overview settles that after projection (`settle_conditionless_health`): such a resource is `Healthy` unless it is expected to report, meaning it is a composite, it has `spec.providerConfigRef`, or another object of its kind reports a condition. Expected ones stay `Unknown`. The settled health feeds the counts, the header roll-up, and the health filter. Successful status text and health colors are unchanged. Diagnostic text is
 projected separately and remains searchable by find, plain-text filters, and
 `status:` filters. Enter opens snapshot-local problem details in a persistent,
 wrapped text modal. Its footer hint appears only when the selected row has
@@ -306,18 +339,25 @@ the resource types in the `composite` category. A cluster that does not return
 an `APIGroupDiscoveryList` fails the load with a message that says so. Each type
 is then listed across all namespaces in pages of 500, with at most 8 requests in
 flight. A type that cannot be listed does not fail the load. It is skipped,
-recorded with its kind, group, and first error line, and summarized in the
-status line as `N of M types skipped`. The same discovery response carries a
+recorded with its kind, group, and first error line. A marker on the summary panel's
+Resources row counts skipped, stale, and unreadable kinds, and `:skipped` lists them. The
+status line is never written for a skip. The same discovery response carries a
 catalog of every served kind. After the XRs are listed, the kinds that their
 `resourceRefs` name (minus `Usage`, `ClusterUsage`, and XR types) are resolved
 through it and listed the same way, filtered by the label
 `crossplane.io/composite`. On the cluster used to design this, the selected lists
 held exactly the objects that XRs reference, with about 70% of the objects, and a full
 refresh took about two seconds and about 45 MB more resident memory. A referenced
-kind missing from the catalog is skipped and reported. Core group kinds such as `Secret`
-are never listed, on purpose, since that would pull every Secret into memory, and they are
-not reported as skipped. Discovery
-and listing are read-only, so they run under `--readonly`.
+kind missing from the catalog is skipped and reported. The core group is served at `/api`,
+so discovery also fetches `/api` with the same aggregated Accept header, concurrently with
+`/apis`, and merges it into the catalog (a failing `/api` leaves the catalog without core
+kinds). XR type selection still ignores the core group. Core kinds that XRs reference, such
+as `ServiceAccount` and `ConfigMap`, are listed like any other kind at `/api/v1`. `Secret`
+is listed metadata only (`Api::list_metadata`, `PartialObjectMetadataList`), so no `data`
+reaches the process, and the row has apiVersion, kind, and metadata. A kind the API refuses to
+list with 403 is skipped as `not readable`, not reported as an error. Viewing a Secret row
+with `y`, `d`, or `s` uses the live single-object path, where RBAC is the boundary, as
+before. Discovery and listing are read-only, so they run under `--readonly`.
 
 Kube-rs discovery resolves dynamic resources. Native APIs provide live YAML,
 events, delete, finalizer removal, pause, and unpause. Every mutation re-fetches

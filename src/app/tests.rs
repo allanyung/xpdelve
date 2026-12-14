@@ -4179,7 +4179,6 @@ fn narrow_titles_drop_filter_parts_in_the_documented_order() {
             .iter()
             .take_while(|part| !title.contains(**part))
             .count();
-        // Dropped parts always form a prefix of the order.
         for (index, part) in order.iter().enumerate() {
             assert_eq!(
                 title.contains(part),
@@ -7665,14 +7664,12 @@ fn executing_upgrade_inside_the_view_changes_nothing_and_u_still_reviews() {
     with_full_revisions(&mut app);
     key(&mut app, KeyCode::Char(' '));
     assert_eq!(app.upgrade_marked.len(), 1);
-    // The command is not offered inside the view, so a stray execution changes nothing.
     assert!(matches!(
         app.execute_palette_action(PaletteAction::OpenUpgradeView),
         UiAction::None
     ));
     assert!(app.upgrade_view);
     assert_eq!(app.upgrade_marked.len(), 1);
-    // `u` reviews the marks like Enter, and Esc still goes back (marks first).
     assert!(matches!(key(&mut app, KeyCode::Char('u')), UiAction::None));
     assert!(matches!(app.modal, Some(Modal::UpgradeReview { .. })));
     key(&mut app, KeyCode::Esc);
@@ -9964,7 +9961,7 @@ fn overview_root(
     let namespace =
         namespace.map_or_else(String::new, |value| format!(r#","namespace":"{value}""#));
     serde_json::from_str(&format!(
-        r#"{{"object":{{"apiVersion":"example.io/v1","kind":"{kind}","metadata":{{"name":"{name}","uid":"{name}-uid"{namespace}}},"spec":{}}}}}"#,
+        r#"{{"object":{{"apiVersion":"example.io/v1","kind":"{kind}","metadata":{{"name":"{name}","uid":"{name}-uid"{namespace}}},"spec":{},"status":{{"conditions":[{{"type":"Ready","status":"True"}},{{"type":"Synced","status":"True"}}]}}}}}}"#,
         manual_ref(revision)
     ))
     .unwrap()
@@ -9983,6 +9980,8 @@ fn overview_load(names: &[(&str, &str, &str)]) -> OverviewLoad {
         groups: Vec::new(),
         total: names.len(),
         skipped: Vec::new(),
+        stale: Vec::new(),
+        retained: Default::default(),
     }
 }
 
@@ -10145,7 +10144,10 @@ fn apply_overview_reconciles_selection_and_marks_by_identity() {
         reason: "forbidden".into(),
     }];
     app.apply_overview(generation, Ok(skipped));
-    assert_eq!(app.status, "1 of 2 types skipped: forbidden");
+    assert_eq!(
+        app.status, "",
+        "a skipped kind no longer writes to the status line"
+    );
     assert!(app.modal.is_none());
 }
 
@@ -10169,8 +10171,6 @@ fn overview_settle_runs_for_the_latest_epoch_on_the_overview_screen() {
     let mut app = overview_app();
     let epoch = app.begin_overview_settle().unwrap();
     assert!(app.overview_settle_allowed(epoch));
-    // Both delayed events of one burst share the epoch, and a running load makes the
-    // second one coalesce instead of overlapping.
     app.overview.as_mut().unwrap().mark_in_flight();
     assert!(app.overview_settle_allowed(epoch));
     assert!(app.begin_overview_refresh().is_none());
@@ -10664,7 +10664,7 @@ fn each_screen_offers_exactly_its_palette_commands() {
     );
     assert_eq!(
         all_palette_commands(HelpScreen::Overview),
-        commands_with(&["ctx", "scope", "upgradable"])
+        commands_with(&["ctx", "scope", "skipped", "upgradable"])
     );
     assert_eq!(
         all_palette_commands(HelpScreen::UpgradeView),
@@ -10703,8 +10703,6 @@ fn typing_a_command_name_offers_it_only_where_it_applies() {
 
 #[test]
 fn every_palette_action_declares_its_screens() {
-    // Exhaustive on purpose: a new `PaletteAction` fails to compile here until its
-    // availability is decided. Order: trace, overview, upgrade view.
     fn expected(action: &PaletteAction) -> [bool; 3] {
         match action {
             PaletteAction::FilterKind(_)
@@ -10716,7 +10714,9 @@ fn every_palette_action_declares_its_screens() {
             | PaletteAction::OpenXrd
             | PaletteAction::ReloadConfig
             | PaletteAction::Quit => [true, true, true],
-            PaletteAction::SwitchContext | PaletteAction::ChangeScope => [false, true, false],
+            PaletteAction::SwitchContext
+            | PaletteAction::ChangeScope
+            | PaletteAction::ShowSkipped => [false, true, false],
             PaletteAction::ToggleUpgradable => [false, true, true],
             PaletteAction::OpenUpgradeView => [true, false, false],
         }
@@ -10728,6 +10728,7 @@ fn every_palette_action_declares_its_screens() {
         PaletteAction::OpenHealthPicker,
         PaletteAction::SwitchContext,
         PaletteAction::ChangeScope,
+        PaletteAction::ShowSkipped,
         PaletteAction::ToggleUpgradable,
         PaletteAction::OpenSkinPicker,
         PaletteAction::OpenUpgradeView,
@@ -10932,6 +10933,8 @@ fn nested_overview_app() -> App {
             groups: Vec::new(),
             total: 4,
             skipped: Vec::new(),
+            stale: Vec::new(),
+            retained: Default::default(),
         }),
     );
     app.collapsed.clear();
@@ -11271,6 +11274,8 @@ fn branch_groups_overview_app() -> App {
             groups: Vec::new(),
             total: 4,
             skipped: Vec::new(),
+            stale: Vec::new(),
+            retained: Default::default(),
         }),
     );
     app
@@ -11377,6 +11382,8 @@ fn managed_load(extra_nested: bool) -> OverviewLoad {
         groups: Vec::new(),
         total: 3,
         skipped: Vec::new(),
+        stale: Vec::new(),
+        retained: Default::default(),
     }
 }
 
@@ -11486,6 +11493,8 @@ fn managed_resources_without_conditions_do_not_need_attention_or_colour_the_grou
             groups: Vec::new(),
             total: 1,
             skipped: Vec::new(),
+            stale: Vec::new(),
+            retained: Default::default(),
         }
     };
     let generation = app.overview.as_ref().unwrap().generation;
@@ -11555,6 +11564,17 @@ fn connected_overview_app() -> App {
     let mut app = overview_app();
     app.connection.initial_done = true;
     app.kube_context = "prod".into();
+    app
+}
+
+fn fake_kubernetes() -> Arc<Kubernetes> {
+    Kubernetes::for_tests(crate::kubernetes::fake::FakeApi::empty().client(), "prod")
+}
+
+fn switching_app() -> App {
+    let mut app = connected_overview_app();
+    app.kubernetes = Some(fake_kubernetes());
+    app.connection.begin_switch("dev".into());
     app
 }
 
@@ -11637,8 +11657,8 @@ fn press_with(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> UiAction
     app.handle_key(KeyEvent::new(code, modifiers), DEFAULT_AREA)
 }
 
-#[test]
-fn enter_switches_to_the_highlighted_context_and_the_current_one_does_nothing() {
+#[tokio::test]
+async fn enter_switches_to_the_highlighted_context_and_the_current_one_does_nothing() {
     let mut app = connected_overview_app();
     app.open_context_picker_with(context_entries(), Some("dev".into()));
     key(&mut app, KeyCode::Down);
@@ -11660,6 +11680,7 @@ fn enter_switches_to_the_highlighted_context_and_the_current_one_does_nothing() 
     assert_eq!(context, "staging");
 
     let mut same = connected_overview_app();
+    same.kubernetes = Some(fake_kubernetes());
     same.open_context_picker_with(context_entries(), Some("dev".into()));
     assert!(matches!(key(&mut same, KeyCode::Enter), UiAction::None));
     assert!(same.modal.is_none());
@@ -12081,7 +12102,7 @@ fn scope_groups() -> Vec<crate::overview::GroupSummary> {
     .map(|(group, types, xrs)| crate::overview::GroupSummary {
         group: (*group).into(),
         types: *types,
-        xrs: *xrs,
+        xrs: Some(*xrs),
     })
     .collect()
 }
@@ -12473,12 +12494,17 @@ fn the_scope_picker_counts_use_the_singular_for_exactly_one() {
         crate::overview::GroupSummary {
             group: "one.io".into(),
             types: 1,
-            xrs: 1,
+            xrs: Some(1),
         },
         crate::overview::GroupSummary {
             group: "two.io".into(),
             types: 2,
-            xrs: 0,
+            xrs: Some(0),
+        },
+        crate::overview::GroupSummary {
+            group: "three.io".into(),
+            types: 3,
+            xrs: None,
         },
     ];
     app.overview.as_mut().unwrap().scope =
@@ -12488,6 +12514,10 @@ fn the_scope_picker_counts_use_the_singular_for_exactly_one() {
     assert!(rendered.contains("1 type · 1 XR"), "{rendered}");
     assert!(rendered.contains("2 types · 0 XRs"), "{rendered}");
     assert!(
+        rendered.contains("3 types") && !rendered.contains("3 types ·"),
+        "an unfetched group shows no XR count: {rendered}"
+    );
+    assert!(
         rendered.contains("1 group selected · 1 XR type"),
         "{rendered}"
     );
@@ -12495,33 +12525,233 @@ fn the_scope_picker_counts_use_the_singular_for_exactly_one() {
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
-    assert!(render_to_string(&app, 120, 30).contains("2 groups selected · 3 XR types"));
+    assert!(render_to_string(&app, 120, 30).contains("2 groups selected · 4 XR types"));
+}
+
+fn skip(kind: &str, group: &str, reason: &str) -> crate::overview::SkippedType {
+    crate::overview::SkippedType {
+        kind: kind.into(),
+        group: group.into(),
+        reason: reason.into(),
+    }
+}
+
+fn resources_row(app: &App) -> String {
+    panel_lines(app, Some(80))[0].1.clone().unwrap()
+}
+
+fn load_with(
+    skipped: Vec<crate::overview::SkippedType>,
+    stale: Vec<crate::overview::SkippedType>,
+) -> OverviewLoad {
+    let mut load = overview_load(&[("old", "XDb", "db-1")]);
+    load.skipped = skipped;
+    load.stale = stale;
+    load.listed = 40;
+    load
 }
 
 #[test]
-fn the_skipped_summary_counts_in_the_right_number() {
-    let skipped = |count: usize| {
-        (0..count)
-            .map(|index| crate::overview::SkippedType {
-                kind: format!("K{index}"),
-                group: "g.io".into(),
-                reason: "forbidden".into(),
-            })
-            .collect::<Vec<_>>()
-    };
-    for (skipped_count, listed, expected) in [
-        (1, 1, "1 of 1 type skipped: forbidden"),
-        (1, 2, "1 of 2 types skipped: forbidden"),
-        (2, 132, "2 of 132 types skipped: forbidden"),
-    ] {
+fn the_resources_row_carries_a_persistent_marker_for_skipped_stale_and_unreadable_kinds() {
+    let timed_out = |kind: &str| skip(kind, "g.io", "timed out after 15s");
+    let forbidden = |kind: &str| skip(kind, "g.io", "not readable");
+    let cases = [
+        (vec![], vec![], ""),
+        (vec![timed_out("A")], vec![], " · ⚠ 1 kind skipped"),
+        (
+            vec![timed_out("A"), timed_out("B")],
+            vec![],
+            " · ⚠ 2 kinds skipped",
+        ),
+        (vec![], vec![timed_out("A")], " · ⚠ 1 kind stale"),
+        (
+            vec![],
+            vec![timed_out("A"), timed_out("B")],
+            " · ⚠ 2 kinds stale",
+        ),
+        (vec![forbidden("S")], vec![], " · 1 not readable"),
+        (
+            vec![timed_out("A"), forbidden("S"), forbidden("T")],
+            vec![timed_out("C")],
+            " · ⚠ 1 kind skipped · ⚠ 1 kind stale · 2 not readable",
+        ),
+    ];
+    for (skipped, stale, marker) in cases {
         let mut app = overview_app();
         let generation = app.overview.as_ref().unwrap().generation;
-        let mut load = overview_load(&[("old", "XDb", "db-1")]);
-        load.skipped = skipped(skipped_count);
-        load.listed = listed;
-        app.apply_overview(generation, Ok(load));
-        assert_eq!(app.status, expected);
+        app.apply_overview(generation, Ok(load_with(skipped, stale)));
+        let row = resources_row(&app);
+        assert!(
+            row.ends_with(&format!("1 kind{marker}")),
+            "{marker:?}: {row}"
+        );
     }
+}
+
+#[test]
+fn the_marker_is_ascii_without_the_warning_glyph_and_keeps_its_tones() {
+    let mut app = overview_app();
+    app.config.ui.ascii = true;
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.apply_overview(
+        generation,
+        Ok(load_with(
+            vec![skip("A", "g.io", "boom"), skip("S", "g.io", "not readable")],
+            vec![],
+        )),
+    );
+    let row = resources_row(&app);
+    assert!(
+        row.ends_with("| ! 1 kind skipped | 1 not readable"),
+        "{row}"
+    );
+    assert!(!row.contains('\u{26a0}'));
+    let marker = panel::skip_marker(app.overview.as_ref().unwrap(), " · ", false);
+    assert_eq!(
+        marker.iter().map(|(_, tone)| *tone).collect::<Vec<_>>(),
+        [inspector::Tone::Lag, inspector::Tone::Subtle]
+    );
+}
+
+#[test]
+fn the_marker_survives_a_narrow_resources_column_by_trimming_the_figures_first() {
+    let mut app = overview_app();
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.apply_overview(
+        generation,
+        Ok(load_with(vec![skip("A", "g.io", "boom")], vec![])),
+    );
+    let rows = panel::overview_panel_rows(&app, Some(40));
+    let resources = rows[0].right.as_ref().unwrap();
+    let text: String = resources
+        .spans
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect();
+    assert!(text.ends_with("⚠ 1 kind skipped"), "{text}");
+    assert!(text.width() <= 40, "{text}");
+}
+
+#[test]
+fn a_clean_load_has_no_marker_and_a_skip_never_overwrites_the_status_line() {
+    let mut app = overview_app();
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.status = "Marked 2 visible upgrades".into();
+    app.apply_overview(
+        generation,
+        Ok(load_with(vec![skip("A", "g.io", "boom")], vec![])),
+    );
+    assert_eq!(app.status, "Marked 2 visible upgrades");
+    assert!(resources_row(&app).contains("skipped"));
+    app.apply_overview(generation, Ok(load_with(vec![], vec![])));
+    assert!(!resources_row(&app).contains('⚠'));
+    assert_eq!(app.status, "Marked 2 visible upgrades");
+}
+
+#[test]
+fn skipped_lists_every_left_out_kind_with_its_reason_and_only_on_the_overview() {
+    let mut app = overview_app();
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.apply_overview(
+        generation,
+        Ok(load_with(
+            vec![
+                skip("Zed", "g.io", "timed out after 15s"),
+                skip("Secret", "", "not readable"),
+                skip("Alpha", "a.io", "load deadline reached"),
+            ],
+            vec![skip("Beta", "b.io", "timed out after 15s\u{1b}[31m")],
+        )),
+    );
+    app.execute_palette_action(PaletteAction::ShowSkipped);
+    let Some(Modal::Text { title, content, .. }) = &app.modal else {
+        panic!("expected the skipped report");
+    };
+    assert_eq!(title, "Skipped kinds");
+    let text: String = content.to_string();
+    let order = [
+        "4 of 40 kinds left out of the last load.",
+        "Skipped, nothing from an earlier load to show:",
+        "  Alpha.a.io: load deadline reached",
+        "  Zed.g.io: timed out after 15s",
+        "Stale, objects from an earlier load are shown:",
+        "  Beta.b.io: timed out after 15s\\x1b[31m",
+        "Not readable, RBAC forbids listing them:",
+        "  Secret: not readable",
+    ];
+    let mut at = 0;
+    for line in order {
+        let found = text[at..]
+            .find(line)
+            .unwrap_or_else(|| panic!("{line:?} in {text}"));
+        at += found + line.len();
+    }
+    assert!(!text.contains('\u{1b}'));
+
+    let mut clean = overview_app();
+    clean.execute_palette_action(PaletteAction::ShowSkipped);
+    let Some(Modal::Text { content, .. }) = &clean.modal else {
+        panic!("expected a report");
+    };
+    assert_eq!(&**content, "The last load listed every kind.\n");
+
+    for screen in [HelpScreen::Trace, HelpScreen::UpgradeView] {
+        assert!(!PaletteAction::ShowSkipped.available_on(screen));
+    }
+    let mut trace = crate::app::tests::app();
+    trace.execute_palette_action(PaletteAction::ShowSkipped);
+    assert!(trace.modal.is_none());
+}
+
+#[test]
+fn expansion_survives_a_load_that_skipped_a_kind_and_is_pruned_after_a_clean_one() {
+    let mut app = managed_overview_app();
+    let generation = app.overview.as_ref().unwrap().generation;
+    let nodes = app.snapshot.as_ref().unwrap().nodes.clone();
+    let child = nodes
+        .iter()
+        .find(|n| n.identity.name == "role-deep")
+        .unwrap()
+        .identity
+        .clone();
+    app.collapsed.insert(child.clone());
+    app.overview.as_mut().unwrap().seen.insert(child.clone());
+    let partial = |reason: &str| {
+        let mut load = managed_load(false);
+        load.snapshot = Snapshot::project_forest(Vec::new()).unwrap_or(load.snapshot);
+        load.skipped = vec![skip("Gone", "g.io", reason)];
+        load
+    };
+    let mut load = partial("timed out after 15s");
+    let empty = overview_load(&[("old", "XDb", "db-1")]);
+    load.snapshot = empty.snapshot;
+    app.apply_overview(generation, Ok(load));
+    assert!(
+        app.collapsed.contains(&child),
+        "the manual collapse survives a partial load"
+    );
+    assert!(app.overview.as_ref().unwrap().seen.contains(&child));
+
+    let mut forbidden = overview_load(&[("old", "XDb", "db-1")]);
+    forbidden.skipped = vec![skip("Secret", "", "not readable")];
+    app.apply_overview(generation, Ok(forbidden));
+    assert!(
+        !app.collapsed.contains(&child),
+        "an unreadable kind is not a reason to keep state"
+    );
+    assert!(!app.overview.as_ref().unwrap().seen.contains(&child));
+
+    let mut again = overview_load(&[("old", "XDb", "db-1")]);
+    again.stale = vec![skip("Gone", "g.io", "boom")];
+    app.collapsed.insert(child.clone());
+    app.overview.as_mut().unwrap().seen.insert(child.clone());
+    app.apply_overview(generation, Ok(again));
+    assert!(
+        app.collapsed.contains(&child),
+        "stale kinds count as partial too"
+    );
+    app.apply_overview(generation, Ok(overview_load(&[("old", "XDb", "db-1")])));
+    assert!(!app.collapsed.contains(&child));
 }
 
 #[test]
@@ -12845,6 +13075,8 @@ fn overview_cells_show_namespace_composition_and_cap_long_composition_names() {
             groups: Vec::new(),
             total: 2,
             skipped: Vec::new(),
+            stale: Vec::new(),
+            retained: Default::default(),
         }),
     );
     let rendered = render_to_string(&app, 150, 30);
@@ -13148,6 +13380,8 @@ fn panel_health_and_paused_use_warning_tones_only_when_they_apply() {
             groups: Vec::new(),
             total: 1,
             skipped: Vec::new(),
+            stale: Vec::new(),
+            retained: Default::default(),
         }),
     );
     let rows = panel::overview_panel_rows(&app, Some(40));
@@ -13167,6 +13401,8 @@ fn panel_health_and_paused_use_warning_tones_only_when_they_apply() {
             groups: Vec::new(),
             total: 3,
             skipped: Vec::new(),
+            stale: Vec::new(),
+            retained: Default::default(),
         }),
     );
     let rows = panel::overview_panel_rows(&app, Some(40));
@@ -13565,6 +13801,47 @@ fn overview_enter_shows_problem_details_and_t_opens_the_trace_only_on_xr_rows() 
 }
 
 #[test]
+fn t_opens_the_trace_of_an_xr_that_has_no_composition_yet() {
+    let xr = |name: &str| {
+        serde_json::json!({
+            "apiVersion": "example.io/v1", "kind": "XDb",
+            "metadata": {"name": name, "uid": format!("{name}-uid")},
+            "spec": {"crossplane": {"resourceRefs": [
+                {"apiVersion": "m.io/v1", "kind": "Bucket", "name": "mr"}
+            ]}},
+        })
+    };
+    let managed = serde_json::json!({
+        "apiVersion": "m.io/v1", "kind": "Bucket",
+        "metadata": {"name": "mr", "uid": "mr-uid"},
+        "spec": {"compositionRef": {"name": "pretends"}},
+    });
+    let forest = crate::overview::build_forest(
+        vec![xr("unresolved")],
+        vec![managed],
+        &crate::overview::Scope::default(),
+    );
+    let mut app = overview_app();
+    let generation = app.overview.as_ref().unwrap().generation;
+    let mut load = overview_load(&[]);
+    load.snapshot = Snapshot::project_forest(forest.roots).unwrap();
+    app.apply_overview(generation, Ok(load));
+    app.collapsed.clear();
+    let counts = app.overview.as_ref().unwrap().counts;
+    assert_eq!((counts.xrs, counts.managed), (1, 1));
+    select_named(&mut app, "mr");
+    key(&mut app, KeyCode::Char('t'));
+    assert_eq!(app.status, screen::OVERVIEW_TRACE_HINT);
+    assert_eq!(app.screen, Screen::Overview);
+    select_named(&mut app, "unresolved");
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('t')),
+        UiAction::Refresh
+    ));
+    assert_eq!(app.screen, Screen::Trace);
+}
+
+#[test]
 fn overview_footer_drops_the_trace_hint_after_the_upgradable_hint() {
     let full = fit_hints(&overview_footer_groups(false), 400);
     assert!(full.contains("v:upgradable  t:trace"));
@@ -13747,6 +14024,8 @@ fn overview_decision_columns_stay_visible_when_objects_and_namespaces_are_long()
             groups: Vec::new(),
             total: 1,
             skipped: Vec::new(),
+            stale: Vec::new(),
+            retained: Default::default(),
         }),
     );
     key(&mut app, KeyCode::Char(' '));
@@ -13776,5 +14055,580 @@ fn overview_decision_columns_stay_visible_when_objects_and_namespaces_are_long()
         }
         let row = rendered.lines().find(|line| line.contains("…")).unwrap();
         assert!(row.contains("a-namespac…nty-cells"), "{row}");
+    }
+}
+
+#[tokio::test]
+async fn every_mutation_and_the_trace_are_refused_while_a_switch_is_pending() {
+    let refused = contexts::SWITCHING_STATUS;
+    for (code, modifiers) in [
+        (KeyCode::Char('p'), KeyModifiers::NONE),
+        (KeyCode::Char('f'), KeyModifiers::NONE),
+        (KeyCode::Char('u'), KeyModifiers::NONE),
+        (KeyCode::Char('t'), KeyModifiers::NONE),
+    ] {
+        let mut app = switching_app();
+        select_named(&mut app, "old");
+        let action = press_with(&mut app, code, modifiers);
+        assert!(matches!(action, UiAction::None), "{code:?}");
+        assert_eq!(app.status, refused, "{code:?}");
+        assert!(
+            app.modal.is_none() && app.screen == Screen::Overview,
+            "{code:?}"
+        );
+    }
+    for (code, modifiers) in [
+        (KeyCode::Char('d'), KeyModifiers::CONTROL),
+        (KeyCode::Char('x'), KeyModifiers::CONTROL),
+        (KeyCode::Char('p'), KeyModifiers::NONE),
+        (KeyCode::Char('f'), KeyModifiers::NONE),
+        (KeyCode::Char('e'), KeyModifiers::NONE),
+    ] {
+        let mut trace = app();
+        trace.connection.begin_switch("dev".into());
+        let action = press_with(&mut trace, code, modifiers);
+        assert!(matches!(action, UiAction::None), "{code:?}");
+        assert_eq!(trace.status, refused, "{code:?}");
+        assert!(trace.modal.is_none(), "{code:?}");
+    }
+    let mut upgrade = app_for_upgrades();
+    open_upgrade(&mut upgrade);
+    with_full_revisions(&mut upgrade);
+    upgrade.connection.begin_switch("dev".into());
+    key(&mut upgrade, KeyCode::Char('u'));
+    assert_eq!(upgrade.status, refused);
+    assert!(upgrade.modal.is_none());
+}
+
+#[tokio::test]
+async fn read_only_wording_wins_over_the_switching_wording() {
+    let mut app = switching_app();
+    app.config.read_only = true;
+    select_named(&mut app, "old");
+    key(&mut app, KeyCode::Char('p'));
+    assert_eq!(app.status, "Pausing is disabled in read-only mode");
+}
+
+#[tokio::test]
+async fn read_only_content_actions_still_work_while_switching() {
+    let mut app = switching_app();
+    select_named(&mut app, "old");
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('y')),
+        UiAction::Yaml(_)
+    ));
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('d')),
+        UiAction::Describe(_)
+    ));
+}
+
+#[tokio::test]
+async fn a_commit_off_the_overview_is_refused_and_touches_nothing() {
+    let mut app = switching_app();
+    select_named(&mut app, "old");
+    app.connection.pending = None;
+    app.connection.begin_switch("dev".into());
+    app.enter_trace("XDb/old".into(), None);
+    let content = app.connection.content;
+    let (screen, resource, stash) = (
+        app.screen,
+        app.resource.clone(),
+        app.overview.as_ref().unwrap().stash.is_some(),
+    );
+    assert!(stash);
+    assert!(!app.commit_context_switch());
+    assert_eq!((app.screen, app.resource.clone()), (screen, resource));
+    assert!(app.overview.as_ref().unwrap().stash.is_some());
+    assert_eq!(app.connection.content, content);
+    assert!(!app.connection.is_switching());
+    assert!(app.status.contains("abandoned"), "{}", app.status);
+    assert_ne!(app.cli.context.as_deref(), Some("dev"));
+}
+
+#[tokio::test]
+async fn choosing_the_current_context_cancels_a_pending_switch() {
+    let mut app = switching_app();
+    let stale = app.connection.epoch;
+    app.open_context_picker_with(context_entries(), Some("prod".into()));
+    key(&mut app, KeyCode::Down);
+    assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
+    assert_eq!(app.status, "Switch cancelled");
+    assert!(!app.connection.is_switching());
+    assert_ne!(app.connection.epoch, stale);
+    assert_eq!(
+        app.connection.classify(stale, true),
+        contexts::ConnectionEvent::Stale
+    );
+    assert!(app.kubernetes.is_some());
+}
+
+#[tokio::test]
+async fn choosing_the_current_context_with_a_client_stays_a_no_op() {
+    let mut app = connected_overview_app();
+    app.kubernetes = Some(fake_kubernetes());
+    let epoch = app.connection.epoch;
+    assert!(matches!(
+        app.begin_context_switch("prod", Some("prod")),
+        UiAction::None
+    ));
+    assert_eq!(app.connection.epoch, epoch);
+    assert!(app.status.is_empty());
+}
+
+fn failed_connect_app() -> App {
+    let mut app = connected_overview_app();
+    app.connection.initial_done = true;
+    app.apply_connect_failure("connection refused");
+    app
+}
+
+#[test]
+fn a_failed_connect_says_how_to_retry_and_leaves_nothing_loading() {
+    let mut app = overview_app();
+    app.loading = true;
+    app.connection.initial_done = true;
+    app.apply_connect_failure("connection refused");
+    assert_eq!(
+        app.status,
+        "Not connected: connection refused. Press r to retry."
+    );
+    assert!(!app.loading);
+    assert!(app.begin_overview_refresh().is_none());
+    assert!(
+        !app.loading,
+        "a refresh without a client must not stick loading"
+    );
+    assert!(!app.overview.as_ref().unwrap().pending);
+    assert_eq!(
+        app.status,
+        "Not connected: connection refused. Press r to retry."
+    );
+}
+
+#[test]
+fn the_panel_says_not_connected_after_a_failed_connect() {
+    let mut app = overview_app();
+    app.snapshot = None;
+    assert_eq!(
+        panel_lines(&app, Some(80))[0].1.as_deref(),
+        Some("Resources loading...")
+    );
+    app.connection.initial_done = true;
+    assert_eq!(
+        panel_lines(&app, Some(80))[0].1.as_deref(),
+        Some("Resources not connected")
+    );
+}
+
+#[test]
+fn a_connect_that_has_not_finished_still_shows_loading() {
+    let mut app = overview_app();
+    assert!(app.begin_overview_refresh().is_none());
+    assert!(app.loading && app.overview.as_ref().unwrap().pending);
+}
+
+#[test]
+fn r_reconnects_when_the_overview_has_no_client() {
+    let mut app = failed_connect_app();
+    let UiAction::Reconnect { epoch, context } = key(&mut app, KeyCode::Char('r')) else {
+        panic!("expected a reconnect");
+    };
+    assert_eq!(epoch, app.connection.epoch);
+    assert_eq!(context, None);
+    assert!(app.status.starts_with("Connecting to "), "{}", app.status);
+    assert!(app.loading && app.overview.as_ref().unwrap().pending);
+    assert!(!app.connection.initial_done);
+    assert_eq!(
+        app.connection.classify(epoch, false),
+        contexts::ConnectionEvent::Initial
+    );
+}
+
+#[test]
+fn r_still_refreshes_while_the_first_connect_is_running() {
+    let mut app = overview_app();
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('r')),
+        UiAction::Refresh
+    ));
+}
+
+#[test]
+fn choosing_the_current_context_without_a_client_reconnects_to_it() {
+    let mut app = failed_connect_app();
+    app.open_context_picker_with(context_entries(), Some("prod".into()));
+    key(&mut app, KeyCode::Down);
+    let UiAction::Reconnect { epoch, context } = key(&mut app, KeyCode::Enter) else {
+        panic!("expected a reconnect");
+    };
+    assert_eq!(context.as_deref(), Some("prod"));
+    assert_eq!(app.status, "Connecting to prod...");
+    assert_eq!(epoch, app.connection.epoch);
+    assert!(!app.connection.is_switching());
+}
+
+#[test]
+fn a_stale_failed_connect_does_not_land_after_a_reconnect() {
+    let mut app = failed_connect_app();
+    let UiAction::Reconnect { epoch, .. } = app.refresh_or_reconnect() else {
+        panic!("expected a reconnect");
+    };
+    assert_eq!(
+        app.connection.classify(0, false),
+        contexts::ConnectionEvent::Stale
+    );
+    assert_eq!(
+        app.connection.classify(epoch, false),
+        contexts::ConnectionEvent::Initial
+    );
+}
+
+fn hanging_kubernetes() -> Arc<Kubernetes> {
+    Kubernetes::for_tests(
+        crate::kubernetes::fake::FakeApi::new(|_, _| crate::kubernetes::fake::Reply::Hang).client(),
+        "prod",
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn revision_discovery_that_hangs_times_out_and_releases_its_flag() {
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+    let mut app = overview_app();
+    app.kubernetes = Some(hanging_kubernetes());
+    runtime::start_revision_discovery(&mut app, &sender);
+    assert!(app.revisions.is_refreshing());
+    let Some(AppEvent::RevisionsLoaded { generation, result }) = receiver.recv().await else {
+        panic!("expected the discovery result");
+    };
+    let error = result.clone().unwrap_err();
+    assert!(error.contains("timed out after 15s"), "{error}");
+    app.apply_revisions(generation, result);
+    assert!(!app.revisions.is_refreshing());
+    assert!(app.status.contains("timed out after 15s"), "{}", app.status);
+}
+
+#[tokio::test(start_paused = true)]
+async fn settle_refreshes_skip_revision_discovery_and_regular_ones_start_it() {
+    let (sender, _receiver) = tokio::sync::mpsc::channel(8);
+    let mut settled = overview_app();
+    settled.kubernetes = Some(hanging_kubernetes());
+    runtime::request_overview_refresh(&mut settled, &sender, runtime::OverviewRefresh::Settle);
+    assert!(settled.overview.as_ref().unwrap().in_flight());
+    assert!(!settled.revisions.is_refreshing());
+
+    let mut regular = overview_app();
+    regular.kubernetes = Some(hanging_kubernetes());
+    runtime::request_overview_refresh(&mut regular, &sender, runtime::OverviewRefresh::Regular);
+    assert!(regular.overview.as_ref().unwrap().in_flight());
+    assert!(regular.revisions.is_refreshing());
+}
+
+#[tokio::test(start_paused = true)]
+async fn opening_a_trace_aborts_the_running_load_and_returning_refreshes_at_once() {
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+    let mut app = overview_app();
+    app.kubernetes = Some(hanging_kubernetes());
+    runtime::request_overview_refresh(&mut app, &sender, runtime::OverviewRefresh::Regular);
+    assert!(app.overview.as_ref().unwrap().in_flight());
+    select_named(&mut app, "old");
+    app.enter_trace("XDb/old".into(), None);
+    assert!(
+        !app.overview.as_ref().unwrap().in_flight(),
+        "the aborted load no longer holds the slot"
+    );
+    assert!(matches!(app.return_to_overview(), UiAction::LeaveTrace));
+    runtime::request_overview_refresh(&mut app, &sender, runtime::OverviewRefresh::Regular);
+    assert!(app.overview.as_ref().unwrap().in_flight());
+    assert!(app.loading);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    while let Ok(event) = receiver.try_recv() {
+        if let AppEvent::OverviewLoaded { generation, .. } = event {
+            assert_eq!(generation, app.overview.as_ref().unwrap().generation);
+        }
+    }
+}
+
+fn hidden_marks_app() -> App {
+    let mut app = overview_app();
+    key(&mut app, KeyCode::Char('a'));
+    assert_eq!(app.marked.len(), 2);
+    app.filter = "old".into();
+    app
+}
+
+fn confirm_modal(app: &App) -> (usize, usize) {
+    let Some(Modal::HiddenMarks { bulk, hidden }) = &app.modal else {
+        panic!(
+            "expected the hidden-marks confirmation, got {:?}",
+            app.modal.is_some()
+        );
+    };
+    (*hidden, bulk.total())
+}
+
+#[test]
+fn p_and_f_ask_before_changing_marked_resources_the_view_hides() {
+    let mut app = hidden_marks_app();
+    assert!(matches!(key(&mut app, KeyCode::Char('f')), UiAction::None));
+    assert_eq!(confirm_modal(&app), (1, 2));
+    let shown = render_to_string(&app, 100, 30);
+    assert!(
+        shown.contains("1 of 2 marked resources is hidden. Apply to all 2?"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Enter:apply") && shown.contains("Esc:cancel"),
+        "{shown}"
+    );
+    let UiAction::Reconcile(targets) = key(&mut app, KeyCode::Enter) else {
+        panic!("Enter applies to every marked resource");
+    };
+    assert_eq!(targets.len(), 2);
+    assert!(app.modal.is_none());
+
+    key(&mut app, KeyCode::Char('f'));
+    assert!(matches!(key(&mut app, KeyCode::Esc), UiAction::None));
+    assert!(app.modal.is_none() && app.marked.len() == 2);
+
+    let UiAction::None = key(&mut app, KeyCode::Char('p')) else {
+        panic!("pause asks first too");
+    };
+    assert_eq!(confirm_modal(&app), (1, 2));
+    let UiAction::SetPaused(targets, true) = key(&mut app, KeyCode::Enter) else {
+        panic!("every target is unpaused, so confirming pauses them");
+    };
+    assert_eq!(targets.len(), 2);
+}
+
+#[test]
+fn a_confirmed_pause_over_a_mix_still_asks_which_way() {
+    let mut app = hidden_marks_app();
+    let identity = app.snapshot.as_ref().unwrap().nodes[1].identity.clone();
+    let mut snapshot = (**app.snapshot.as_ref().unwrap()).clone();
+    let index = snapshot.by_identity[&identity];
+    let mut nodes = snapshot.nodes.to_vec();
+    nodes[index].paused = true;
+    snapshot.nodes = nodes.into();
+    app.snapshot = Some(Arc::new(snapshot));
+    key(&mut app, KeyCode::Char('p'));
+    assert_eq!(confirm_modal(&app), (1, 2));
+    key(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::PauseChoice { paused: 1, .. })
+    ));
+}
+
+#[test]
+fn rows_under_a_collapsed_header_count_as_hidden() {
+    let mut app = overview_app();
+    key(&mut app, KeyCode::Char('a'));
+    let header = app.snapshot.as_ref().unwrap().nodes[0].identity.clone();
+    app.collapsed.insert(header);
+    key(&mut app, KeyCode::Char('f'));
+    let (hidden, total) = confirm_modal(&app);
+    assert!(hidden >= 1 && hidden <= total, "{hidden} of {total}");
+}
+
+#[test]
+fn no_confirmation_when_everything_marked_is_visible_or_nothing_is_marked() {
+    let mut app = overview_app();
+    key(&mut app, KeyCode::Char('a'));
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('f')),
+        UiAction::Reconcile(_)
+    ));
+    assert!(app.modal.is_none());
+
+    let mut single = overview_app();
+    select_named(&mut single, "old");
+    single.filter = "zzz-nothing".into();
+    assert!(single.marked.is_empty());
+    assert!(matches!(
+        key(&mut single, KeyCode::Char('f')),
+        UiAction::None
+    ));
+    assert!(
+        single.modal.is_none(),
+        "a lone highlighted resource never asks"
+    );
+
+    let mut highlighted = overview_app();
+    select_named(&mut highlighted, "old");
+    assert!(matches!(
+        key(&mut highlighted, KeyCode::Char('f')),
+        UiAction::Reconcile(_)
+    ));
+    assert!(matches!(
+        key(&mut highlighted, KeyCode::Char('p')),
+        UiAction::SetPaused(_, true)
+    ));
+}
+
+#[test]
+fn read_only_refuses_before_the_confirmation_is_offered() {
+    let mut app = hidden_marks_app();
+    app.config.read_only = true;
+    key(&mut app, KeyCode::Char('f'));
+    assert!(app.modal.is_none() && app.status.contains("read-only"));
+}
+
+#[test]
+fn the_hidden_marks_modal_does_not_use_the_destructive_border() {
+    let mut app = hidden_marks_app();
+    key(&mut app, KeyCode::Char('p'));
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let corner = buffer.cell((20, 11)).unwrap();
+    assert_eq!(corner.symbol(), "╭");
+    assert_ne!(corner.fg, app.theme.palette.red());
+    assert_eq!(Some(corner.fg), app.theme.border().fg);
+}
+
+#[test]
+fn the_hidden_marks_modal_uses_the_singular_for_exactly_one() {
+    let mut app = overview_app();
+    select_named(&mut app, "old");
+    key(&mut app, KeyCode::Char(' '));
+    app.filter = "zzz".into();
+    key(&mut app, KeyCode::Char('f'));
+    assert_eq!(confirm_modal(&app), (1, 1));
+    assert!(
+        render_to_string(&app, 100, 30)
+            .contains("1 of 1 marked resource is hidden. Apply to all 1?")
+    );
+}
+
+mod retained_loads {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::kubernetes::fake::{FakeApi, Reply};
+    use crate::overview::{Retained, Scope};
+    use serde_json::json;
+
+    fn cluster(bucket_hangs: Arc<AtomicBool>, xr_references_bucket: Arc<AtomicBool>) -> FakeApi {
+        let discovery = json!({"kind": "APIGroupDiscoveryList", "items": [
+            {"metadata": {"name": "x.io"}, "versions": [{"version": "v1", "resources": [
+                {"resource": "tops", "responseKind": {"kind": "Top"}, "scope": "Namespaced",
+                 "categories": ["composite"]}]}]},
+            {"metadata": {"name": "m.io"}, "versions": [{"version": "v1", "resources": [
+                {"resource": "buckets", "responseKind": {"kind": "Bucket"}, "scope": "Namespaced"}]}]},
+        ]});
+        FakeApi::new(move |uri, _| match uri.path() {
+            "/apis" => Reply::Json(200, discovery.clone()),
+            "/apis/x.io/v1/tops" => {
+                let refs = if xr_references_bucket.load(Ordering::SeqCst) {
+                    json!([{"apiVersion": "m.io/v1", "kind": "Bucket", "name": "b", "namespace": "ns"}])
+                } else {
+                    json!([])
+                };
+                Reply::Json(
+                    200,
+                    json!({"apiVersion": "x.io/v1", "kind": "TopList", "metadata": {}, "items": [{
+                        "metadata": {"name": "t", "namespace": "ns", "uid": "t-uid"},
+                        "spec": {"compositionRef": {"name": "c"}, "crossplane": {"resourceRefs": refs}},
+                        "status": {"conditions": [
+                            {"type": "Ready", "status": "True"}, {"type": "Synced", "status": "True"}]},
+                    }]}),
+                )
+            }
+            "/apis/m.io/v1/buckets" if bucket_hangs.load(Ordering::SeqCst) => Reply::Hang,
+            "/apis/m.io/v1/buckets" => Reply::Json(
+                200,
+                json!({"apiVersion": "m.io/v1", "kind": "BucketList", "metadata": {}, "items": [{
+                    "metadata": {"name": "b", "namespace": "ns", "uid": "b-uid"},
+                    "status": {"conditions": [
+                        {"type": "Ready", "status": "True"}, {"type": "Synced", "status": "True"}]},
+                }]}),
+            ),
+            _ => Reply::Json(404, json!({})),
+        })
+    }
+
+    fn names(load: &OverviewLoad) -> Vec<String> {
+        load.snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.role == crate::model::NodeRole::Resource)
+            .map(|node| node.identity.name.clone())
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kind_that_times_out_shows_its_previous_objects_as_stale_and_a_dropped_ref_prunes_them()
+     {
+        let hangs = Arc::new(AtomicBool::new(false));
+        let referenced = Arc::new(AtomicBool::new(true));
+        let kubernetes =
+            Kubernetes::for_tests(cluster(hangs.clone(), referenced.clone()).client(), "c");
+
+        let first = runtime::load_overview(&kubernetes, Scope::default(), Retained::new())
+            .await
+            .unwrap();
+        assert_eq!(names(&first), ["t", "b"]);
+        assert!(first.skipped.is_empty() && first.stale.is_empty());
+        assert!(
+            first
+                .retained
+                .contains_key(&("m.io".to_owned(), "Bucket".to_owned()))
+        );
+        assert!(
+            first
+                .retained
+                .contains_key(&("x.io".to_owned(), "Top".to_owned()))
+        );
+
+        hangs.store(true, Ordering::SeqCst);
+        let second = runtime::load_overview(&kubernetes, Scope::default(), first.retained.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            names(&second),
+            ["t", "b"],
+            "the previous bucket is still shown"
+        );
+        assert!(second.skipped.is_empty());
+        let [stale] = second.stale.as_slice() else {
+            panic!("{:?}", second.stale);
+        };
+        assert_eq!(
+            (stale.kind.as_str(), stale.reason.as_str()),
+            ("Bucket", "timed out after 15s")
+        );
+        assert!(
+            second
+                .retained
+                .contains_key(&("m.io".to_owned(), "Bucket".to_owned()))
+        );
+
+        let cold = runtime::load_overview(&kubernetes, Scope::default(), Retained::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            names(&cold),
+            ["t"],
+            "with nothing retained the kind is simply missing"
+        );
+        assert_eq!(cold.skipped.len(), 1);
+        assert!(cold.stale.is_empty());
+
+        referenced.store(false, Ordering::SeqCst);
+        hangs.store(false, Ordering::SeqCst);
+        let pruned = runtime::load_overview(&kubernetes, Scope::default(), second.retained)
+            .await
+            .unwrap();
+        assert!(
+            !pruned
+                .retained
+                .contains_key(&("m.io".to_owned(), "Bucket".to_owned()))
+        );
+        assert!(
+            pruned
+                .retained
+                .contains_key(&("x.io".to_owned(), "Top".to_owned()))
+        );
     }
 }
