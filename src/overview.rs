@@ -47,6 +47,138 @@ pub fn select_xr_types(resources: impl IntoIterator<Item = DiscoveredResource>) 
     selected.into_values().collect()
 }
 
+/// A kind the cluster serves, with what listing it needs. Managed resource kinds use the
+/// same shape as composite types.
+pub type ManagedKind = XrType;
+
+/// Every named-group resource type the cluster serves, from the same discovery response
+/// that finds the composite types. The first version listed for a kind is its preferred one.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Catalog {
+    kinds: BTreeMap<(String, String), ManagedKind>,
+}
+
+impl Catalog {
+    pub fn from_resources(resources: &[DiscoveredResource]) -> Self {
+        let mut kinds = BTreeMap::new();
+        for resource in resources {
+            if resource.group.is_empty() || resource.plural.contains('/') {
+                continue;
+            }
+            kinds
+                .entry((resource.group.clone(), resource.kind.clone()))
+                .or_insert_with(|| ManagedKind {
+                    group: resource.group.clone(),
+                    version: resource.version.clone(),
+                    kind: resource.kind.clone(),
+                    plural: resource.plural.clone(),
+                    namespaced: resource.namespaced,
+                });
+        }
+        Self { kinds }
+    }
+
+    pub fn get(&self, group: &str, kind: &str) -> Option<&ManagedKind> {
+        self.kinds.get(&(group.to_owned(), kind.to_owned()))
+    }
+
+    pub fn len(&self) -> usize {
+        self.kinds.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.kinds.is_empty()
+    }
+}
+
+/// The result of one aggregated discovery request.
+#[derive(Clone, Debug, Default)]
+pub struct OverviewDiscovery {
+    pub xr_types: Vec<XrType>,
+    pub catalog: Catalog,
+}
+
+impl OverviewDiscovery {
+    pub fn from_resources(resources: Vec<DiscoveredResource>) -> Self {
+        let catalog = Catalog::from_resources(&resources);
+        Self {
+            xr_types: select_xr_types(resources),
+            catalog,
+        }
+    }
+}
+
+/// Kinds that composites reference but that are not managed resources: usages only record
+/// that one resource depends on another.
+const EXCLUDED_MANAGED_KINDS: [&str; 2] = ["Usage", "ClusterUsage"];
+
+fn api_group(api_version: &str) -> &str {
+    api_version.split_once('/').map_or("", |(group, _)| group)
+}
+
+/// The distinct kinds referenced from the composites' `spec.crossplane.resourceRefs` that
+/// are worth listing, resolved through `catalog`. `Usage` and `ClusterUsage` and the
+/// composite types themselves are left out, and a kind the cluster does not serve is
+/// reported as skipped. Both lists are sorted by kind, then group.
+pub fn managed_kinds(
+    xrs: &[Value],
+    xr_types: &[XrType],
+    catalog: &Catalog,
+) -> (Vec<ManagedKind>, Vec<SkippedType>) {
+    let composite: BTreeSet<(&str, &str)> = xr_types
+        .iter()
+        .map(|ty| (ty.group.as_str(), ty.kind.as_str()))
+        .collect();
+    let mut referenced = BTreeSet::new();
+    for xr in xrs {
+        for reference in xr
+            .pointer("/spec/crossplane/resourceRefs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (Some(api_version), Some(kind)) = (
+                reference.get("apiVersion").and_then(Value::as_str),
+                reference.get("kind").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            if kind.is_empty() || EXCLUDED_MANAGED_KINDS.contains(&kind) {
+                continue;
+            }
+            let group = api_group(api_version);
+            if !composite.contains(&(group, kind)) {
+                referenced.insert((kind.to_owned(), group.to_owned()));
+            }
+        }
+    }
+    let mut kinds = Vec::new();
+    let mut skipped = Vec::new();
+    for (kind, group) in referenced {
+        match catalog.get(&group, &kind) {
+            Some(found) => kinds.push(found.clone()),
+            None => {
+                let reason = if group.is_empty() {
+                    "core group kinds are not listed"
+                } else {
+                    "kind not served"
+                };
+                skipped.push(SkippedType {
+                    kind,
+                    group,
+                    reason: reason.into(),
+                });
+            }
+        }
+    }
+    (kinds, skipped)
+}
+
+/// Label selector for managed resource lists. Crossplane puts this label on every composed
+/// resource, and on the live cluster used to design the overview the selected lists held
+/// exactly the objects that XRs reference, with about 70% of the objects.
+pub const MANAGED_LABEL_SELECTOR: Option<&str> = Some("crossplane.io/composite");
+
 /// Upper bound on in-flight list requests while fetching every XR type.
 pub const OVERVIEW_CONCURRENCY: usize = 8;
 pub const OVERVIEW_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -151,6 +283,8 @@ pub struct Forest {
     pub roots: Vec<TraceNode>,
     /// Distinct valid XR objects in the input, counted before scope filtering.
     pub total: usize,
+    /// Distinct managed resources placed under an XR, counted before scope filtering.
+    pub managed: usize,
 }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -189,35 +323,63 @@ fn object_key(object: &Value) -> Option<Key> {
     )
 }
 
-fn ref_key(reference: &Value, parent_namespace: Option<&str>) -> Option<Key> {
-    key_of(
-        reference.get("apiVersion").and_then(Value::as_str),
-        reference.get("kind").and_then(Value::as_str),
-        reference
-            .get("namespace")
-            .and_then(Value::as_str)
-            .or(parent_namespace),
-        reference.get("name").and_then(Value::as_str),
-    )
+/// The keys a reference can mean, most specific first. A namespace on the reference is
+/// exact. Without one the parent's namespace is tried, then no namespace at all, because a
+/// cluster-scoped kind has none and a namespace must never be invented for it.
+fn ref_keys(reference: &Value, parent_namespace: Option<&str>) -> Vec<Key> {
+    let build = |namespace: Option<&str>| {
+        key_of(
+            reference.get("apiVersion").and_then(Value::as_str),
+            reference.get("kind").and_then(Value::as_str),
+            namespace,
+            reference.get("name").and_then(Value::as_str),
+        )
+    };
+    let explicit = reference
+        .get("namespace")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    match explicit {
+        Some(namespace) => build(Some(namespace)).into_iter().collect(),
+        None => [parent_namespace, None]
+            .into_iter()
+            .filter_map(build)
+            .collect(),
+    }
 }
 
-/// Links XR objects through `spec.crossplane.resourceRefs` into a forest in which every
+/// Links objects through `spec.crossplane.resourceRefs` into a forest in which every
 /// object appears exactly once. Cycles and multi-parent nodes are broken deterministically.
-pub fn build_forest(objects: Vec<Value>, scope: &Scope) -> Forest {
+///
+/// Only XRs start a tree and only XRs contribute edges. A managed resource appears only
+/// under the XR that references it, so one nobody references is dropped. Children keep the
+/// order of the parent's `resourceRefs`, so nested XRs and managed resources interleave as
+/// Crossplane lists them. An XR and a managed resource with the same key resolve to the XR.
+pub fn build_forest(xrs: Vec<Value>, managed: Vec<Value>, scope: &Scope) -> Forest {
     let mut by_key = BTreeMap::new();
-    for object in objects {
-        if let Some(key) = object_key(&object) {
-            by_key.entry(key).or_insert(object);
+    for (is_xr, objects) in [(true, xrs), (false, managed)] {
+        for object in objects {
+            if let Some(key) = object_key(&object) {
+                by_key.entry(key).or_insert((object, is_xr));
+            }
         }
     }
 
     let keys: Vec<Key> = by_key.keys().cloned().collect();
     let index: BTreeMap<&Key, usize> = keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
-    let mut objects: Vec<Option<Value>> = by_key.into_values().map(Some).collect();
+    let (objects, is_xr): (Vec<Option<Value>>, Vec<bool>) = by_key
+        .into_values()
+        .map(|(object, is_xr)| (Some(object), is_xr))
+        .unzip();
+    let total = is_xr.iter().filter(|is_xr| **is_xr).count();
 
     let mut edges: Vec<Vec<usize>> = Vec::with_capacity(objects.len());
     let mut referenced = BTreeSet::new();
     for (parent, object) in objects.iter().enumerate() {
+        if !is_xr[parent] {
+            edges.push(Vec::new());
+            continue;
+        }
         let object = object.as_ref().expect("objects are taken only after edges");
         let namespace = keys[parent].namespace.as_deref();
         let targets: Vec<usize> = object
@@ -225,18 +387,23 @@ pub fn build_forest(objects: Vec<Value>, scope: &Scope) -> Forest {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|reference| ref_key(reference, namespace))
-            .filter_map(|key| index.get(&key).copied())
+            .filter_map(|reference| {
+                ref_keys(reference, namespace)
+                    .iter()
+                    .find_map(|key| index.get(key).copied())
+            })
             .filter(|&child| child != parent)
             .collect();
         referenced.extend(targets.iter().copied());
         edges.push(targets);
     }
 
-    let seeds: Vec<usize> = (0..keys.len())
+    let composites = || (0..keys.len()).filter(|&node| is_xr[node]);
+    let seeds: Vec<usize> = composites()
         .filter(|node| !referenced.contains(node))
-        .chain(0..keys.len())
+        .chain(composites())
         .collect();
+    let mut objects = objects;
     let mut placed = vec![false; keys.len()];
     let mut order = Vec::with_capacity(keys.len());
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); keys.len()];
@@ -257,6 +424,7 @@ pub fn build_forest(objects: Vec<Value>, scope: &Scope) -> Forest {
             }
         }
     }
+    let managed = order.iter().filter(|&&node| !is_xr[node]).count();
 
     // A child is always placed after its parent, so reverse placement order builds bottom-up.
     let mut built: Vec<Option<TraceNode>> = (0..keys.len()).map(|_| None).collect();
@@ -288,7 +456,8 @@ pub fn build_forest(objects: Vec<Value>, scope: &Scope) -> Forest {
 
     Forest {
         roots: roots.into_iter().map(|(_, node)| node).collect(),
-        total: keys.len(),
+        total,
+        managed,
     }
 }
 
@@ -300,6 +469,10 @@ mod tests {
 
     use super::*;
     use crate::model::Snapshot;
+
+    fn build(objects: Vec<Value>, scope: &Scope) -> Forest {
+        build_forest(objects, Vec::new(), scope)
+    }
 
     fn resource(group: &str, kind: &str, version: &str, categories: &[&str]) -> DiscoveredResource {
         DiscoveredResource {
@@ -393,7 +566,7 @@ mod tests {
 
     #[test]
     fn simple_tree() {
-        let forest = build_forest(
+        let forest = build(
             vec![
                 xr("a.io", "Child", Some("ns"), "c2", &[]),
                 xr(
@@ -417,7 +590,7 @@ mod tests {
 
     #[test]
     fn refs_inherit_parent_namespace() {
-        let forest = build_forest(
+        let forest = build(
             vec![
                 xr(
                     "a.io",
@@ -439,7 +612,7 @@ mod tests {
 
     #[test]
     fn unlisted_refs_are_ignored() {
-        let forest = build_forest(
+        let forest = build(
             vec![xr(
                 "a.io",
                 "Root",
@@ -456,7 +629,7 @@ mod tests {
     #[test]
     fn two_parents_attach_under_first() {
         let child = reference("a.io", "Child", None, "c");
-        let forest = build_forest(
+        let forest = build(
             vec![
                 xr("a.io", "Root", None, "p2", std::slice::from_ref(&child)),
                 xr("a.io", "Root", None, "p1", std::slice::from_ref(&child)),
@@ -472,7 +645,7 @@ mod tests {
 
     #[test]
     fn pure_cycle_yields_one_root() {
-        let forest = build_forest(
+        let forest = build(
             vec![
                 xr("a.io", "X", None, "b", &[reference("a.io", "X", None, "a")]),
                 xr("a.io", "X", None, "a", &[reference("a.io", "X", None, "b")]),
@@ -487,7 +660,7 @@ mod tests {
 
     #[test]
     fn cycle_hanging_off_root() {
-        let forest = build_forest(
+        let forest = build(
             vec![
                 xr(
                     "a.io",
@@ -510,7 +683,7 @@ mod tests {
 
     #[test]
     fn scope_drops_roots_but_keeps_nested_groups() {
-        let forest = build_forest(
+        let forest = build(
             vec![
                 xr(
                     "keep.io",
@@ -544,14 +717,14 @@ mod tests {
         first["marker"] = json!(1);
         let mut second = xr("a.io", "Root", None, "r", &[]);
         second["marker"] = json!(2);
-        let forest = build_forest(vec![first, second], &Scope::default());
+        let forest = build(vec![first, second], &Scope::default());
         assert_eq!(forest.total, 1);
         assert_eq!(forest.roots[0].object["marker"], 1);
     }
 
     #[test]
     fn malformed_objects_are_skipped() {
-        let forest = build_forest(
+        let forest = build(
             vec![
                 json!(null),
                 json!({ "kind": "X", "metadata": { "name": "a" } }),
@@ -570,7 +743,7 @@ mod tests {
 
     #[test]
     fn roots_sort_case_insensitively_by_kind_then_group() {
-        let forest = build_forest(
+        let forest = build(
             vec![
                 xr("b.io", "alpha", None, "x", &[]),
                 xr("a.io", "Beta", None, "x", &[]),
@@ -589,7 +762,7 @@ mod tests {
     #[test]
     fn projects_without_duplicate_identity() {
         let child = reference("a.io", "X", None, "c");
-        let forest = build_forest(
+        let forest = build(
             vec![
                 xr("a.io", "X", None, "p", std::slice::from_ref(&child)),
                 xr(
@@ -679,6 +852,226 @@ mod tests {
         assert_eq!(found[0].categories, ["composite"]);
         assert!(!found[2].namespaced);
         assert!(found[2].categories.is_empty());
+    }
+
+    fn mr(group: &str, kind: &str, namespace: Option<&str>, name: &str) -> Value {
+        let mut metadata = json!({ "name": name });
+        if let Some(namespace) = namespace {
+            metadata["namespace"] = json!(namespace);
+        }
+        json!({ "apiVersion": format!("{group}/v1"), "kind": kind, "metadata": metadata })
+    }
+
+    fn xr_type(group: &str, kind: &str) -> XrType {
+        XrType {
+            group: group.into(),
+            version: "v1".into(),
+            kind: kind.into(),
+            plural: format!("{}s", kind.to_lowercase()),
+            namespaced: true,
+        }
+    }
+
+    #[test]
+    fn catalog_keeps_the_first_version_and_skips_subresources_and_core() {
+        let catalog = Catalog::from_resources(&parse_aggregated_discovery(&discovery_fixture()));
+        assert_eq!(catalog.len(), 2);
+        let bucket = catalog.get("example.org", "Bucket").unwrap();
+        assert_eq!(
+            (bucket.version.as_str(), bucket.plural.as_str()),
+            ("v1", "buckets")
+        );
+        assert!(bucket.namespaced);
+        let thing = catalog.get("other.io", "Thing").unwrap();
+        assert!(!thing.namespaced);
+        assert!(catalog.get("example.org", "Missing").is_none());
+        assert!(!catalog.is_empty());
+    }
+
+    #[test]
+    fn one_discovery_response_yields_both_xr_types_and_the_catalog() {
+        let found =
+            OverviewDiscovery::from_resources(parse_aggregated_discovery(&discovery_fixture()));
+        assert_eq!(found.xr_types.len(), 1);
+        assert_eq!(found.catalog.len(), 2);
+    }
+
+    #[test]
+    fn managed_kinds_skip_usages_and_composite_types_and_report_unserved_kinds() {
+        let xrs = vec![xr(
+            "a.io",
+            "Root",
+            Some("ns"),
+            "r",
+            &[
+                reference("a.io", "Nested", None, "n"),
+                reference("mr.io", "Bucket", None, "b1"),
+                reference("mr.io", "Bucket", None, "b2"),
+                reference("mr.io", "Role", None, "r1"),
+                reference("protection.crossplane.io", "Usage", None, "u"),
+                reference("protection.crossplane.io", "ClusterUsage", None, "cu"),
+                reference("gone.io", "Vanished", None, "v"),
+                reference("", "Secret", None, "s"),
+                json!({"kind": "NoVersion", "name": "x"}),
+            ],
+        )];
+        let catalog = Catalog::from_resources(&[
+            resource("mr.io", "Bucket", "v1", &["managed"]),
+            resource("mr.io", "Role", "v1", &[]),
+            resource("a.io", "Nested", "v1", &["composite"]),
+            resource("protection.crossplane.io", "Usage", "v1", &[]),
+        ]);
+        let (kinds, skipped) = managed_kinds(&xrs, &[xr_type("a.io", "Nested")], &catalog);
+        let got: Vec<_> = kinds
+            .iter()
+            .map(|k| (k.group.as_str(), k.kind.as_str()))
+            .collect();
+        assert_eq!(got, [("mr.io", "Bucket"), ("mr.io", "Role")]);
+        let skipped: Vec<_> = skipped
+            .iter()
+            .map(|s| (s.kind.as_str(), s.group.as_str(), s.reason.as_str()))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                ("Secret", "", "core group kinds are not listed"),
+                ("Vanished", "gone.io", "kind not served"),
+            ]
+        );
+    }
+
+    #[test]
+    fn managed_resources_hang_under_their_xr_in_reference_order() {
+        let forest = build_forest(
+            vec![
+                xr(
+                    "a.io",
+                    "Root",
+                    Some("ns"),
+                    "r",
+                    &[
+                        reference("mr.io", "Bucket", None, "b"),
+                        reference("a.io", "Nested", None, "n"),
+                        reference("mr.io", "Role", None, "role"),
+                    ],
+                ),
+                xr(
+                    "a.io",
+                    "Nested",
+                    Some("ns"),
+                    "n",
+                    &[reference("mr.io", "Bucket", None, "inner")],
+                ),
+            ],
+            vec![
+                mr("mr.io", "Role", None, "role"),
+                mr("mr.io", "Bucket", Some("ns"), "b"),
+                mr("mr.io", "Bucket", Some("ns"), "inner"),
+            ],
+            &Scope::default(),
+        );
+        assert_eq!((forest.total, forest.managed), (2, 3));
+        assert_eq!(names(&forest.roots), ["r"]);
+        assert_eq!(names(&forest.roots[0].children), ["b", "n", "role"]);
+        assert_eq!(names(&forest.roots[0].children[1].children), ["inner"]);
+        assert_unique(&forest);
+    }
+
+    #[test]
+    fn managed_refs_resolve_namespaced_and_cluster_scoped_kinds_without_inventing_a_namespace() {
+        let forest = build_forest(
+            vec![xr(
+                "a.io",
+                "Root",
+                Some("ns"),
+                "r",
+                &[
+                    reference("mr.io", "Namespaced", None, "same"),
+                    reference("mr.io", "Cluster", None, "global"),
+                    reference("mr.io", "Namespaced", Some("elsewhere"), "away"),
+                ],
+            )],
+            vec![
+                mr("mr.io", "Namespaced", Some("ns"), "same"),
+                mr("mr.io", "Namespaced", Some("other"), "same"),
+                mr("mr.io", "Cluster", None, "global"),
+                mr("mr.io", "Namespaced", Some("elsewhere"), "away"),
+            ],
+            &Scope::default(),
+        );
+        let children = &forest.roots[0].children;
+        assert_eq!(names(children), ["same", "global", "away"]);
+        assert_eq!(children[0].object["metadata"]["namespace"], "ns");
+        assert!(children[1].object["metadata"].get("namespace").is_none());
+        assert_eq!(children[2].object["metadata"]["namespace"], "elsewhere");
+        assert_eq!(forest.managed, 3);
+    }
+
+    #[test]
+    fn a_managed_resource_shared_by_two_xrs_appears_once_under_the_first() {
+        let shared = reference("mr.io", "Bucket", None, "b");
+        let forest = build_forest(
+            vec![
+                xr("a.io", "Root", None, "p2", std::slice::from_ref(&shared)),
+                xr("a.io", "Root", None, "p1", std::slice::from_ref(&shared)),
+            ],
+            vec![mr("mr.io", "Bucket", None, "b")],
+            &Scope::default(),
+        );
+        assert_eq!(forest.managed, 1);
+        assert_eq!(names(&forest.roots[0].children), ["b"]);
+        assert!(forest.roots[1].children.is_empty());
+        assert_unique(&forest);
+    }
+
+    #[test]
+    fn unreferenced_and_unlisted_managed_resources_never_become_roots() {
+        let forest = build_forest(
+            vec![xr(
+                "a.io",
+                "Root",
+                None,
+                "r",
+                &[reference("mr.io", "Bucket", None, "missing")],
+            )],
+            vec![mr("mr.io", "Bucket", None, "orphan")],
+            &Scope::default(),
+        );
+        assert_eq!((forest.total, forest.managed), (1, 0));
+        assert_eq!(names(&forest.roots), ["r"]);
+        assert!(forest.roots[0].children.is_empty());
+    }
+
+    #[test]
+    fn scope_filters_roots_but_keeps_their_managed_children_counted() {
+        let forest = build_forest(
+            vec![
+                xr(
+                    "keep.io",
+                    "Root",
+                    None,
+                    "k",
+                    &[reference("mr.io", "Bucket", None, "kb")],
+                ),
+                xr(
+                    "drop.io",
+                    "Root",
+                    None,
+                    "d",
+                    &[reference("mr.io", "Bucket", None, "db")],
+                ),
+            ],
+            vec![
+                mr("mr.io", "Bucket", None, "kb"),
+                mr("mr.io", "Bucket", None, "db"),
+            ],
+            &Scope {
+                groups: vec!["keep.io".into()],
+            },
+        );
+        assert_eq!((forest.total, forest.managed), (2, 2));
+        assert_eq!(names(&forest.roots), ["k"]);
+        assert_eq!(names(&forest.roots[0].children), ["kb"]);
     }
 
     #[test]

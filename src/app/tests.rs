@@ -9674,6 +9674,7 @@ fn overview_load(names: &[(&str, &str, &str)]) -> OverviewLoad {
     OverviewLoad {
         snapshot: Snapshot::project_forest(roots).unwrap(),
         type_count: 2,
+        listed: 2,
         total: names.len(),
         skipped: Vec::new(),
     }
@@ -9882,7 +9883,7 @@ fn overview_settle_is_ignored_on_the_trace_screen() {
     let mut app = overview_app();
     let epoch = app.begin_overview_settle().unwrap();
     select_named(&mut app, "old");
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('t'));
     assert_eq!(app.screen, Screen::Trace);
     assert!(!app.overview_settle_allowed(epoch));
     assert!(app.begin_overview_settle().is_none());
@@ -9921,7 +9922,7 @@ fn entering_a_trace_discards_the_in_flight_overview_load() {
     app.overview.as_mut().unwrap().in_flight = true;
     let generation = app.overview.as_ref().unwrap().generation;
     select_named(&mut app, "old");
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('t'));
     assert_eq!(app.screen, Screen::Trace);
     app.apply_overview(generation, Ok(overview_load(&[("old", "XDb", "db-1")])));
     assert!(app.snapshot.is_none());
@@ -9944,7 +9945,7 @@ fn auto_refresh_predicates_follow_the_active_screen() {
     assert!(!overview.overview_auto_refresh_enabled());
     overview.cli.no_watch = false;
     select_named(&mut overview, "old");
-    key(&mut overview, KeyCode::Enter);
+    key(&mut overview, KeyCode::Char('t'));
     assert!(!overview.overview_auto_refresh_enabled());
     assert!(overview.auto_refresh_enabled());
 
@@ -9959,20 +9960,23 @@ fn p_capital_pauses_the_overview_screen_only() {
     key(&mut app, KeyCode::Char('P'));
     assert!(app.paused);
     select_named(&mut app, "old");
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('t'));
     assert!(!app.paused);
     key(&mut app, KeyCode::Esc);
     assert!(app.paused);
 }
 
 #[test]
-fn enter_on_a_header_does_nothing_and_on_a_resource_opens_its_trace() {
+fn t_on_a_header_does_nothing_and_on_an_xr_row_opens_its_trace() {
     let mut app = overview_app();
-    assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
+    assert!(matches!(key(&mut app, KeyCode::Char('t')), UiAction::None));
     assert_eq!(app.screen, Screen::Overview);
 
     select_named(&mut app, "old");
-    assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::Refresh));
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('t')),
+        UiAction::Refresh
+    ));
     assert_eq!(app.screen, Screen::Trace);
     assert_eq!(app.resource, "XDb.example.io/old");
     assert_eq!(app.trace_namespace.as_deref(), Some("apps"));
@@ -9984,7 +9988,7 @@ fn drill_in_without_the_trace_executable_reports_and_stays() {
     let mut app = overview_app();
     app.config.trace.program = "definitely-not-a-crossplane-binary".into();
     select_named(&mut app, "old");
-    assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
+    assert!(matches!(key(&mut app, KeyCode::Char('t')), UiAction::None));
     assert_eq!(app.screen, Screen::Overview);
     assert!(
         app.status.contains("was not found in PATH"),
@@ -9997,7 +10001,7 @@ fn drill_in_without_the_trace_executable_reports_and_stays() {
 fn esc_in_a_overview_trace_clears_before_it_returns() {
     let mut app = overview_app();
     select_named(&mut app, "old");
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('t'));
     app.apply_snapshot(
         Snapshot::parse(
             br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}},"children":[{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"child"}}}]}"#,
@@ -10195,7 +10199,7 @@ fn esc_clears_marks_then_upgradable_with_the_other_filters_then_returns_from_a_t
 
     key(&mut app, KeyCode::Char('v'));
     select_named(&mut app, "old");
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('t'));
     assert_eq!(app.screen, Screen::Trace);
     assert!(!app.upgradable_only);
     key(&mut app, KeyCode::Esc);
@@ -10349,10 +10353,12 @@ fn nested_overview_app() -> App {
         Ok(OverviewLoad {
             snapshot: Snapshot::project_forest(roots).unwrap(),
             type_count: 2,
+            listed: 2,
             total: 4,
             skipped: Vec::new(),
         }),
     );
+    app.collapsed.clear();
     app
 }
 
@@ -10531,6 +10537,7 @@ fn branch_groups_overview_app() -> App {
         Ok(OverviewLoad {
             snapshot: Snapshot::project_forest(roots).unwrap(),
             type_count: 4,
+            listed: 4,
             total: 4,
             skipped: Vec::new(),
         }),
@@ -10583,6 +10590,185 @@ fn collapsed_overview_at_150_columns_keeps_similar_group_rows_distinct() {
         assert!(rows.iter().any(|row| row.contains(branch)), "{branch}");
     }
     assert!(rows.iter().all(|row| !row.contains('…')), "{rows:#?}");
+}
+
+fn mr_json(name: &str, kind: &str, ready: bool) -> serde_json::Value {
+    serde_json::json!({"object": {
+        "apiVersion": "mr.example.io/v1",
+        "kind": kind,
+        "metadata": {"name": name, "uid": format!("{name}-uid"), "namespace": "apps"},
+        "spec": {},
+        "status": {"conditions": [
+            {"type": "Ready", "status": if ready { "True" } else { "False" }, "reason": "Unavailable", "message": "not ready"},
+            {"type": "Synced", "status": "True"},
+        ]},
+    }})
+}
+
+fn managed_load(extra_nested: bool) -> OverviewLoad {
+    let mut inner = vec![
+        mr_json("bucket-deep", "Bucket", true),
+        mr_json("role-deep", "Role", false),
+    ];
+    if extra_nested {
+        inner.push(xr_json(
+            "fresh",
+            "XDb",
+            true,
+            false,
+            &[mr_json("fresh-mr", "Bucket", true)],
+        ));
+    }
+    let mid = xr_json("mid", "XDb", true, false, &inner);
+    let top = xr_json(
+        "top",
+        "XDb",
+        true,
+        false,
+        &[mr_json("bucket-top", "Bucket", true), mid],
+    );
+    let solo = xr_json(
+        "solo",
+        "XApp",
+        true,
+        false,
+        &[mr_json("solo-mr", "Bucket", true)],
+    );
+    let roots = [top, solo]
+        .into_iter()
+        .map(|value| serde_json::from_value(value).unwrap())
+        .collect();
+    OverviewLoad {
+        snapshot: Snapshot::project_forest(roots).unwrap(),
+        type_count: 2,
+        listed: 4,
+        total: 3,
+        skipped: Vec::new(),
+    }
+}
+
+fn managed_overview_app() -> App {
+    let mut app = overview_app();
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.collapsed.clear();
+    app.overview.as_mut().unwrap().seen.clear();
+    app.apply_overview(generation, Ok(managed_load(false)));
+    app
+}
+
+fn reload_managed(app: &mut App, extra_nested: bool) {
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.apply_overview(generation, Ok(managed_load(extra_nested)));
+}
+
+#[test]
+fn nested_composites_start_collapsed_while_groups_and_roots_stay_expanded() {
+    let app = managed_overview_app();
+    assert_eq!(
+        visible_names(&app),
+        [
+            "[XApp]",
+            "solo",
+            "solo-mr",
+            "[XDb]",
+            "top",
+            "bucket-top",
+            "mid"
+        ]
+    );
+    let counts = app.overview.as_ref().unwrap().counts;
+    assert_eq!((counts.xrs, counts.managed, counts.roots), (3, 4, 2));
+}
+
+#[test]
+fn a_node_the_user_expanded_stays_expanded_across_refreshes_and_new_nodes_collapse() {
+    let mut app = managed_overview_app();
+    select_named(&mut app, "mid");
+    key(&mut app, KeyCode::Right);
+    assert!(visible_names(&app).contains(&"bucket-deep".to_owned()));
+    reload_managed(&mut app, false);
+    assert!(visible_names(&app).contains(&"bucket-deep".to_owned()));
+    reload_managed(&mut app, true);
+    let names = visible_names(&app);
+    assert!(names.contains(&"bucket-deep".to_owned()));
+    assert!(names.contains(&"fresh".to_owned()));
+    assert!(
+        !names.contains(&"fresh-mr".to_owned()),
+        "new nested nodes collapse"
+    );
+}
+
+#[test]
+fn right_bracket_stays_expanded_after_a_refresh_and_left_bracket_stays_collapsed() {
+    let mut app = managed_overview_app();
+    key(&mut app, KeyCode::Char(']'));
+    assert!(visible_names(&app).contains(&"role-deep".to_owned()));
+    reload_managed(&mut app, false);
+    assert!(visible_names(&app).contains(&"role-deep".to_owned()));
+    key(&mut app, KeyCode::Char('['));
+    reload_managed(&mut app, false);
+    assert_eq!(visible_names(&app), ["[XApp]", "[XDb]"]);
+}
+
+#[test]
+fn text_filters_ignore_the_default_collapse() {
+    let mut app = managed_overview_app();
+    app.filter = "role-deep".into();
+    assert_eq!(visible_names(&app), ["[XDb]", "top", "mid", "role-deep"]);
+}
+
+#[test]
+fn managed_resources_are_counted_apart_and_shown_in_the_resources_row() {
+    let app = managed_overview_app();
+    let rendered = render_to_string(&app, 150, 30);
+    assert!(
+        rendered.contains("3 XRs · 4 managed · 2 roots · 2 kinds"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("1 need attention"), "{rendered}");
+    let plain = overview_app();
+    assert!(!render_to_string(&plain, 150, 30).contains("managed"));
+}
+
+#[test]
+fn headers_roll_up_the_health_of_managed_resources() {
+    let mut app = managed_overview_app();
+    key(&mut app, KeyCode::Char(']'));
+    let nodes = &app.snapshot.as_ref().unwrap().nodes;
+    let header = nodes
+        .iter()
+        .find(|n| n.role == NodeRole::Header && n.resource_kind.kind == "XDb")
+        .unwrap();
+    assert_ne!(header.health, Health::Healthy);
+}
+
+#[test]
+fn upgrade_keys_and_the_filter_ignore_managed_resources_but_pause_works_on_them() {
+    let mut app = managed_overview_app();
+    key(&mut app, KeyCode::Char(']'));
+    app.revisions = RevisionDiscovery::loaded(upgrade::RevisionIndex::new(vec![]));
+    let infos = app.upgrade_infos().unwrap();
+    let nodes = &app.snapshot.as_ref().unwrap().nodes;
+    for (index, node) in nodes.iter().enumerate() {
+        if !node.is_composite() {
+            assert!(
+                infos.by_node[index].plan.is_none(),
+                "{}",
+                node.identity.name
+            );
+        }
+    }
+    key(&mut app, KeyCode::Char('a'));
+    assert!(app.marked.is_empty());
+    select_named(&mut app, "bucket-top");
+    key(&mut app, KeyCode::Char('u'));
+    assert!(app.modal.is_none());
+    let UiAction::SetPaused(targets, true) = key(&mut app, KeyCode::Char('p')) else {
+        panic!("expected pause on a managed resource");
+    };
+    assert_eq!(targets[0].identity.name, "bucket-top");
+    key(&mut app, KeyCode::Char('v'));
+    assert_eq!(visible_names(&app), Vec::<String>::new());
 }
 
 #[test]
@@ -10665,6 +10851,7 @@ fn overview_counts_split_roots_from_nested_and_count_attention_and_paused() {
         screen::overview_counts(&snapshot),
         screen::OverviewCounts {
             xrs: 4,
+            managed: 0,
             roots: 3,
             kinds: 2,
             need_attention: 2,
@@ -10852,6 +11039,7 @@ fn overview_cells_show_namespace_composition_and_cap_long_composition_names() {
             )
             .unwrap(),
             type_count: 1,
+            listed: 1,
             total: 2,
             skipped: Vec::new(),
         }),
@@ -11109,6 +11297,7 @@ fn panel_health_and_paused_use_warning_tones_only_when_they_apply() {
             snapshot: Snapshot::project_forest(vec![serde_json::from_value(healthy).unwrap()])
                 .unwrap(),
             type_count: 1,
+            listed: 1,
             total: 1,
             skipped: Vec::new(),
         }),
@@ -11129,6 +11318,7 @@ fn panel_health_and_paused_use_warning_tones_only_when_they_apply() {
             snapshot: Snapshot::project_forest(vec![serde_json::from_value(paused).unwrap()])
                 .unwrap(),
             type_count: 1,
+            listed: 1,
             total: 3,
             skipped: Vec::new(),
         }),
@@ -11312,12 +11502,12 @@ fn overview_footer_left_hints_follow_the_decided_groups_and_ignore_the_selection
     let full = fit_hints(&overview_footer_groups(false), 400);
     assert_eq!(
         full,
-        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  ?:help  d:describe  y:YAML  s:status  E:events  a:all upgradable  u:upgrade  p:pause"
+        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  s:status  E:events  a:all upgradable  u:upgrade  p:pause"
     );
     let read_only = fit_hints(&overview_footer_groups(true), 400);
     assert_eq!(
         read_only,
-        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  ?:help  d:describe  y:YAML  s:status  E:events"
+        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  s:status  E:events"
     );
     for dropped in [" :upgrade", "f:reconcile", "ctrl-d", "e:edit"] {
         assert!(!full.contains(dropped), "{dropped}");
@@ -11352,8 +11542,9 @@ fn overview_footer_keeps_help_and_the_floor_hints_at_every_width() {
 }
 
 #[test]
-fn overview_footer_slots_read_enter_trace_and_dim_on_headers() {
-    let mut app = overview_app();
+fn overview_footer_slots_read_enter_details_and_dim_without_details() {
+    let mut app = managed_overview_app();
+    key(&mut app, KeyCode::Char(']'));
     let width = 150;
     let footer_row = 28;
     let dim_of = |app: &App, text: &str| {
@@ -11369,27 +11560,72 @@ fn overview_footer_slots_read_enter_trace_and_dim_on_headers() {
     app.set_selection(0);
     let footer = overview_footer(&app, width);
     assert!(
-        footer.contains(TRACE_SLOT) && !footer.contains(DETAILS_SLOT),
+        footer.contains(DETAILS_SLOT) && !footer.contains("Enter:trace"),
         "{footer}"
     );
-    let active_key = |app: &App| dim_of(app, "Enter");
-    let header_fg = active_key(&app);
-    select_named(&mut app, "old");
-    let resource_fg = active_key(&app);
-    assert_ne!(header_fg, resource_fg);
+    assert!(overview_footer(&app, 240).contains("t:trace"));
+    let header_fg = dim_of(&app, "Enter");
+    select_named(&mut app, "top");
+    let healthy_fg = dim_of(&app, "Enter");
+    select_named(&mut app, "role-deep");
+    let failing_fg = dim_of(&app, "Enter");
+    assert_eq!(header_fg, app.theme.subtle().fg.unwrap());
+    assert_eq!(healthy_fg, header_fg);
     assert_eq!(
-        resource_fg,
+        failing_fg,
         app.theme.fg(app.theme.palette.sky()).fg.unwrap()
     );
-    assert_eq!(header_fg, app.theme.subtle().fg.unwrap());
     assert!(footer.contains(INSPECT_SLOT) && footer.contains(SCROLL_SLOT));
+}
+
+#[test]
+fn overview_enter_shows_problem_details_and_t_opens_the_trace_only_on_xr_rows() {
+    let mut app = managed_overview_app();
+    key(&mut app, KeyCode::Char(']'));
+    select_named(&mut app, "role-deep");
+    assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
+    assert!(
+        app.modal.is_some(),
+        "Enter shows the details of a failing resource"
+    );
+    key(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    assert_eq!(app.screen, Screen::Overview);
+
+    select_named(&mut app, "role-deep");
+    assert!(matches!(key(&mut app, KeyCode::Char('t')), UiAction::None));
+    assert_eq!(app.status, screen::OVERVIEW_TRACE_HINT);
+    assert_eq!(app.screen, Screen::Overview);
+
+    app.set_selection(0);
+    app.status.clear();
+    key(&mut app, KeyCode::Char('t'));
+    assert_eq!(app.status, screen::OVERVIEW_TRACE_HINT);
+    assert_eq!(app.screen, Screen::Overview);
+
+    select_named(&mut app, "mid");
+    app.config.trace.program = "/bin/sh".into();
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('t')),
+        UiAction::Refresh
+    ));
+    assert_eq!(app.screen, Screen::Trace);
+}
+
+#[test]
+fn overview_footer_drops_the_trace_hint_after_the_upgradable_hint() {
+    let full = fit_hints(&overview_footer_groups(false), 400);
+    assert!(full.contains("v:upgradable  t:trace"));
+    let without_v = full.replace("  v:upgradable", "");
+    let tight = fit_hints(&overview_footer_groups(false), without_v.width());
+    assert!(!tight.contains("v:upgradable") && tight.contains("t:trace"));
 }
 
 #[test]
 fn trace_footer_still_reads_enter_details() {
     let footer = footer_text(&app(), 150, 30);
     assert!(
-        footer.contains(DETAILS_SLOT) && !footer.contains(TRACE_SLOT),
+        footer.contains(DETAILS_SLOT) && !footer.contains("t:trace"),
         "{footer}"
     );
 }
@@ -11398,7 +11634,7 @@ fn trace_footer_still_reads_enter_details() {
 fn help_describes_which_screen_each_key_belongs_to() {
     let help = HELP_LINES.join("\n");
     for needle in [
-        "overview: open the trace",
+        "overview: open the trace of the highlighted XR",
         "overview: mark every visible upgradable resource",
         "overview: review revision upgrades",
         "  f                 request immediate reconcile",
@@ -11428,6 +11664,7 @@ fn overview_decision_columns_stay_visible_when_objects_and_namespaces_are_long()
             snapshot: Snapshot::project_forest(vec![serde_json::from_value(root).unwrap()])
                 .unwrap(),
             type_count: 1,
+            listed: 1,
             total: 1,
             skipped: Vec::new(),
         }),

@@ -118,23 +118,27 @@ generated with `xpdelve completion SHELL`.
 
 ### Overview
 
-The overview lists every composite resource (XR) on the cluster in a tree. XRs
-that no other XR references are roots. Nested XRs hang under the XR that
-references them, and an XR referenced by several parents appears once. Roots
-are grouped under a header row for each kind. Managed resources are not shown;
-open a trace to see them. The status panel above the table reports the
-context, scope, counts, health, available upgrades, and paused XRs.
+The overview lists every composite resource (XR) on the cluster in a tree, with
+the managed resources each XR composes under it (`Usage` and `ClusterUsage`
+objects are left out). XRs that no other XR references are roots. Nested XRs and
+managed resources hang under the XR that references them, and a resource
+referenced by several parents appears once. Roots are grouped under a header row
+for each kind. Groups and root XRs start expanded, and nested XRs start
+collapsed. The status panel above the table reports the context, scope, counts,
+health, available upgrades, and paused XRs.
 
 xpdelve finds the XR types through API discovery, lists them across all
-namespaces, and refreshes every 30 seconds. `r` refreshes now, `P` pauses
-automatic refresh, and `--no-watch` turns it off. A type you cannot list is
-skipped and counted in the status line. The table adds `NAMESPACE`, `UPGRADE`,
+namespaces, then lists every kind of managed resource that those XRs reference,
+and refreshes every 30 seconds. Each refresh therefore reads every referenced
+managed resource kind. `r` refreshes now, `P` pauses automatic refresh, and
+`--no-watch` turns it off. A kind you cannot list is skipped and counted in the
+status line. The table adds `NAMESPACE`, `UPGRADE`,
 `CURRENT`, `LATEST`, and `COMPOSITION` columns so you can see which XRs have a
 newer Composition revision.
 
-Press Enter on an XR to open its trace, which needs the Crossplane CLI. Press
-Esc in that trace, after any marks and filters are cleared, to return to the
-overview. In the overview, `Space` marks, `a` marks every visible XR with an upgrade,
+Press Enter on a resource to see its problem details. Press `t` on an XR to open
+its trace, which needs the Crossplane CLI. Press Esc in that trace, after any
+marks and filters are cleared, to return to the overview. In the overview, `Space` marks, `a` marks every visible XR with an upgrade,
 `u` reviews upgrades, `p` pauses or unpauses, and `f` requests a reconcile. Upgrades use the same guarded
 patch as the trace's upgrade view. Delete, finalizer removal, edit, and
 `:upgrade` are available only in a trace. See [docs/keys.md](docs/keys.md#overview-view)
@@ -202,7 +206,7 @@ The overview and the trace share most keys. Where a key differs, the table says 
 | `g`/`G`, `Home`/`End` | Select the first or last resource |
 | `Right` | Expand or select the first child |
 | `Left` | Collapse or select the parent |
-| `[`/`]` | Collapse or expand the whole tree. In the overview `[` collapses to the group header rows; in a trace it keeps the root expanded |
+| `[`/`]` | Collapse or expand the whole tree. In the overview `[` collapses to the group header rows; in a trace it keeps the root expanded. `]` also stops nested overview XRs from collapsing again on refresh |
 | Mouse wheel | Move through the tree, or scroll text views and help (three rows per wheel event) |
 
 ### Columns
@@ -231,7 +235,8 @@ All three optional columns are hidden by default.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Trace: show resource problem details when available, including the full status of a deleting resource. Overview: open the trace of the highlighted XR |
+| `Enter` | Show resource problem details when available, including the full status of a deleting resource |
+| `t` | Overview: open the trace of the highlighted XR (not on headers or managed resources) |
 | `d` | Describe the resource |
 | `y` | Show live YAML |
 | `s` | Show status |
@@ -282,7 +287,7 @@ Type these after `:`. Details are in [Command palette, filtering, and exclusion]
 
 ### Footer hints
 
-The footer's left side never changes as the selection moves. It drops the least important hints on narrow terminals, so `?` always lists every key. Three fixed slots (`Enter:details`, `i/I:inspect`, `h/l:scroll`) follow the left-hand hints after a dim `│`. They are dimmed when they do not apply to the selected row or tree, and are omitted on terminals narrower than 92 columns. In the overview the first slot is `Enter:trace`. Write actions are hidden with `--readonly`. See [docs/keys.md](docs/keys.md#footer-hints) for details.
+The footer's left side never changes as the selection moves. It drops the least important hints on narrow terminals, so `?` always lists every key. Three fixed slots (`Enter:details`, `i/I:inspect`, `h/l:scroll`) follow the left-hand hints after a dim `│`. They are dimmed when they do not apply to the selected row or tree, and are omitted on terminals narrower than 92 columns. Write actions are hidden with `--readonly`. See [docs/keys.md](docs/keys.md#footer-hints) for details.
 
 ### Extra tree columns
 

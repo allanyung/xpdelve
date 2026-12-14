@@ -59,6 +59,7 @@ pub(super) fn overview_footer_groups(read_only: bool) -> HintGroups {
         hint("::command", 9),
         hint("/:filter", 9),
         hint("v:upgradable", 2),
+        hint("t:trace", 3),
         hint("?:help", ESSENTIAL),
     ];
     let display = vec![
@@ -104,9 +105,6 @@ pub(super) fn main_footer_groups(read_only: bool) -> HintGroups {
 }
 
 pub(super) const DETAILS_SLOT: &str = "Enter:details";
-/// The first slot on the overview screen. It is shorter than [`DETAILS_SLOT`], which sets the
-/// reserved width.
-pub(super) const TRACE_SLOT: &str = "Enter:trace";
 pub(super) const INSPECT_SLOT: &str = "i/I:inspect";
 pub(super) const SCROLL_SLOT: &str = "h/l:scroll";
 

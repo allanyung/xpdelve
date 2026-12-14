@@ -21,7 +21,9 @@ use crate::inspect::{
     self, CompositionView, DefinitionView, FunctionHealth, Inspectable, Inspection, Section,
 };
 use crate::model::Identity;
-use crate::overview::{self, OVERVIEW_CONCURRENCY, OverviewFetch, SkippedType, XrType};
+use crate::overview::{
+    self, ManagedKind, OVERVIEW_CONCURRENCY, OverviewDiscovery, OverviewFetch, SkippedType, XrType,
+};
 use crate::text;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -398,9 +400,9 @@ impl Kubernetes {
         Ok(Api::all_with(self.client.clone(), &resource))
     }
 
-    /// Composite resource types the cluster serves, found through aggregated discovery
-    /// because only that response carries resource categories.
-    pub async fn xr_types(&self) -> Result<Vec<XrType>> {
+    /// The composite resource types and the catalog of every other served kind, from one
+    /// aggregated discovery request, because only that response carries resource categories.
+    pub async fn discover(&self) -> Result<OverviewDiscovery> {
         let request = http::Request::get("/apis")
             .header(
                 http::header::ACCEPT,
@@ -416,7 +418,7 @@ impl Kubernetes {
         if list.get("kind").and_then(Value::as_str) != Some("APIGroupDiscoveryList") {
             bail!("the overview needs a cluster that supports aggregated API discovery");
         }
-        Ok(overview::select_xr_types(
+        Ok(OverviewDiscovery::from_resources(
             overview::parse_aggregated_discovery(&list),
         ))
     }
@@ -424,12 +426,26 @@ impl Kubernetes {
     /// Lists every instance of `types` cluster-wide. A type that cannot be listed is
     /// reported in `skipped` and never fails the fetch. Objects follow the order of `types`.
     pub async fn list_xrs(&self, types: &[XrType]) -> OverviewFetch {
+        self.list_kinds(types, None).await
+    }
+
+    /// Lists every instance of the managed resource `kinds` cluster-wide, with the same
+    /// bounds and skip behaviour as [`Self::list_xrs`]. `selector` narrows each list.
+    pub async fn list_managed(
+        &self,
+        kinds: &[ManagedKind],
+        selector: Option<&str>,
+    ) -> OverviewFetch {
+        self.list_kinds(kinds, selector).await
+    }
+
+    async fn list_kinds(&self, types: &[XrType], selector: Option<&str>) -> OverviewFetch {
         // Futures are built up front because a closure-mapped stream of borrowed items does
         // not satisfy the higher-ranked bounds of `tokio::spawn`; none runs before it is polled.
         let requests: Vec<_> = types
             .iter()
             .enumerate()
-            .map(|(index, xr_type)| async move { (index, self.list_type(xr_type).await) })
+            .map(|(index, xr_type)| async move { (index, self.list_type(xr_type, selector).await) })
             .collect();
         let mut results: Vec<_> = futures_util::stream::iter(requests)
             .buffer_unordered(OVERVIEW_CONCURRENCY)
@@ -455,7 +471,7 @@ impl Kubernetes {
         fetch
     }
 
-    async fn list_type(&self, xr_type: &XrType) -> Result<Vec<Value>> {
+    async fn list_type(&self, xr_type: &XrType, selector: Option<&str>) -> Result<Vec<Value>> {
         let api_version = format!("{}/{}", xr_type.group, xr_type.version);
         let resource = ApiResource {
             group: xr_type.group.clone(),
@@ -467,6 +483,9 @@ impl Kubernetes {
         let api = Api::<DynamicObject>::all_with(self.client.clone(), &resource);
         let mut objects = Vec::new();
         let mut params = ListParams::default().limit(500);
+        if let Some(selector) = selector {
+            params = params.labels(selector);
+        }
         loop {
             let list = api.list(&params).await?;
             for mut item in list.items {
@@ -998,70 +1017,141 @@ mod tests {
         assert_eq!(event_count(&legacy), 3);
     }
 
+    fn rss_kb() -> u64 {
+        std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// (group, kind, name) of every object, ignoring namespaces.
+    fn object_names(objects: &[Value]) -> std::collections::BTreeSet<(String, String, String)> {
+        objects
+            .iter()
+            .map(|object| {
+                (
+                    object["apiVersion"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .split('/')
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    object["kind"].as_str().unwrap_or_default().to_owned(),
+                    object
+                        .pointer("/metadata/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            })
+            .collect()
+    }
+
     #[tokio::test]
     #[ignore = "reads a live cluster named by XPDELVE_LIVE_CONTEXT"]
     async fn live_overview_discovery() {
         let context = std::env::var("XPDELVE_LIVE_CONTEXT").expect("XPDELVE_LIVE_CONTEXT");
         let kubernetes = Kubernetes::connect(None, Some(&context)).await.unwrap();
+        let rss_start = rss_kb();
 
         let started = Instant::now();
-        let types = kubernetes.xr_types().await.unwrap();
+        let discovery = kubernetes.discover().await.unwrap();
         let discovery_time = started.elapsed();
 
         let started = Instant::now();
-        let fetch = kubernetes.list_xrs(&types).await;
-        let list_time = started.elapsed();
+        let xrs = kubernetes.list_xrs(&discovery.xr_types).await;
+        let xr_time = started.elapsed();
+        let (kinds, unresolved) =
+            overview::managed_kinds(&xrs.objects, &discovery.xr_types, &discovery.catalog);
 
-        let listed = fetch.objects.len();
-        let mut keys = std::collections::BTreeSet::new();
-        for object in &fetch.objects {
-            let key = (
-                object["apiVersion"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .split('/')
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned(),
-                object["kind"].as_str().unwrap_or_default().to_owned(),
-                object
-                    .pointer("/metadata/namespace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                object
-                    .pointer("/metadata/name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            );
-            assert!(keys.insert(key.clone()), "duplicate object {key:?}");
+        let mut wanted = std::collections::BTreeSet::new();
+        for xr in &xrs.objects {
+            for reference in xr
+                .pointer("/spec/crossplane/resourceRefs")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let api_version = reference["apiVersion"].as_str().unwrap_or_default();
+                let group = api_version.split('/').next().unwrap_or_default().to_owned();
+                let kind = reference["kind"].as_str().unwrap_or_default().to_owned();
+                if kinds.iter().any(|ty| ty.group == group && ty.kind == kind) {
+                    wanted.insert((
+                        group,
+                        kind,
+                        reference["name"].as_str().unwrap_or_default().to_owned(),
+                    ));
+                }
+            }
         }
-        let forest = overview::build_forest(fetch.objects, &overview::Scope::default());
+
+        let started = Instant::now();
+        let all = kubernetes.list_managed(&kinds, None).await;
+        let managed_time = started.elapsed();
+        let started = Instant::now();
+        let selected = kubernetes
+            .list_managed(&kinds, Some("crossplane.io/composite"))
+            .await;
+        let selected_time = started.elapsed();
+        let have_all = object_names(&all.objects);
+        let have_selected = object_names(&selected.objects);
+        let missed_all: Vec<_> = wanted.difference(&have_all).collect();
+        let missed_selected: Vec<_> = wanted.difference(&have_selected).collect();
+        let rss_held = rss_kb();
+
+        let xr_count = xrs.objects.len();
+        let mut skipped = xrs.skipped.clone();
+        skipped.extend(unresolved.clone());
+        skipped.extend(all.skipped.clone());
+        let managed_listed = all.objects.len();
+        let started = Instant::now();
+        let forest = overview::build_forest(xrs.objects, all.objects, &overview::Scope::default());
+        let build_time = started.elapsed();
         let roots = forest.roots.len();
+        let (total, managed) = (forest.total, forest.managed);
         let snapshot = crate::model::Snapshot::project_forest(forest.roots).unwrap();
         let headers = snapshot
             .nodes
             .iter()
             .filter(|node| node.role == crate::model::NodeRole::Header)
             .count();
+        let rss_snapshot = rss_kb();
         println!(
-            "types={} skipped={} objects={} roots={} total={} nodes={} headers={headers} discovery={discovery_time:?} list={list_time:?}",
-            types.len(),
-            fetch.skipped.len(),
-            listed,
-            roots,
-            forest.total,
+            "xr_types={} catalog={} mr_kinds={} skipped={} xrs={xr_count} roots={roots} total={total}",
+            discovery.xr_types.len(),
+            discovery.catalog.len(),
+            kinds.len(),
+            skipped.len(),
+        );
+        println!(
+            "managed_listed={managed_listed} (selector: {}) placed={managed} referenced={} unresolved_all={} unresolved_selector={} nodes={} headers={headers}",
+            selected.objects.len(),
+            wanted.len(),
+            missed_all.len(),
+            missed_selected.len(),
             snapshot.nodes.len(),
         );
-        for skipped in &fetch.skipped {
+        println!(
+            "time discovery={discovery_time:?} xr_list={xr_time:?} managed_list={managed_time:?} managed_list_selector={selected_time:?} build={build_time:?}"
+        );
+        println!("rss_kb start={rss_start} holding_lists={rss_held} snapshot_only={rss_snapshot}");
+        for skipped in &skipped {
             println!(
                 "skipped {}.{}: {}",
                 skipped.kind, skipped.group, skipped.reason
             );
         }
-        assert_eq!(forest.total, keys.len());
-        assert_eq!(snapshot.nodes.len(), forest.total + headers);
+        for missed in missed_selected.iter().take(10) {
+            println!("selector misses {missed:?}");
+        }
+        for missed in missed_all.iter().take(10) {
+            println!("unresolved even without selector {missed:?}");
+        }
+        assert_eq!(snapshot.nodes.len(), total + managed + headers);
     }
 }
 

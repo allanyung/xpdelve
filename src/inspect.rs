@@ -98,7 +98,7 @@ fn is_claim(object: &Value) -> bool {
         .is_some_and(Value::is_object)
 }
 
-fn is_composite(object: &Value) -> bool {
+pub(crate) fn is_composite(object: &Value) -> bool {
     spec_field(object, "compositionRef").is_some_and(Value::is_object)
 }
 

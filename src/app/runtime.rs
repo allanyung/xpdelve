@@ -791,21 +791,31 @@ fn request_overview_refresh(app: &mut App, sender: &mpsc::Sender<AppEvent>) {
 }
 
 async fn load_overview(kubernetes: &Kubernetes, scope: Scope) -> Result<OverviewLoad, String> {
-    let types = kubernetes
-        .xr_types()
+    let discovery = kubernetes
+        .discover()
         .await
         .map_err(|error| crate::kubernetes::format_error(&error))?;
-    let fetch = kubernetes.list_xrs(&types).await;
-    let type_count = types.len();
+    let type_count = discovery.xr_types.len();
+    let xrs = kubernetes.list_xrs(&discovery.xr_types).await;
+    let (kinds, unresolved) =
+        crate::overview::managed_kinds(&xrs.objects, &discovery.xr_types, &discovery.catalog);
+    let managed = kubernetes
+        .list_managed(&kinds, crate::overview::MANAGED_LABEL_SELECTOR)
+        .await;
+    let listed = type_count + kinds.len() + unresolved.len();
+    let mut skipped = xrs.skipped;
+    skipped.extend(unresolved);
+    skipped.extend(managed.skipped);
     tokio::task::spawn_blocking(move || {
-        let forest = build_forest(fetch.objects, &scope);
+        let forest = build_forest(xrs.objects, managed.objects, &scope);
         let total = forest.total;
         Snapshot::project_forest(forest.roots)
             .map(|snapshot| OverviewLoad {
                 snapshot,
                 type_count,
+                listed,
                 total,
-                skipped: fetch.skipped,
+                skipped,
             })
             .map_err(|error| error.to_string())
     })

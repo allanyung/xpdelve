@@ -58,7 +58,8 @@ Keys that differ between them are listed under [Overview keys](#overview-keys).
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Trace: show problem details, when available. Overview: open the trace of the highlighted resource |
+| `Enter` | Show problem details, when available |
+| `t` | Overview: open the trace of the highlighted XR |
 | `d` | Open `kubectl describe` output |
 | `y` | Open live YAML |
 | `s` | Show the resource status |
@@ -109,7 +110,8 @@ Write actions are hidden by `--readonly`.
 
 | Key | Trace | Overview |
 | --- | --- | --- |
-| `Enter` | Show problem details | Open the trace of the highlighted resource |
+| `Enter` | Show problem details | Show problem details |
+| `t` | Not bound in the main view | Open the trace of the highlighted XR |
 | `Esc` | Clear marks, then filters | Same. In a trace opened from the overview, then go back to the overview |
 | `v` | Not bound in the main view | Toggle the upgrades-available-only filter |
 | `a` | Not bound in the main view | Mark every visible resource that has an upgrade |
@@ -285,7 +287,7 @@ the upgrade view and the YAML, Describe, Events, error, and inspector footers.
 
 Run `xpdelve` with no resource on a terminal to open the overview. It lists
 every composite resource (XR) on the cluster in one tree and needs no Crossplane
-CLI. Press Enter on a resource to open its trace, which does need the CLI. See
+CLI. Press `t` on an XR to open its trace, which does need the CLI. See
 [Overview scope](configuration.md#overview) to limit which API groups appear.
 
 ```text
@@ -304,7 +306,7 @@ CLI. Press Enter on a resource to open its trace, which does need the CLI. See
 │▾ Cache.example.org (1)    │                                                        │          │
 │╰─── Cache/cache-web       │ shop       Up to date   7        7       True   True   │ Available│
 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
- ::command  /:filter  ?:help  d:describe  y:YAML   │  Enter:trace  i/I:inspect  h/l:scroll
+ ::command  /:filter  ?:help  d:describe  y:YAML   │  Enter:details  i/I:inspect  h/l:scroll
 ```
 
 The sketch is abbreviated. It omits the `COMPOSITION` column and any extra
@@ -313,7 +315,7 @@ your terminal width allows.
 
 ### Tree
 
-The tree has three kinds of rows.
+The tree has four kinds of rows.
 
 - A kind header, such as `Database.example.org (2)`, groups the root resources
   of one kind and API group. Headers are synthetic. They are never a target for
@@ -322,10 +324,27 @@ The tree has three kinds of rows.
   keeps that problem colour so it stays visible when everything is collapsed.
 - A root resource is an XR that no other XR references.
 - A nested XR sits under the XR that lists it in `spec.crossplane.resourceRefs`.
+- A managed resource (MR) sits under the XR that lists it there. xpdelve tells an XR
+  from an MR by the Composition the object references. `Usage` and `ClusterUsage`
+  objects are not shown.
 
-Managed resources are not shown. Open the trace to see them. A resource that
-several parents reference appears once, under one parent that xpdelve picks the
-same way on every load, so every XR has exactly one row. Rows are sorted by kind, API group,
+Children keep the order of the parent's `resourceRefs`, so nested XRs and managed
+resources interleave as Crossplane lists them. A resource that several parents
+reference appears once, under one parent that xpdelve picks the same way on every
+load, so every object has exactly one row. A managed resource that no listed XR
+references is not shown.
+
+Groups and root XRs start expanded. Nested XRs that have children start collapsed.
+The first load applies this, and so does a refresh to each XR that has not been
+on screen before. A nested XR you expanded stays expanded across refreshes, `]`
+expands everything and stays that way, and `[` collapses to the group rows. Text,
+health, and upgradable filters ignore collapse state, so a match stays visible.
+
+Managed resource rows use the same columns. `UPGRADE`, `CURRENT`, `LATEST`, and
+`COMPOSITION` show `-`, and `NAMESPACE`, `READY`, `SYNCED`, and `STATUS` are
+filled. `Space`, `p`, `f`, `d`, `y`, `s`, `E`, and `c` work on them as on any
+resource. `a`, `u`, and `v` never consider them. `i` and `I` report that the row
+is not a composite resource. Rows are sorted by kind, API group,
 namespace, and name. Selection, expansion, and marks follow the resource's
 group, kind, namespace, and name, so they survive a refresh.
 
@@ -338,8 +357,8 @@ more it puts two on a line.
 | --- | --- |
 | Context | Kubernetes context name |
 | Scope | API groups shown (`all groups` when unrestricted) and the number of XR types found |
-| Resources | XRs shown (`N of M` when the scope hides some), roots, and kinds |
-| Health | `all healthy` or the number of XRs that need attention |
+| Resources | `N XRs · M managed · R roots · K kinds`. `N` reads `N of T` when the scope hides some XRs, and `M managed` is left out when there are none |
+| Health | `all healthy` or the number of XRs and managed resources that need attention |
 | Upgrades | Resources with an upgrade available and the marked count, or `checking...` and `unavailable` while revisions load or fail |
 | Paused | Number of paused XRs |
 | Selected | The highlighted row: its name, Composition, and revision, or a header's kind and child count |
@@ -403,8 +422,9 @@ on every refresh. `--readonly` disables `u`, `p`, and `f`, and `a` still marks.
 
 ### Open a trace and return
 
-`Enter` on a resource opens its trace, using the resource's own namespace and
-the Crossplane CLI. If the CLI is not installed, the status line says so and the
+`t` on an XR opens its trace, using the XR's own namespace and
+the Crossplane CLI. On a header or a managed resource it only sets the status
+`Open the trace from an XR row`. If the CLI is not installed, the status line says so and the
 overview stays open. The trace screen is the [main view](#main-view). The overview's
 selection, expansion, filters, marks, and scroll position are kept aside. Press
 Esc in the trace to clear its marks and filters, then press it again to return.
@@ -424,10 +444,16 @@ status until the next 30 second refresh. These extra refreshes run only while th
 overview is on screen and automatic refresh is on. While a trace is open the overview
 does not refresh.
 
-Each load finds the XR types through one aggregated API discovery request, then
-lists every type across all namespaces with at most 8 requests in flight. A type
-that cannot be listed, for example because RBAC denies it, is skipped. The
-status line reports `N of M types skipped` with the first reason.
+Each load finds the XR types and a catalog of every served kind through one
+aggregated API discovery request. It lists every XR type across all namespaces,
+then every kind of managed resource that those XRs reference, with at most 8
+requests in flight, filtered by the `crossplane.io/composite` label that
+Crossplane puts on composed resources. Each refresh therefore reads every
+referenced managed resource kind. On a large cluster that is a few seconds of
+list calls and tens of megabytes. A kind that cannot be listed, for example because
+RBAC denies it, is skipped, and so is a referenced kind the cluster does not
+serve or a core group kind such as `Secret`. The status line reports
+`N of M types skipped` with the first reason.
 
 ### Overview footer
 
@@ -435,15 +461,17 @@ The footer's left side holds `Left/Right:collapse/expand`, `Space:mark`,
 `::command`, `/:filter`, `v:upgradable`, `?:help`, `d:describe`, `y:YAML`,
 `s:status`, and `E:events`. `v:upgradable` is the first hint to drop on a narrow
 terminal. Without `--readonly` it also holds `a:all upgradable`, `u:upgrade`,
-and `p:pause`. It has no `f:reconcile` hint, but `f` works and `?` lists it. The three fixed slots follow the dim `│` and the first is
-`Enter:trace`. It is active on a resource row and dimmed on a header.
+and `p:pause`. `t:trace` follows `v:upgradable` and drops second. It has no
+`f:reconcile` hint, but `f` works and `?` lists it. The three fixed slots follow
+the dim `│` and the first is `Enter:details`. It is active when the highlighted row
+has problem details and dimmed on a header or a row without them.
 `i/I:inspect` and `h/l:scroll` behave as in the [main view](#footer-hints), and
 the slots are dropped below 92 columns.
 
 ### Not available in the overview
 
 `Ctrl+D`, `Ctrl+X`, `e`, `:upgrade`, and the context menu's Edit item show
-`Not available in the overview; press Enter to open the trace`. Open the trace
+`Not available in the overview; press t on an XR to open the trace`. Open the trace
 for delete, finalizer removal, and edit. The overview has no `:upgrade` view
 because its table already carries the upgrade columns.
 

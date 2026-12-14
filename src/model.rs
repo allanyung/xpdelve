@@ -141,6 +141,12 @@ pub struct ProjectedNode {
 }
 
 impl ProjectedNode {
+    /// An XR, told from a managed resource by the Composition it references. Header rows are
+    /// never composite.
+    pub fn is_composite(&self) -> bool {
+        self.role == NodeRole::Resource && crate::inspect::is_composite(&self.object)
+    }
+
     /// `lowered` must already be lowercase.
     pub fn matches_text(&self, lowered: &str) -> bool {
         self.search_text.contains(lowered)

@@ -975,7 +975,7 @@ impl App {
             (KeyCode::Char('d'), KeyModifiers::CONTROL) => self.request_delete(),
             (KeyCode::Char(' '), KeyModifiers::NONE) => self.toggle_mark(),
             (KeyCode::Char('x'), KeyModifiers::CONTROL) => self.request_finalizers(),
-            (KeyCode::Enter, _) if self.screen == Screen::Overview => {
+            (KeyCode::Char('t'), KeyModifiers::NONE) if self.screen == Screen::Overview => {
                 return self.open_selected_trace();
             }
             (KeyCode::Enter, _) => self.show_resource_details(),

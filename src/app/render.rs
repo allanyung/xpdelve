@@ -4,9 +4,8 @@ use std::rc::Rc;
 
 use super::cache::PlanFlags;
 use super::footer::{
-    DETAILS_SLOT, INSPECT_SLOT, SCROLL_SLOT, SLOT_SEPARATOR, TRACE_SLOT, content_modal_footer,
-    fit_hints, main_footer_groups, overview_footer_groups, slot_region_width,
-    upgrade_footer_groups,
+    DETAILS_SLOT, INSPECT_SLOT, SCROLL_SLOT, SLOT_SEPARATOR, content_modal_footer, fit_hints,
+    main_footer_groups, overview_footer_groups, slot_region_width, upgrade_footer_groups,
 };
 use super::inspector::{HeaderRow, InspectorHeader, inspector_header};
 use super::panel::{OVERVIEW_PANEL_ROWS, render_overview_panel};
@@ -2044,17 +2043,10 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
     frame.render_widget(Paragraph::new(line).style(app.theme.subtle()), left_area);
     if region.is_some() {
         let selected = app.selected_node();
-        let (first_slot, details) = if app.screen == Screen::Overview {
-            (
-                TRACE_SLOT,
-                selected.is_some_and(|node| node.role == NodeRole::Resource),
-            )
-        } else {
-            (
-                DETAILS_SLOT,
-                selected.is_some_and(|node| node.status_details.is_some()),
-            )
-        };
+        let (first_slot, details) = (
+            DETAILS_SLOT,
+            selected.is_some_and(|node| node.status_details.is_some()),
+        );
         let inspectable =
             selected.is_some_and(|node| crate::inspect::classify(&node.object).is_some());
         let scrollable = app

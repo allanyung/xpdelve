@@ -5,8 +5,10 @@ use crate::overview::{Scope, SkippedType};
 
 pub(super) const OVERVIEW_ONLY: &str = "Only available in the overview";
 
+pub(super) const OVERVIEW_TRACE_HINT: &str = "Open the trace from an XR row";
+
 pub(super) const OVERVIEW_UNAVAILABLE: &str =
-    "Not available in the overview; press Enter to open the trace";
+    "Not available in the overview; press t on an XR to open the trace";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Screen {
@@ -18,6 +20,8 @@ pub(super) enum Screen {
 pub(super) struct OverviewLoad {
     pub(super) snapshot: Snapshot,
     pub(super) type_count: usize,
+    /// Kinds the load tried to list, composite types and managed kinds together.
+    pub(super) listed: usize,
     pub(super) total: usize,
     pub(super) skipped: Vec<SkippedType>,
 }
@@ -26,6 +30,7 @@ pub(super) struct OverviewLoad {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct OverviewCounts {
     pub(super) xrs: usize,
+    pub(super) managed: usize,
     pub(super) roots: usize,
     pub(super) kinds: usize,
     pub(super) need_attention: usize,
@@ -38,7 +43,11 @@ pub(super) fn overview_counts(snapshot: &Snapshot) -> OverviewCounts {
         match node.role {
             NodeRole::Header => counts.kinds += 1,
             NodeRole::Resource => {
-                counts.xrs += 1;
+                if node.is_composite() {
+                    counts.xrs += 1;
+                } else {
+                    counts.managed += 1;
+                }
                 counts.roots += usize::from(node.depth == 1);
                 counts.need_attention += usize::from(node.health != Health::Healthy);
                 counts.paused += usize::from(node.paused);
@@ -60,10 +69,15 @@ pub(super) struct OverviewSession {
     pub(super) stash: Option<ViewStash>,
     pub(super) skipped: Vec<SkippedType>,
     pub(super) type_count: usize,
+    pub(super) listed: usize,
     /// Distinct XRs in the cluster before the scope filtered them.
     pub(super) total: usize,
     pub(super) counts: OverviewCounts,
     pub(super) scope: Scope,
+    /// Identities the user has already had the chance to expand or collapse. Nodes new to this
+    /// set start collapsed when they are nested composites, so a refresh never undoes a
+    /// choice and `]` stays expanded.
+    pub(super) seen: HashSet<Identity>,
 }
 
 impl OverviewSession {
@@ -76,9 +90,11 @@ impl OverviewSession {
             stash: None,
             skipped: Vec::new(),
             type_count: 0,
+            listed: 0,
             total: 0,
             counts: OverviewCounts::default(),
             scope,
+            seen: HashSet::new(),
         }
     }
 }
@@ -194,12 +210,11 @@ impl App {
             || self.upgradable_only
     }
 
-    /// Opens the highlighted composite resource's trace. Headers do nothing.
+    /// Opens the highlighted composite resource's trace. Headers and managed resources only
+    /// set a status, since a trace starts at an XR.
     pub(super) fn open_selected_trace(&mut self) -> UiAction {
-        let Some(node) = self
-            .selected_node()
-            .filter(|node| node.role == NodeRole::Resource)
-        else {
+        let Some(node) = self.selected_node().filter(|node| node.is_composite()) else {
+            self.status = OVERVIEW_TRACE_HINT.into();
             return UiAction::None;
         };
         let resource = node.identity.to_string();
@@ -315,10 +330,12 @@ impl App {
             Ok(load) => {
                 let was_failed = self.trace_failed;
                 overview.type_count = load.type_count;
+                overview.listed = load.listed;
                 overview.total = load.total;
                 overview.counts = overview_counts(&load.snapshot);
                 overview.skipped = load.skipped;
-                let summary = skipped_summary(&overview.skipped, overview.type_count);
+                let summary = skipped_summary(&overview.skipped, overview.listed);
+                apply_default_collapse(&load.snapshot, &mut overview.seen, &mut self.collapsed);
                 self.apply_snapshot(load.snapshot);
                 match summary {
                     Some(summary) => self.status = summary,
@@ -333,6 +350,27 @@ impl App {
             }
         }
     }
+}
+
+/// Nested composites (depth 2 or more, with children) that were not in `seen` start
+/// collapsed. Afterwards `seen` is exactly the identities in `snapshot`, which prunes
+/// resources that are gone.
+fn apply_default_collapse(
+    snapshot: &Snapshot,
+    seen: &mut HashSet<Identity>,
+    collapsed: &mut HashSet<Identity>,
+) {
+    let mut now = HashSet::with_capacity(snapshot.nodes.len());
+    for node in snapshot.nodes.iter() {
+        if node.role != NodeRole::Resource {
+            continue;
+        }
+        if node.depth >= 2 && node.child_count > 0 && !seen.contains(&node.identity) {
+            collapsed.insert(node.identity.clone());
+        }
+        now.insert(node.identity.clone());
+    }
+    *seen = now;
 }
 
 /// A settle event runs only if it belongs to the latest action and automatic refresh is

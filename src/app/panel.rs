@@ -61,10 +61,17 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
     };
     let resources = HeaderRow::new(
         "Resources",
-        format!(
-            "{of_total} XRs{sep}{} roots{sep}{} kinds",
-            counts.roots, counts.kinds
-        ),
+        {
+            let managed = if counts.managed > 0 {
+                format!("{sep}{} managed", counts.managed)
+            } else {
+                String::new()
+            };
+            format!(
+                "{of_total} XRs{managed}{sep}{} roots{sep}{} kinds",
+                counts.roots, counts.kinds
+            )
+        },
         Tone::Revision,
     );
     let health = if counts.need_attention == 0 {

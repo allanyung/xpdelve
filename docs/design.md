@@ -54,15 +54,17 @@ The overview reuses the trace screen's snapshot, selection, filter, and render
 paths. Only the source differs. A load runs as one spawned task:
 
 ```text
-Kubernetes::xr_types           one aggregated discovery request
-  Kubernetes::list_xrs         every type across all namespaces, 8 in flight
-    build_forest               link XRs, apply the scope (spawn_blocking)
+Kubernetes::discover           one aggregated discovery request: XR types + kind catalog
+  Kubernetes::list_xrs         every XR type across all namespaces, 8 in flight
+    overview::managed_kinds       referenced kinds, minus Usage/ClusterUsage and XR types
+      Kubernetes::list_managed those kinds, 8 in flight, label-selected
+    build_forest               link XRs and managed resources, apply the scope (spawn_blocking)
       Snapshot::project_forest header rows plus the forest
         AppEvent::OverviewLoaded  generation checked, then apply_overview
 ```
 
 The overview does not call the Crossplane CLI. `src/overview.rs` holds the pure parts
-(type selection, discovery parsing, `Scope`, `build_forest`). The refresh logic
+(type selection, the discovery catalog, managed kind derivation, `Scope`, `build_forest`). The refresh logic
 and the per-screen view state live in `src/app/screen.rs`.
 
 The refresh contract matches the trace's. One load runs at a time, and a
@@ -106,16 +108,22 @@ for a header, and every action, mark, and mutation builds its target through
 that method, so a header can never be mutated, by construction rather than by
 checks at each call site.
 
-`build_forest` turns a flat list of XRs into a forest. An XR's identity is group,
-kind, namespace, and name, the same key as the trace uses. Edges come from
-`spec.crossplane.resourceRefs`, and a reference without a namespace inherits its
-parent's. Roots are the XRs no other XR references. Every XR appears exactly
+`build_forest` turns a flat list of XRs and a flat list of managed resources into a
+forest. An object's identity is group, kind, namespace, and name, the same key as
+the trace uses. Only XRs contribute edges, from `spec.crossplane.resourceRefs`. A
+reference with a namespace is exact. Without one, the parent's namespace is tried
+and then no namespace, so a cluster-scoped kind never gets an invented namespace.
+Children keep `resourceRefs` order. Only XRs can be roots, and they are the XRs no
+other XR references, so a managed resource nobody references is dropped. A managed
+resource is told from an XR in the projected tree by the Composition it references
+(`ProjectedNode::is_composite`), not by a new role, so the mutation guards stay
+the same for every `Resource` node. Every XR appears exactly
 once. Breadth-first placement from the roots gives a node that several parents
 reference to the first parent that reaches it, and cycles with no root are
 seeded in key order, so the result is the same on every load. Nested XRs from
 groups outside the scope still resolve under an included root. Only roots are
 filtered by scope. The count of distinct XRs before filtering is kept for the
-status panel.
+status panel, and the number of managed resources placed is kept beside it.
 
 Ordinary resource health preserves xpdig's Ready/Synced priority and its
 Crossplane v2 missing-condition exception. Package and package-revision roots
@@ -139,7 +147,10 @@ Upgrade state sits before `COMPOSITION` because it is the decision the screen
 exists to support. Header rows use the theme's semantic `group_row` style (mauve, bold; bold only without colours), unless their roll-up health is warning or unhealthy, which keeps the problem colour. They fill only `OBJECT`, with kind labels capped at 64
 cells (`compact_header_label` shortens the kind first, then the middle of the group, keeping the count) so one long group name does not widen the column for every row. The overview
 footer has its own hint groups (`overview_footer_groups`) and a first slot,
-`Enter:trace`, in place of `Enter:details`.
+`t:trace` hint, and its first slot stays `Enter:details`. Nested composites that
+have children start collapsed. `OverviewSession.seen` holds the identities already on
+screen, so `apply_overview` collapses only nodes new to it. A refresh never undoes a
+user's expand, and `]` stays expanded because every current identity is in `seen`.
 
 The main view is a full-width, initially expanded tree. Ordinary traces display
 `OBJECT`, `GROUP`, `SYNCED`, `SYNCED LAST`, `READY`, `READY LAST`, and `STATUS`,
@@ -254,8 +265,15 @@ an `APIGroupDiscoveryList` fails the load with a message that says so. Each type
 is then listed across all namespaces in pages of 500, with at most 8 requests in
 flight. A type that cannot be listed does not fail the load. It is skipped,
 recorded with its kind, group, and first error line, and summarized in the
-status line as `N of M types skipped`. Discovery and listing are read-only, so
-they run under `--readonly`.
+status line as `N of M types skipped`. The same discovery response carries a
+catalog of every served kind. After the XRs are listed, the kinds that their
+`resourceRefs` name (minus `Usage`, `ClusterUsage`, and XR types) are resolved
+through it and listed the same way, filtered by the label
+`crossplane.io/composite`. On the cluster used to design this, the selected lists
+held exactly the objects that XRs reference, with about 70% of the objects, and a full
+refresh took about two seconds and about 45 MB more resident memory. A referenced
+kind missing from the catalog, such as a core group kind, is skipped. Discovery
+and listing are read-only, so they run under `--readonly`.
 
 Kube-rs discovery resolves dynamic resources. Native APIs provide live YAML,
 events, delete, finalizer removal, pause, and unpause. Every mutation re-fetches
