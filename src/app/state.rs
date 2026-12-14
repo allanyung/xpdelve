@@ -123,6 +123,7 @@ impl App {
         Self {
             screen: Screen::Trace,
             overview: None,
+            connection: contexts::Connection::default(),
             trace_namespace: cli.namespace.clone(),
             resource,
             snapshot: None,
@@ -245,6 +246,7 @@ impl App {
             "health",
             PaletteAction::OpenHealthPicker,
         );
+        maybe_add_command(&mut entries, query, "ctx", PaletteAction::SwitchContext);
         maybe_add_command(
             &mut entries,
             query,
@@ -284,6 +286,17 @@ impl App {
         resource_kind_label(kind, groups.len() > 1)
     }
 
+    /// Which screen the `?` help describes.
+    pub(super) fn help_screen(&self) -> HelpScreen {
+        if self.screen == Screen::Overview {
+            HelpScreen::Overview
+        } else if self.upgrade_view {
+            HelpScreen::UpgradeView
+        } else {
+            HelpScreen::Trace
+        }
+    }
+
     pub(super) fn open_palette(&mut self) {
         self.mode = InputMode::Command;
         self.input.clear();
@@ -301,6 +314,71 @@ impl App {
                 .then_with(|| left.group.to_lowercase().cmp(&right.group.to_lowercase()))
         });
         kinds
+    }
+
+    /// Opens the context picker on the overview, or says why it cannot open.
+    pub(super) fn open_context_picker(&mut self) {
+        if let Some(reason) = self.context_switch_refusal() {
+            self.status = reason.into();
+            return;
+        }
+        let kubeconfig = contexts::load(self.cli.kubeconfig.as_deref());
+        let entries = kubeconfig
+            .as_ref()
+            .map(contexts::entries)
+            .unwrap_or_default();
+        let current = self
+            .overview_context()
+            .or_else(|| kubeconfig.and_then(|config| config.current_context));
+        self.open_context_picker_with(entries, current);
+    }
+
+    pub(super) fn open_context_picker_with(
+        &mut self,
+        entries: Vec<contexts::ContextEntry>,
+        current: Option<String>,
+    ) {
+        if entries.is_empty() {
+            self.status = "No contexts in the kubeconfig".into();
+            return;
+        }
+        self.modal = Some(Modal::ContextPicker {
+            entries,
+            current,
+            filter: String::new(),
+            cursor: 0,
+            scroll: 0,
+        });
+    }
+
+    fn context_switch_refusal(&self) -> Option<&'static str> {
+        contexts::switch_refusal(
+            self.screen == Screen::Overview,
+            !self.active_mutations.is_empty(),
+            self.connection.initial_done,
+        )
+    }
+
+    /// Starts connecting to `context` unless it is the one in use or a guard refuses. The
+    /// current view and client stay fully usable until the new connection commits.
+    pub(super) fn begin_context_switch(
+        &mut self,
+        context: &str,
+        current: Option<&str>,
+    ) -> UiAction {
+        if let Some(reason) = self.context_switch_refusal() {
+            self.status = reason.into();
+            return UiAction::None;
+        }
+        if current == Some(context) {
+            return UiAction::None;
+        }
+        let epoch = self.connection.begin_switch(context.to_owned());
+        self.status = text::sanitize(&format!("Connecting to {context}..."));
+        UiAction::ConnectContext {
+            epoch,
+            context: context.to_owned(),
+        }
     }
 
     pub(super) fn open_exclude_picker(&mut self) {
@@ -328,6 +406,11 @@ impl App {
                     .position(|filter| *filter == self.health_filter)
                     .unwrap_or_default();
                 self.modal = Some(Modal::HealthPicker { selected });
+                return UiAction::None;
+            }
+            PaletteAction::SwitchContext => {
+                self.leave_prompt();
+                self.open_context_picker();
                 return UiAction::None;
             }
             PaletteAction::ToggleUpgradable => {
@@ -946,31 +1029,32 @@ impl App {
             .offset()
     }
 
-    /// `[`. A trace keeps its root expanded and selects the first row. The overview collapses
-    /// every node, kind headers included, and keeps the selection on the selected row's
-    /// nearest visible ancestor, which is its header.
+    /// `[` in a trace: collapse every subtree below the root and select the first row. The
+    /// overview steps through expansion levels instead, see `step_expansion`.
     pub(super) fn collapse_all(&mut self) {
-        let overview = self.screen == Screen::Overview;
-        let chain = if overview {
-            self.selection_chain()
-        } else {
-            Vec::new()
-        };
+        if self.screen == Screen::Overview {
+            self.step_expansion(-1);
+            return;
+        }
         let Some(snapshot) = self.snapshot.clone() else {
             return;
         };
         self.collapsed = snapshot
             .nodes
             .iter()
-            .filter(|node| node.child_count > 0 && (overview || node.parent.is_some()))
+            .filter(|node| node.child_count > 0 && node.parent.is_some())
             .map(|node| node.identity.clone())
             .collect();
-        let visible = self.visible_shared();
-        let position = chain.iter().find_map(|identity| {
-            let index = snapshot.by_identity.get(identity)?;
-            visible.iter().position(|visible| visible == index)
-        });
-        self.set_selection(position.unwrap_or(0));
+        self.set_selection(0);
+    }
+
+    /// `]`: the overview steps toward fully expanded, a trace expands everything.
+    pub(super) fn expand_all(&mut self) {
+        if self.screen == Screen::Overview {
+            self.step_expansion(1);
+        } else {
+            self.collapsed.clear();
+        }
     }
 
     pub(super) fn expand_or_child(&mut self) {
@@ -1098,7 +1182,7 @@ impl App {
     /// Toggles the overview's upgrades-available-only filter, keeping the selection when it
     /// survives.
     pub(super) fn toggle_upgradable_only(&mut self) {
-        if self.screen != Screen::Overview {
+        if self.screen != Screen::Overview && !self.upgrade_view {
             self.status = OVERVIEW_ONLY.into();
             return;
         }
@@ -1112,7 +1196,7 @@ impl App {
     }
 
     /// Keeps the selected resource when it survives the filter, else selects the first row.
-    fn reselect_after_filter(&mut self) {
+    pub(super) fn reselect_after_filter(&mut self) {
         let visible = self.visible_shared();
         let position = self.snapshot.as_ref().and_then(|snapshot| {
             let identity = self.selection.identity.as_ref()?;

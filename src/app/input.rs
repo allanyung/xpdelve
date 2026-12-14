@@ -106,7 +106,11 @@ impl App {
         if area.contains((mouse.column, mouse.row).into())
             && let Some(delta) = vertical_wheel_delta(mouse, count)
         {
-            self.help_scroll = scroll_vertical(self.help_scroll, delta, help_max_scroll(area));
+            self.help_scroll = scroll_vertical(
+                self.help_scroll,
+                delta,
+                help_max_scroll(area, self.help_screen()),
+            );
         }
     }
 
@@ -575,7 +579,8 @@ impl App {
                 | Modal::FinalizerReview { .. }
                 | Modal::SkinPicker { .. }
                 | Modal::HealthPicker { .. }
-                | Modal::ExcludePicker { .. },
+                | Modal::ExcludePicker { .. }
+                | Modal::ContextPicker { .. },
             ) => false,
             None => {
                 self.mode == InputMode::Help
@@ -791,6 +796,56 @@ impl App {
                     }
                 }
             }
+            Modal::ContextPicker {
+                entries,
+                current,
+                filter,
+                cursor,
+                scroll,
+            } => {
+                let rows = contexts::matching(entries, filter);
+                let viewport = context_picker_viewport(terminal_area, entries.len());
+                let last = rows.len().saturating_sub(1);
+                match (key.code, key.modifiers) {
+                    (KeyCode::Esc, _) => {
+                        self.modal = None;
+                        return UiAction::None;
+                    }
+                    (KeyCode::Enter, _) => {
+                        let chosen = rows.get(*cursor).map(|index| entries[*index].name.clone());
+                        let current = current.clone();
+                        self.modal = None;
+                        return match chosen {
+                            Some(name) => self.begin_context_switch(&name, current.as_deref()),
+                            None => UiAction::None,
+                        };
+                    }
+                    (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::CONTROL) => {
+                        *cursor = cursor.saturating_sub(1);
+                    }
+                    (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
+                        *cursor = (*cursor + 1).min(last);
+                    }
+                    (KeyCode::PageUp, _) => *cursor = cursor.saturating_sub(viewport),
+                    (KeyCode::PageDown, _) => *cursor = (*cursor + viewport).min(last),
+                    (KeyCode::Backspace, _) => {
+                        filter.pop();
+                        *cursor = 0;
+                    }
+                    (KeyCode::Char(character), modifiers)
+                        if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
+                        filter.push(character);
+                        *cursor = 0;
+                    }
+                    _ => {}
+                }
+                let shown = contexts::matching(entries, filter).len();
+                *cursor = (*cursor).min(shown.saturating_sub(1));
+                *scroll = Scroller::with_offset(*scroll, shown.saturating_sub(viewport))
+                    .ensure_visible(*cursor, viewport)
+                    .offset();
+            }
             Modal::HealthPicker { selected } => {
                 let mut picker = ListPicker::with_cursor(*selected, HEALTH_FILTERS.len());
                 match picker.handle_key(key, 3) {
@@ -883,7 +938,7 @@ impl App {
     fn handle_help_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
         let area = centered(terminal_area, 72, 20);
         let body_height = help_body_height(area);
-        let max_scroll = help_max_scroll(area);
+        let max_scroll = help_max_scroll(area, self.help_screen());
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
                 self.mode = InputMode::Normal;
@@ -1005,7 +1060,7 @@ impl App {
             }
             (KeyCode::Right, _) => self.expand_or_child(),
             (KeyCode::Left, _) => self.collapse_or_parent(),
-            (KeyCode::Char(']'), _) => self.collapsed.clear(),
+            (KeyCode::Char(']'), _) => self.expand_all(),
             (KeyCode::Char('['), _) => self.collapse_all(),
             (KeyCode::Char('/'), _) => {
                 self.begin_prompt(InputMode::Filter, self.filter.clone());

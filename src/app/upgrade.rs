@@ -91,6 +91,25 @@ impl RevisionDiscovery {
         }
     }
 
+    /// Forgets the inventory of another cluster. The generation moves on so a discovery that
+    /// is still running against the old cluster is ignored when it lands.
+    pub(super) fn reset(&mut self) {
+        let Self {
+            index,
+            refreshing,
+            error,
+            generation,
+            pending,
+            stamp,
+        } = self;
+        *index = None;
+        *refreshing = false;
+        *error = None;
+        *generation += 1;
+        pending.clear();
+        *stamp = Stamp::next();
+    }
+
     pub(super) fn mark_pending(&mut self, identity: Identity, revision: String) {
         self.pending.insert(identity, revision);
         self.stamp = Stamp::next();
@@ -388,6 +407,7 @@ impl App {
 
     pub(super) fn enter_upgrade_view(&mut self) -> UiAction {
         self.upgrade_view = true;
+        self.upgradable_only = false;
         self.upgrade_marked.clear();
         self.clear_tree_interaction();
         // Cached results stay visible while the refresh runs.
@@ -401,6 +421,7 @@ impl App {
 
     pub(super) fn leave_upgrade_view(&mut self) {
         self.upgrade_view = false;
+        self.upgradable_only = false;
         self.upgrade_marked.clear();
         self.clear_tree_interaction();
         self.resource_horizontal_scroll = 0;
@@ -523,15 +544,22 @@ impl App {
     pub(super) fn handle_upgrade_key(&mut self, key: KeyEvent) -> bool {
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => {
-                if self.upgrade_marked.is_empty() {
-                    self.leave_upgrade_view();
-                } else {
+                if !self.upgrade_marked.is_empty() {
                     self.upgrade_marked.clear();
+                } else if self.upgradable_only {
+                    self.upgradable_only = false;
+                    self.status = "Showing all resources".into();
+                    self.reselect_after_filter();
+                } else {
+                    self.leave_upgrade_view();
                 }
             }
             (KeyCode::Char(' '), KeyModifiers::NONE) => self.toggle_mark(),
             (KeyCode::Char('a'), KeyModifiers::NONE) => self.mark_available_upgrades(),
-            (KeyCode::Enter, _) => self.request_upgrade_review(),
+            (KeyCode::Enter, _) | (KeyCode::Char('u'), KeyModifiers::NONE) => {
+                self.request_upgrade_review();
+            }
+            (KeyCode::Char('v'), KeyModifiers::NONE) => self.toggle_upgradable_only(),
             (KeyCode::Char('d' | 'x'), KeyModifiers::CONTROL)
             | (KeyCode::Char('p' | 'e' | 'f'), KeyModifiers::NONE) => {
                 self.status = "Not available in the upgrade view; press Esc to go back".into();

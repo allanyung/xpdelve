@@ -60,6 +60,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
             frame,
             centered(area, 72, 20),
             app.help_scroll,
+            app.help_screen(),
             &app.theme,
             app.config.ui.ascii,
         );
@@ -110,6 +111,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
             ),
             Modal::HealthPicker { .. } => centered(area, 58, 5),
             Modal::ExcludePicker { kinds, .. } => exclude_picker_area(area, kinds.len()),
+            Modal::ContextPicker { entries, .. } => context_picker_area(area, entries.len()),
         };
         render_modal(frame, modal_area, modal, &app.theme, app.config.ui.ascii);
     }
@@ -2187,6 +2189,7 @@ pub(super) fn palette_list_item<'a>(entry: &'a PaletteEntry, theme: &Theme) -> L
         PaletteAction::ClearKindFilter
         | PaletteAction::OpenExcludePicker
         | PaletteAction::OpenHealthPicker
+        | PaletteAction::SwitchContext
         | PaletteAction::ToggleUpgradable
         | PaletteAction::OpenSkinPicker
         | PaletteAction::OpenUpgradeView
@@ -2232,6 +2235,27 @@ pub(super) fn exclude_picker_area(area: Rect, kind_count: usize) -> Rect {
             .saturating_add(3)
             .clamp(8, 24),
     )
+}
+
+pub(super) fn context_picker_area(area: Rect, entry_count: usize) -> Rect {
+    centered(
+        area,
+        72,
+        u16::try_from(entry_count)
+            .unwrap_or(u16::MAX)
+            .saturating_add(4)
+            .clamp(8, 20),
+    )
+}
+
+/// Context rows that fit: the box less its borders, the filter line, and the hint line.
+pub(super) fn context_picker_viewport(area: Rect, entry_count: usize) -> usize {
+    usize::from(
+        context_picker_area(area, entry_count)
+            .height
+            .saturating_sub(4),
+    )
+    .max(1)
 }
 
 pub(super) fn render_status(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
@@ -2354,12 +2378,15 @@ fn wrap_help_description(description: &str, width: usize) -> Vec<String> {
 }
 
 /// Splits help lines into rows (binding, text) that fit `inner_width`.
-pub(super) fn help_rows(inner_width: u16) -> Vec<(Option<&'static str>, String, bool)> {
+pub(super) fn help_rows(
+    screen: HelpScreen,
+    inner_width: u16,
+) -> Vec<(Option<&'static str>, String, bool)> {
     let wrap_width = (inner_width as usize).saturating_sub(HELP_DESCRIPTION_COLUMN);
     let mut rows = Vec::new();
-    for line in HELP_LINES {
+    for line in super::help::help_lines(screen) {
         if line.is_empty() || !line.starts_with(' ') {
-            rows.push((None, (*line).to_string(), !line.is_empty()));
+            rows.push((None, line.to_string(), !line.is_empty()));
             continue;
         }
         let (binding, description) = line.split_at(HELP_DESCRIPTION_COLUMN.min(line.len()));
@@ -2374,8 +2401,8 @@ pub(super) fn help_rows(inner_width: u16) -> Vec<(Option<&'static str>, String, 
     rows
 }
 
-pub(super) fn help_row_count(area: Rect) -> u16 {
-    help_rows(area.width.saturating_sub(2)).len() as u16
+pub(super) fn help_row_count(area: Rect, screen: HelpScreen) -> u16 {
+    help_rows(screen, area.width.saturating_sub(2)).len() as u16
 }
 
 /// One blank row above the content and one above the footer, dropped on tiny terminals.
@@ -2388,8 +2415,8 @@ pub(super) fn help_body_height(area: Rect) -> u16 {
     inner_height.saturating_sub(1 + 2 * help_padding(inner_height))
 }
 
-pub(super) fn help_max_scroll(area: Rect) -> u16 {
-    help_row_count(area).saturating_sub(help_body_height(area))
+pub(super) fn help_max_scroll(area: Rect, screen: HelpScreen) -> u16 {
+    help_row_count(area, screen).saturating_sub(help_body_height(area))
 }
 
 /// The right border column beside `body`, rows of the body only, inside the
@@ -2437,11 +2464,12 @@ pub(super) fn render_help(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     scroll: u16,
+    screen: HelpScreen,
     theme: &Theme,
     ascii: bool,
 ) {
     clear_overlay(frame, area, theme);
-    let max_scroll = help_max_scroll(area);
+    let max_scroll = help_max_scroll(area, screen);
     let scroll = scroll.min(max_scroll);
     let scrollable = max_scroll > 0;
     let block = bordered_block(" Help ".to_string(), theme);
@@ -2455,7 +2483,7 @@ pub(super) fn render_help(
         Constraint::Length(1),
     ])
     .split(inner);
-    let lines = help_rows(inner.width)
+    let lines = help_rows(screen, inner.width)
         .into_iter()
         .map(|(binding, text, header)| match binding {
             None if text.is_empty() => Line::default(),
@@ -3171,6 +3199,85 @@ pub(super) fn render_modal(
                 .highlight_symbol("● ")
                 .highlight_style(theme.selected_row());
             frame.render_stateful_widget(list, area, &mut state);
+        }
+        Modal::ContextPicker {
+            entries,
+            current,
+            filter,
+            cursor,
+            scroll,
+        } => {
+            let block = bordered_block(" Switch context ", theme);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            let regions = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(" filter: ", theme.subtle()),
+                    Span::raw(text::sanitize(filter).to_string()),
+                    Span::styled(if ascii { "_" } else { "▏" }, theme.subtle()),
+                ])),
+                regions[0],
+            );
+            let rows = contexts::matching(entries, filter);
+            let viewport = usize::from(regions[1].height);
+            let end = scroll.saturating_add(viewport).min(rows.len());
+            let name_width = entries
+                .iter()
+                .map(|entry| entry.name.width())
+                .max()
+                .unwrap_or(0);
+            let mark = if ascii { "*" } else { "●" };
+            let items = rows[(*scroll).min(end)..end]
+                .iter()
+                .map(|index| {
+                    let entry = &entries[*index];
+                    let active = current.as_deref() == Some(entry.name.as_str());
+                    ListItem::new(Line::from(vec![
+                        Span::styled(
+                            if active {
+                                format!(" {mark} ")
+                            } else {
+                                "   ".to_owned()
+                            },
+                            theme.fg(theme.palette.green()),
+                        ),
+                        Span::raw(pad_or_truncate(&text::sanitize(&entry.name), name_width)),
+                        Span::styled(
+                            format!("  {}", text::sanitize(&entry.cluster)),
+                            theme.subtle(),
+                        ),
+                    ]))
+                })
+                .collect::<Vec<_>>();
+            let mut state = ListState::default();
+            if !rows.is_empty() {
+                state.select(Some(cursor.saturating_sub(*scroll)));
+            }
+            frame.render_stateful_widget(
+                List::new(items).highlight_style(theme.selected_row()),
+                regions[1],
+                &mut state,
+            );
+            if rows.is_empty() {
+                frame.render_widget(
+                    Paragraph::new(" No matching contexts").style(theme.subtle()),
+                    regions[1],
+                );
+            }
+            frame.render_widget(
+                Paragraph::new(hint_line(
+                    " type:filter  ↑/↓:select  Enter:switch  Esc:cancel",
+                    theme,
+                ))
+                .style(theme.subtle()),
+                regions[2],
+            );
         }
         Modal::ExcludePicker {
             kinds,

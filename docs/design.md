@@ -89,6 +89,16 @@ fails to compile until it is handled. Returning swaps them back, cancels the
 trace, and requests one overview refresh. The overview does not refresh while a
 trace is open.
 
+Every Kubernetes connect carries an epoch, and `AppEvent::KubernetesReady` returns it.
+The startup connect is epoch 0. `:ctx` bumps the epoch, so a result from an older
+connect is ignored (`Connection::classify`). A context switch is transactional: the
+old client and view stay live while the new client connects. On success
+`commit_context_switch` swaps the client and resets per-cluster state in one step,
+using the same exhaustive swap as the trace screen for view fields, a revision
+inventory reset, and a new overview generation, so a load still running against the
+old cluster is discarded. `in_flight` is kept, so loads never overlap. On failure only
+the status changes.
+
 ## Domain model
 
 The typed trace envelope contains a generic Kubernetes JSON object, optional
@@ -154,7 +164,7 @@ footer has its own hint groups (`overview_footer_groups`) and a first slot,
 `t:trace` hint, and its first slot stays `Enter:details`. Nested composites that
 have children start collapsed. `OverviewSession.seen` holds the identities already on
 screen, so `apply_overview` collapses only nodes new to it. A refresh never undoes a
-user's expand, and `]` stays expanded because every current identity is in `seen`.
+user's expand. `OverviewSession.expansion` (`Collapsed`, `Default`, `Expanded`) is the single source of truth for which rows start collapsed: `Expansion::collapses` serves both `[`/`]` stepping and the new-row rule in `apply_overview`, and applying a level marks every current identity as seen.
 
 The main view is a full-width, initially expanded tree. Ordinary traces display
 `OBJECT`, `GROUP`, `SYNCED`, `SYNCED LAST`, `READY`, `READY LAST`, and `STATUS`,

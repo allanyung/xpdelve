@@ -1,0 +1,216 @@
+use std::path::Path;
+
+use kube::config::Kubeconfig;
+
+/// One kubeconfig context as the picker lists it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ContextEntry {
+    pub(super) name: String,
+    pub(super) cluster: String,
+}
+
+/// Reads the kubeconfig the way `Kubernetes::connect` does: the given path, else the default
+/// loading rules. `None` when none can be read.
+pub(super) fn load(kubeconfig: Option<&Path>) -> Option<Kubeconfig> {
+    match kubeconfig {
+        Some(path) => Kubeconfig::read_from(path).ok(),
+        None => Kubeconfig::read().ok(),
+    }
+}
+
+/// The contexts of `kubeconfig` sorted by name, ignoring case.
+pub(super) fn entries(kubeconfig: &Kubeconfig) -> Vec<ContextEntry> {
+    let mut entries: Vec<_> = kubeconfig
+        .contexts
+        .iter()
+        .map(|named| ContextEntry {
+            name: named.name.clone(),
+            cluster: named
+                .context
+                .as_ref()
+                .map_or_else(|| "-".to_owned(), |context| context.cluster.clone()),
+        })
+        .collect();
+    entries.sort_by(|left, right| {
+        left.name
+            .to_lowercase()
+            .cmp(&right.name.to_lowercase())
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    entries
+}
+
+/// Indices of the entries whose name or cluster contains `filter`, ignoring case.
+pub(super) fn matching(entries: &[ContextEntry], filter: &str) -> Vec<usize> {
+    let needle = filter.trim().to_lowercase();
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            needle.is_empty()
+                || entry.name.to_lowercase().contains(&needle)
+                || entry.cluster.to_lowercase().contains(&needle)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Why a context switch cannot start now, if it cannot.
+pub(super) fn switch_refusal(
+    on_overview: bool,
+    mutations_in_flight: bool,
+    initial_connect_done: bool,
+) -> Option<&'static str> {
+    if !on_overview {
+        Some("Switch context from the overview")
+    } else if mutations_in_flight {
+        Some("Wait for running changes to finish before switching context")
+    } else if !initial_connect_done {
+        Some("Still connecting; try again in a moment")
+    } else {
+        None
+    }
+}
+
+/// What a finished connection attempt means, given the app's latest connect epoch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum ConnectionEvent {
+    /// A result from an attempt that a newer one superseded.
+    Stale,
+    /// The connection made at startup.
+    Initial,
+    /// A context switch succeeded and is ready to commit.
+    Switched,
+    /// A context switch failed; the named context stays unused.
+    SwitchFailed(String),
+}
+
+/// Connection bookkeeping. Every connect carries `epoch`, and only the latest one counts.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Connection {
+    pub(super) epoch: u64,
+    /// The context a switch is connecting to.
+    pub(super) pending: Option<String>,
+    /// The startup connect has finished, whether it worked or not.
+    pub(super) initial_done: bool,
+}
+
+impl Connection {
+    /// Starts a switch and returns the epoch its connect must carry.
+    pub(super) fn begin_switch(&mut self, context: String) -> u64 {
+        self.epoch += 1;
+        self.pending = Some(context);
+        self.epoch
+    }
+
+    pub(super) fn classify(&mut self, epoch: u64, succeeded: bool) -> ConnectionEvent {
+        if epoch != self.epoch {
+            return ConnectionEvent::Stale;
+        }
+        match (&self.pending, succeeded) {
+            (None, _) => {
+                self.initial_done = true;
+                ConnectionEvent::Initial
+            }
+            (Some(_), true) => ConnectionEvent::Switched,
+            (Some(_), false) => {
+                ConnectionEvent::SwitchFailed(self.pending.take().unwrap_or_default())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kubeconfig() -> Kubeconfig {
+        Kubeconfig::from_yaml(
+            r"
+apiVersion: v1
+kind: Config
+current-context: prod
+clusters: []
+users: []
+contexts:
+- name: prod
+  context: {cluster: eks-prod, user: u}
+- name: Dev
+  context: {cluster: kind-dev, user: u}
+- name: staging
+  context: {cluster: eks-stage, user: u}
+",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn entries_are_sorted_by_name_ignoring_case_with_their_cluster() {
+        let found = entries(&kubeconfig());
+        let pairs: Vec<_> = found
+            .iter()
+            .map(|e| (e.name.as_str(), e.cluster.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("Dev", "kind-dev"),
+                ("prod", "eks-prod"),
+                ("staging", "eks-stage")
+            ]
+        );
+        assert!(entries(&Kubeconfig::default()).is_empty());
+    }
+
+    #[test]
+    fn matching_filters_name_or_cluster_ignoring_case() {
+        let found = entries(&kubeconfig());
+        assert_eq!(matching(&found, ""), [0, 1, 2]);
+        assert_eq!(matching(&found, "  "), [0, 1, 2]);
+        assert_eq!(matching(&found, "DEV"), [0]);
+        assert_eq!(matching(&found, "eks"), [1, 2]);
+        assert_eq!(matching(&found, "stage"), [2]);
+        assert!(matching(&found, "nothing").is_empty());
+    }
+
+    #[test]
+    fn refusals_follow_the_guards_in_order() {
+        assert_eq!(
+            switch_refusal(false, true, false),
+            Some("Switch context from the overview")
+        );
+        assert!(
+            switch_refusal(true, true, true)
+                .unwrap()
+                .contains("running changes")
+        );
+        assert!(
+            switch_refusal(true, false, false)
+                .unwrap()
+                .contains("Still connecting")
+        );
+        assert_eq!(switch_refusal(true, false, true), None);
+    }
+
+    #[test]
+    fn only_the_latest_epoch_counts() {
+        let mut connection = Connection::default();
+        assert_eq!(connection.classify(0, true), ConnectionEvent::Initial);
+        assert!(connection.initial_done);
+
+        let first = connection.begin_switch("a".into());
+        let second = connection.begin_switch("b".into());
+        assert_ne!(first, second);
+        assert_eq!(connection.classify(first, true), ConnectionEvent::Stale);
+        assert_eq!(connection.classify(0, true), ConnectionEvent::Stale);
+        assert_eq!(connection.pending.as_deref(), Some("b"));
+        assert_eq!(connection.classify(second, true), ConnectionEvent::Switched);
+
+        let third = connection.begin_switch("c".into());
+        assert_eq!(
+            connection.classify(third, false),
+            ConnectionEvent::SwitchFailed("c".into())
+        );
+        assert_eq!(connection.pending, None);
+    }
+}

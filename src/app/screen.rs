@@ -3,7 +3,7 @@ use super::*;
 use crate::model::Health;
 use crate::overview::{Scope, SkippedType};
 
-pub(super) const OVERVIEW_ONLY: &str = "Only available in the overview";
+pub(super) const OVERVIEW_ONLY: &str = "Only available in the overview and the upgrade view";
 
 pub(super) const UNKNOWN_CONTEXT: &str = "current context";
 
@@ -16,6 +16,57 @@ pub(super) const OVERVIEW_UNAVAILABLE: &str =
 pub(super) enum Screen {
     Overview,
     Trace,
+}
+
+/// How far the overview tree is expanded. `[` and `]` step through the levels, and the level
+/// alone decides which rows start collapsed, both when it is applied and for rows new to a
+/// refresh.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum Expansion {
+    /// Only the group header rows show.
+    Collapsed,
+    /// Groups and root XRs are open, and nested XRs with children are closed.
+    #[default]
+    Default,
+    /// Nothing is collapsed.
+    Expanded,
+}
+
+impl Expansion {
+    /// Whether `node` is collapsed at this level.
+    pub(super) fn collapses(self, node: &ProjectedNode) -> bool {
+        node.child_count > 0
+            && match self {
+                Self::Collapsed => true,
+                Self::Default => node.role == NodeRole::Resource && node.depth >= 2,
+                Self::Expanded => false,
+            }
+    }
+
+    fn stepped(self, delta: i8) -> Self {
+        match (self, delta.signum()) {
+            (Self::Expanded, -1) | (Self::Collapsed, 1) => Self::Default,
+            (Self::Default, -1) | (Self::Collapsed, -1) => Self::Collapsed,
+            (Self::Default, 1) | (Self::Expanded, 1) => Self::Expanded,
+            (level, _) => level,
+        }
+    }
+
+    fn applied_message(self) -> &'static str {
+        match self {
+            Self::Collapsed => "Collapsed to groups",
+            Self::Default => "Default expansion",
+            Self::Expanded => "Expanded all",
+        }
+    }
+
+    fn limit_message(self) -> &'static str {
+        match self {
+            Self::Collapsed => "Already fully collapsed",
+            Self::Default => "Default expansion",
+            Self::Expanded => "Already fully expanded",
+        }
+    }
 }
 
 /// The result of one overview load, built off the input path.
@@ -80,9 +131,43 @@ pub(super) struct OverviewSession {
     /// set start collapsed when they are nested composites, so a refresh never undoes a
     /// choice and `]` stays expanded.
     pub(super) seen: HashSet<Identity>,
+    /// The level `[` and `]` last applied. New rows follow it.
+    pub(super) expansion: Expansion,
 }
 
 impl OverviewSession {
+    /// Forgets everything learned from the old cluster. `in_flight` stays, so a load still
+    /// running against the old cluster cannot overlap the next one, and the bumped
+    /// `generation` and `settle_epoch` make its result and any follow-up refresh stale.
+    fn reset_for_new_cluster(&mut self) {
+        let Self {
+            generation,
+            settle_epoch,
+            in_flight: _,
+            pending,
+            stash,
+            skipped,
+            type_count,
+            listed,
+            total,
+            counts,
+            scope: _,
+            seen,
+            expansion,
+        } = self;
+        *generation = generation.wrapping_add(1);
+        *settle_epoch = settle_epoch.wrapping_add(1);
+        *pending = false;
+        *stash = None;
+        skipped.clear();
+        *type_count = 0;
+        *listed = 0;
+        *total = 0;
+        *counts = OverviewCounts::default();
+        seen.clear();
+        *expansion = Expansion::default();
+    }
+
     pub(super) fn new(scope: Scope) -> Self {
         Self {
             generation: 0,
@@ -97,6 +182,7 @@ impl OverviewSession {
             counts: OverviewCounts::default(),
             scope,
             seen: HashSet::new(),
+            expansion: Expansion::default(),
         }
     }
 }
@@ -287,6 +373,78 @@ impl App {
             })
     }
 
+    /// `[` (`delta` < 0) and `]` (`delta` > 0) on the overview. The target level is applied
+    /// every time, so a press at either end resets rows toggled by hand. The highlighted
+    /// resource stays highlighted when it remains visible, else its nearest visible
+    /// ancestor does.
+    pub(super) fn step_expansion(&mut self, delta: i8) {
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        let chain = self.selection_chain();
+        let before = self.visible_shared();
+        let Some(overview) = self.overview.as_mut() else {
+            return;
+        };
+        let level = overview.expansion.stepped(delta);
+        let unchanged = level == overview.expansion;
+        overview.expansion = level;
+        overview.seen = snapshot
+            .nodes
+            .iter()
+            .map(|node| node.identity.clone())
+            .collect();
+        self.collapsed = snapshot
+            .nodes
+            .iter()
+            .filter(|node| level.collapses(node))
+            .map(|node| node.identity.clone())
+            .collect();
+        let visible = self.visible_shared();
+        let position = chain.iter().find_map(|identity| {
+            let index = snapshot.by_identity.get(identity)?;
+            visible.iter().position(|visible| visible == index)
+        });
+        self.set_selection(position.unwrap_or(0));
+        self.status = if unchanged && *before == *visible {
+            level.limit_message()
+        } else {
+            level.applied_message()
+        }
+        .into();
+    }
+
+    /// Commits a finished context switch as a fresh start on the new cluster. The caller has
+    /// already stored the new client. Per-cluster state resets; theme, column toggles, ASCII,
+    /// and the refresh pause stay.
+    pub(super) fn commit_context_switch(&mut self) {
+        let Some(context) = self.connection.pending.take() else {
+            return;
+        };
+        self.cli.context = Some(context.clone());
+        self.kube_context = context.clone();
+        let paused = self.paused;
+        let mut fresh = ViewStash::default();
+        self.swap_view(&mut fresh);
+        self.paused = paused;
+        self.revisions.reset();
+        self.upgrade_marked.clear();
+        self.upgrade_view = false;
+        self.modal = None;
+        self.resource_missing = false;
+        self.loading = false;
+        if let Some(overview) = self.overview.as_mut() {
+            overview.reset_for_new_cluster();
+        }
+        self.kubernetes_status = "Kubernetes client ready".into();
+        self.status = text::sanitize(&format!("Switched to {context}"));
+    }
+
+    /// A switch failed: say so and change nothing else.
+    pub(super) fn fail_context_switch(&mut self, context: &str, error: &str) {
+        self.status = text::sanitize(&format!("Could not connect to {context}: {error}"));
+    }
+
     pub(super) fn overview_auto_refresh_enabled(&self) -> bool {
         self.screen == Screen::Overview && !self.loading && !self.paused && !self.cli.no_watch
     }
@@ -350,7 +508,12 @@ impl App {
                 overview.counts = overview_counts(&load.snapshot);
                 overview.skipped = load.skipped;
                 let summary = skipped_summary(&overview.skipped, overview.listed);
-                apply_default_collapse(&load.snapshot, &mut overview.seen, &mut self.collapsed);
+                apply_default_collapse(
+                    &load.snapshot,
+                    overview.expansion,
+                    &mut overview.seen,
+                    &mut self.collapsed,
+                );
                 self.apply_snapshot(load.snapshot);
                 match summary {
                     Some(summary) => self.status = summary,
@@ -367,20 +530,18 @@ impl App {
     }
 }
 
-/// Nested composites (depth 2 or more, with children) that were not in `seen` start
-/// collapsed. Afterwards `seen` is exactly the identities in `snapshot`, which prunes
-/// resources that are gone.
+/// Rows that were not in `seen` start collapsed when the current `level` collapses them.
+/// Afterwards `seen` is exactly the identities in `snapshot`, which prunes rows that are
+/// gone. A row the user opened or closed keeps that state, because it is already seen.
 fn apply_default_collapse(
     snapshot: &Snapshot,
+    level: Expansion,
     seen: &mut HashSet<Identity>,
     collapsed: &mut HashSet<Identity>,
 ) {
     let mut now = HashSet::with_capacity(snapshot.nodes.len());
     for node in snapshot.nodes.iter() {
-        if node.role != NodeRole::Resource {
-            continue;
-        }
-        if node.depth >= 2 && node.child_count > 0 && !seen.contains(&node.identity) {
+        if level.collapses(node) && !seen.contains(&node.identity) {
             collapsed.insert(node.identity.clone());
         }
         now.insert(node.identity.clone());

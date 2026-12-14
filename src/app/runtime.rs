@@ -1,3 +1,4 @@
+use super::contexts::ConnectionEvent;
 use super::events::{FRAME_INTERVAL, InputView, SPINNER_INTERVAL, WheelBatch, WheelInput};
 use super::render::render;
 use super::state::ACTION_IN_PROGRESS;
@@ -58,6 +59,8 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
     request_active_refresh(&mut app, cli, &sender, &mut active, true);
 
     while !app.quit {
+        // The context can change while running, so take the CLI from the app each pass.
+        let cli = &app.cli.clone();
         update_refresh_interval(&mut refresh, app.config.interval());
         app.apply_deferred_snapshot();
         let current_view = InputView::of(&app);
@@ -175,28 +178,43 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
                     AppEvent::InspectorLoaded { generation, result } => {
                         app.apply_inspection(generation, result);
                     }
-                    AppEvent::KubernetesReady(result) => match result {
-                        Ok(kubernetes) => {
-                            if let Some(context) = kubernetes.context_name() {
-                                app.kube_context = context;
+                    AppEvent::KubernetesReady { epoch, result } => {
+                        match app.connection.classify(epoch, result.is_ok()) {
+                            ConnectionEvent::Stale => {}
+                            ConnectionEvent::Initial => match result {
+                                Ok(kubernetes) => {
+                                    if let Some(context) = kubernetes.context_name() {
+                                        app.kube_context = context;
+                                    }
+                                    app.kubernetes = Some(kubernetes);
+                                    app.kubernetes_status = "Kubernetes client ready".into();
+                                    if app.upgrade_view {
+                                        start_revision_discovery(&mut app, &sender);
+                                    }
+                                    if app.overview_refresh_due() {
+                                        request_overview_refresh(&mut app, &sender);
+                                    }
+                                }
+                                Err(error) => {
+                                    app.kubernetes_status = format!("Kubernetes actions unavailable: {error}");
+                                    if app.overview_refresh_due() {
+                                        app.status.clone_from(&app.kubernetes_status);
+                                        app.loading = false;
+                                    }
+                                }
+                            },
+                            ConnectionEvent::Switched => {
+                                if let Ok(kubernetes) = result {
+                                    app.kubernetes = Some(kubernetes);
+                                    app.commit_context_switch();
+                                    request_overview_refresh(&mut app, &sender);
+                                }
                             }
-                            app.kubernetes = Some(kubernetes);
-                            app.kubernetes_status = "Kubernetes client ready".into();
-                            if app.upgrade_view {
-                                start_revision_discovery(&mut app, &sender);
-                            }
-                            if app.overview_refresh_due() {
-                                request_overview_refresh(&mut app, &sender);
+                            ConnectionEvent::SwitchFailed(context) => {
+                                app.fail_context_switch(&context, &result.err().unwrap_or_default());
                             }
                         }
-                        Err(error) => {
-                            app.kubernetes_status = format!("Kubernetes actions unavailable: {error}");
-                            if app.overview_refresh_due() {
-                                app.status.clone_from(&app.kubernetes_status);
-                                app.loading = false;
-                            }
-                        }
-                    },
+                    }
                     AppEvent::ActionFinished { kind, identities, failed, result, refresh } => {
                         let batch = identities.len() > 1;
                         let succeeded = if batch {
@@ -289,6 +307,7 @@ async fn handle_ui_action(
             }
         }
         UiAction::Inspect(target) => start_inspection(app, target, sender),
+        UiAction::ConnectContext { epoch, context } => connect_context(cli, epoch, context, sender),
         action => start_action(app, action, sender, cli),
     }
 }
@@ -318,7 +337,22 @@ fn connect_kubernetes(cli: &Cli, sender: &mpsc::Sender<AppEvent>) {
         let result = Kubernetes::connect(kubeconfig.as_deref(), context.as_deref())
             .await
             .map_err(|error| error.to_string());
-        let _ = sender.send(AppEvent::KubernetesReady(result)).await;
+        let _ = sender
+            .send(AppEvent::KubernetesReady { epoch: 0, result })
+            .await;
+    });
+}
+
+fn connect_context(cli: &Cli, epoch: u64, context: String, sender: &mpsc::Sender<AppEvent>) {
+    let kubeconfig = cli.kubeconfig.clone();
+    let sender = sender.clone();
+    tokio::spawn(async move {
+        let result = Kubernetes::connect(kubeconfig.as_deref(), Some(&context))
+            .await
+            .map_err(|error| crate::kubernetes::format_error(&error));
+        let _ = sender
+            .send(AppEvent::KubernetesReady { epoch, result })
+            .await;
     });
 }
 
@@ -496,6 +530,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
             UiAction::None
             | UiAction::Refresh
             | UiAction::LeaveTrace
+            | UiAction::ConnectContext { .. }
             | UiAction::DiscoverRevisions
             | UiAction::Inspect(..)
             | UiAction::Edit(_)

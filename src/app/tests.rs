@@ -4244,7 +4244,7 @@ fn upgrade_footer_fits_the_width_and_keeps_essentials() {
     let groups = upgrade_footer_groups();
     assert_eq!(
         fit_hints(&groups, WIDE),
-        " Space:mark  a:mark-available  Enter:review  Left/Right:collapse/expand  ::command  /:filter  r:refresh  ?:help  Esc:back"
+        " Space:mark  a:mark upgradable  Enter:review  u:review  Left/Right:collapse/expand  ::command  /:filter  v:upgradable  r:refresh  ?:help  Esc:back"
     );
     let mut previous = usize::MAX;
     for width in (20..=WIDE).rev() {
@@ -4441,7 +4441,10 @@ fn help_mouse_wheel_scrolls_and_clamps_without_a_snapshot() {
     for _ in 0..30 {
         app.handle_mouse(event, area);
     }
-    assert_eq!(app.help_scroll, help_max_scroll(help_area));
+    assert_eq!(
+        app.help_scroll,
+        help_max_scroll(help_area, HelpScreen::Trace)
+    );
     for _ in 0..30 {
         app.handle_mouse(
             MouseEvent {
@@ -4467,7 +4470,7 @@ fn help_frame_with(screen: Rect, area: Rect, scroll: u16, ascii: bool) -> Vec<St
     ))
     .unwrap();
     terminal
-        .draw(|frame| render_help(frame, area, scroll, &app.theme, ascii))
+        .draw(|frame| render_help(frame, area, scroll, HelpScreen::Trace, &app.theme, ascii))
         .unwrap();
     buffer_rows(terminal.backend().buffer())
 }
@@ -4529,7 +4532,7 @@ fn help_inner(row: &str, area: Rect) -> String {
 fn help_modal_pads_content_from_border_and_footer() {
     let screen = Rect::new(0, 0, 80, 24);
     let area = centered(screen, 72, 20);
-    let rows = help_rows(area.width - 2);
+    let rows = help_rows(HelpScreen::Trace, area.width - 2);
     let first = rows.first().unwrap().1.trim().to_string();
     let last = rows.last().unwrap().1.trim().to_string();
     let top_y = usize::from(area.y);
@@ -4539,7 +4542,7 @@ fn help_modal_pads_content_from_border_and_footer() {
     assert!(help_inner(&frame[top_y + 1], area).is_empty());
     assert!(help_inner(&frame[top_y + 2], area).contains(&first));
 
-    let frame = help_frame(screen, area, help_max_scroll(area));
+    let frame = help_frame(screen, area, help_max_scroll(area, HelpScreen::Trace));
     assert!(help_inner(&frame[bottom_y - 1], area).contains("close"));
     assert!(help_inner(&frame[bottom_y - 2], area).is_empty());
     assert!(help_inner(&frame[bottom_y - 3], area).contains(&last));
@@ -4567,7 +4570,7 @@ fn help_modal_shows_scrollbar_only_when_content_overflows() {
     let screen = Rect::new(0, 0, 80, 24);
     let area = centered(screen, 72, 20);
     let title_y = usize::from(area.y);
-    let max = help_max_scroll(area);
+    let max = help_max_scroll(area, HelpScreen::Trace);
     assert!(max > 2);
 
     let top = help_frame(screen, area, 0);
@@ -4629,7 +4632,7 @@ fn help_modal_scrollbar_uses_ascii_glyphs() {
     let screen = Rect::new(0, 0, 80, 24);
     let area = centered(screen, 72, 20);
     let top = help_frame_with(screen, area, 0, true);
-    let end = help_frame_with(screen, area, help_max_scroll(area), true);
+    let end = help_frame_with(screen, area, help_max_scroll(area, HelpScreen::Trace), true);
     let top_col = help_scrollbar_column(&top, area);
     let end_col = help_scrollbar_column(&end, area);
     let top_thumb = thumb_rows(&top_col, '#');
@@ -4819,8 +4822,8 @@ fn help_modal_drops_padding_on_tiny_terminals() {
     assert_eq!(help_body_height(area), 2);
     let frame = help_frame(screen, area, 0);
     assert!(!help_inner(&frame[1], area).is_empty());
-    let frame = help_frame(screen, area, help_max_scroll(area));
-    let last = help_rows(area.width - 2)
+    let frame = help_frame(screen, area, help_max_scroll(area, HelpScreen::Trace));
+    let last = help_rows(HelpScreen::Trace, area.width - 2)
         .last()
         .unwrap()
         .1
@@ -6272,7 +6275,11 @@ fn batch_completion_clears_marks_and_reports_partial_failures() {
 
 #[test]
 fn paused_footer_and_help_describe_space_and_p_only() {
-    assert!(HELP_LINES.iter().any(|line| line.contains("Space")));
+    assert!(
+        help::help_lines(HelpScreen::Trace)
+            .iter()
+            .any(|line| line.contains("Space"))
+    );
     let app = app();
     let rendered = render_to_string(&app, 240, 16);
     assert!(rendered.contains("Space:mark"));
@@ -6284,7 +6291,7 @@ fn paused_footer_and_help_describe_space_and_p_only() {
     assert!(rendered.find("::command").unwrap() < rendered.find(":upgrade").unwrap());
     assert!(rendered.find("f:reconcile").unwrap() < rendered.find("d:describe").unwrap());
     assert!(
-        HELP_LINES
+        help::help_lines(HelpScreen::Trace)
             .iter()
             .any(|line| line.contains("request immediate reconcile"))
     );
@@ -6292,7 +6299,7 @@ fn paused_footer_and_help_describe_space_and_p_only() {
 
 #[test]
 fn help_lines_group_headings_appear_in_order() {
-    let headings: Vec<&str> = HELP_LINES
+    let headings: Vec<&str> = help::help_lines(HelpScreen::Trace)
         .iter()
         .copied()
         .filter(|line| !line.is_empty() && !line.starts_with(' '))
@@ -6698,7 +6705,7 @@ fn upgrade_review_applies_only_after_enter_and_respects_read_only() {
 }
 
 #[test]
-fn upgrade_view_blocks_other_mutations_and_exits_with_u_or_esc() {
+fn upgrade_view_blocks_other_mutations_and_exits_with_esc() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
     for code in [KeyCode::Char('p'), KeyCode::Char('e')] {
@@ -7075,7 +7082,11 @@ fn removed_keybindings_stay_unbound() {
     ));
     assert!(!upgrades.upgrade_view);
 
-    assert!(!HELP_LINES.iter().any(|line| line.contains("p / u")));
+    assert!(
+        !help::help_lines(HelpScreen::Trace)
+            .iter()
+            .any(|line| line.contains("p / u"))
+    );
     assert!(!render_to_string(&app, 240, 16).contains("u:unpause"));
 }
 
@@ -7378,6 +7389,84 @@ fn upgrade_command_opens_the_view() {
 }
 
 #[test]
+fn u_reviews_in_the_upgrade_view_exactly_like_enter_and_is_unused_outside_it() {
+    let mut app = app_for_upgrades();
+    assert!(matches!(key(&mut app, KeyCode::Char('u')), UiAction::None));
+    assert!(app.modal.is_none() && app.status.is_empty());
+    assert!(matches!(key(&mut app, KeyCode::Char('v')), UiAction::None));
+    assert!(!app.upgradable_only && app.status.is_empty());
+
+    open_upgrade(&mut app);
+    with_full_revisions(&mut app);
+    key(&mut app, KeyCode::Char('u'));
+    let Some(Modal::UpgradeReview { plans: by_u, .. }) = app.modal.take() else {
+        panic!("u opens the review");
+    };
+    key(&mut app, KeyCode::Enter);
+    let Some(Modal::UpgradeReview {
+        plans: by_enter, ..
+    }) = app.modal.take()
+    else {
+        panic!("Enter opens the review");
+    };
+    assert_eq!(by_u.len(), by_enter.len());
+    app.config.read_only = true;
+    key(&mut app, KeyCode::Char('u'));
+    assert!(app.modal.is_none() && app.status.contains("read-only"));
+}
+
+fn upgrade_view_names(app: &App) -> Vec<String> {
+    let snapshot = app.snapshot.as_ref().unwrap();
+    app.visible_shared()
+        .iter()
+        .map(|index| snapshot.nodes[*index].identity.name.clone())
+        .collect()
+}
+
+#[test]
+fn v_filters_the_upgrade_view_to_upgradable_rows_and_never_leaks_out_of_it() {
+    let mut app = app_for_upgrades();
+    open_upgrade(&mut app);
+    with_full_revisions(&mut app);
+    let all = upgrade_view_names(&app);
+    assert!(all.len() > 2);
+    key(&mut app, KeyCode::Char('v'));
+    assert!(app.upgradable_only);
+    assert_eq!(upgrade_view_names(&app), ["old"]);
+    assert!(render_to_string(&app, 120, 20).contains(" upgradable"));
+    key(&mut app, KeyCode::Char('a'));
+    assert_eq!(app.upgrade_marked.len(), 1, "a marks only what is shown");
+
+    key(&mut app, KeyCode::Esc);
+    assert!(app.upgrade_marked.is_empty() && app.upgradable_only && app.upgrade_view);
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.upgradable_only && app.upgrade_view);
+    assert_eq!(upgrade_view_names(&app), all);
+    key(&mut app, KeyCode::Char('v'));
+    key(&mut app, KeyCode::Char('v'));
+    assert!(!app.upgradable_only);
+    key(&mut app, KeyCode::Char('v'));
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Esc);
+    assert!(
+        !app.upgrade_view && !app.upgradable_only,
+        "leaving clears the filter"
+    );
+    assert_eq!(upgrade_view_names(&app), all);
+    assert!(matches!(key(&mut app, KeyCode::Char('v')), UiAction::None));
+    assert!(!app.upgradable_only);
+}
+
+#[test]
+fn the_upgrade_footer_offers_u_and_v_and_drops_v_first() {
+    let groups = upgrade_footer_groups();
+    let full = fit_hints(&groups, 400);
+    assert!(full.contains("u:review") && full.contains("v:upgradable"));
+    let tight = fit_hints(&groups, full.width() - 1);
+    assert!(!tight.contains("v:upgradable") && tight.contains("u:review"));
+}
+
+#[test]
 fn upgrade_command_inside_the_view_keeps_marks_and_does_not_rediscover() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
@@ -7387,8 +7476,11 @@ fn upgrade_command_inside_the_view_keeps_marks_and_does_not_rediscover() {
     assert!(matches!(open_upgrade(&mut app), UiAction::None));
     assert!(app.upgrade_view);
     assert_eq!(app.upgrade_marked.len(), 1);
-    // `u` does nothing in the view either, and Esc still goes back (marks first).
+    // `u` reviews the marks like Enter, and Esc still goes back (marks first).
     assert!(matches!(key(&mut app, KeyCode::Char('u')), UiAction::None));
+    assert!(matches!(app.modal, Some(Modal::UpgradeReview { .. })));
+    key(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
     key(&mut app, KeyCode::Esc);
     assert!(app.upgrade_view && app.upgrade_marked.is_empty());
     key(&mut app, KeyCode::Esc);
@@ -7647,8 +7739,8 @@ fn hint_line_styles_keys_bold_in_key_color() {
 
 #[test]
 fn help_descriptions_wrap_instead_of_being_cut_off() {
-    let rows = help_rows(40);
-    assert!(rows.len() > HELP_LINES.len());
+    let rows = help_rows(HelpScreen::Trace, 40);
+    assert!(rows.len() > help::help_lines(HelpScreen::Trace).len());
     for (binding, text, _) in &rows {
         if binding.is_some() {
             assert!(text.chars().count() <= 20, "{text:?}");
@@ -7677,7 +7769,7 @@ fn help_footer_is_indented_one_space() {
 
 #[test]
 fn help_descriptions_leave_a_blank_cell_before_the_right_border() {
-    for (binding, text, _) in help_rows(70) {
+    for (binding, text, _) in help_rows(HelpScreen::Trace, 70) {
         if binding.is_some() {
             assert!(20 + text.chars().count() < 70, "{text:?}");
         }
@@ -10320,6 +10412,37 @@ fn upgradable_visible_cache_follows_the_flag_and_revision_stamp_only() {
 }
 
 #[test]
+fn overview_footer_keeps_mark_and_pause_before_the_upgrade_hints() {
+    let groups = overview_footer_groups(false);
+    let typical = footer_text(&overview_app(), 150, 30);
+    assert!(
+        typical.contains("Space:mark") && typical.contains("p:pause"),
+        "{typical}"
+    );
+    let order = [
+        "?:help",
+        "d:describe",
+        "Space:mark",
+        "p:pause",
+        "u:upgrade",
+        "a:mark upgradable",
+        "s:status",
+        "Left/Right",
+        "t:trace",
+        "v:upgradable",
+    ];
+    let mut previous_width = usize::MAX;
+    for width in (30..=200).rev() {
+        let line = fit_hints(&groups, width);
+        let kept = order.iter().filter(|hint| line.contains(**hint)).count();
+        let prefix = order.iter().take(kept).all(|hint| line.contains(*hint));
+        assert!(prefix, "{width}: {line}");
+        assert!(line.width() <= previous_width);
+        previous_width = line.width();
+    }
+}
+
+#[test]
 fn overview_footer_offers_upgradable_and_drops_it_first() {
     let full = fit_hints(&overview_footer_groups(false), 400);
     assert!(full.contains("v:upgradable"));
@@ -10332,8 +10455,8 @@ fn overview_footer_offers_upgradable_and_drops_it_first() {
 
 #[test]
 fn help_documents_the_upgradable_filter() {
-    let help = HELP_LINES.join("\n");
-    assert!(help.contains("  v                 overview: only resources with upgrades"));
+    let help = help::help_lines(HelpScreen::Overview).join("\n");
+    assert!(help.contains("  v                 show only resources with upgrades"));
     assert!(help.contains(":upgradable"));
 }
 
@@ -10363,14 +10486,167 @@ fn nested_overview_app() -> App {
 }
 
 #[test]
-fn overview_bracket_collapses_to_the_header_rows_and_right_bracket_restores_all() {
+fn overview_brackets_step_through_three_levels_in_both_directions() {
     let mut app = nested_overview_app();
-    let before = visible_names(&app);
-    assert_eq!(before, ["[XApp]", "solo", "[XDb]", "top", "mid", "leaf"]);
+    assert_eq!(
+        app.overview.as_ref().unwrap().expansion,
+        screen::Expansion::Default
+    );
+    let all = ["[XApp]", "solo", "[XDb]", "top", "mid", "leaf"];
+    assert_eq!(visible_names(&app), all);
+    let level = |app: &App| app.overview.as_ref().unwrap().expansion;
+
     key(&mut app, KeyCode::Char('['));
+    assert_eq!(level(&app), screen::Expansion::Collapsed);
     assert_eq!(visible_names(&app), ["[XApp]", "[XDb]"]);
+    assert_eq!(app.status, "Collapsed to groups");
     key(&mut app, KeyCode::Char(']'));
-    assert_eq!(visible_names(&app), before);
+    assert_eq!(level(&app), screen::Expansion::Default);
+    assert_eq!(
+        visible_names(&app),
+        ["[XApp]", "solo", "[XDb]", "top", "mid"]
+    );
+    assert_eq!(app.status, "Default expansion");
+    key(&mut app, KeyCode::Char(']'));
+    assert_eq!(level(&app), screen::Expansion::Expanded);
+    assert_eq!(visible_names(&app), all);
+    assert_eq!(app.status, "Expanded all");
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(level(&app), screen::Expansion::Default);
+    assert_eq!(
+        visible_names(&app),
+        ["[XApp]", "solo", "[XDb]", "top", "mid"]
+    );
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(level(&app), screen::Expansion::Collapsed);
+}
+
+#[test]
+fn the_ends_reapply_their_level_and_say_so_when_nothing_changes() {
+    let mut app = nested_overview_app();
+    key(&mut app, KeyCode::Char('['));
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(app.status, "Already fully collapsed");
+    app.set_selection(1);
+    key(&mut app, KeyCode::Right);
+    assert_eq!(visible_names(&app), ["[XApp]", "[XDb]", "top"]);
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(
+        visible_names(&app),
+        ["[XApp]", "[XDb]"],
+        "hand-opened rows close again"
+    );
+    assert_eq!(app.status, "Collapsed to groups");
+
+    key(&mut app, KeyCode::Char(']'));
+    key(&mut app, KeyCode::Char(']'));
+    key(&mut app, KeyCode::Char(']'));
+    assert_eq!(app.status, "Already fully expanded");
+    select_named(&mut app, "top");
+    key(&mut app, KeyCode::Left);
+    assert!(!visible_names(&app).contains(&"mid".to_owned()));
+    key(&mut app, KeyCode::Char(']'));
+    assert!(
+        visible_names(&app).contains(&"leaf".to_owned()),
+        "hand-closed rows open again"
+    );
+    assert_eq!(app.status, "Expanded all");
+}
+
+#[test]
+fn hand_toggles_change_rows_but_not_the_level() {
+    let mut app = nested_overview_app();
+    select_named(&mut app, "mid");
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Left);
+    key(&mut app, KeyCode::Left);
+    assert_eq!(
+        app.overview.as_ref().unwrap().expansion,
+        screen::Expansion::Default
+    );
+}
+
+#[test]
+fn rows_new_to_a_refresh_follow_the_current_level() {
+    let cases = [
+        (screen::Expansion::Default, false),
+        (screen::Expansion::Expanded, true),
+    ];
+    for (level, fresh_children_visible) in cases {
+        let mut app = managed_overview_app();
+        app.overview.as_mut().unwrap().expansion = level;
+        app.collapsed.clear();
+        reload_managed(&mut app, true);
+        let names = visible_names(&app);
+        assert!(names.contains(&"fresh".to_owned()), "{level:?}");
+        assert_eq!(
+            names.contains(&"fresh-mr".to_owned()),
+            fresh_children_visible,
+            "{level:?}"
+        );
+    }
+    let mut app = managed_overview_app();
+    app.overview.as_mut().unwrap().expansion = screen::Expansion::Collapsed;
+    app.collapsed.clear();
+    app.overview.as_mut().unwrap().seen.clear();
+    reload_managed(&mut app, true);
+    assert_eq!(visible_names(&app), ["[XApp]", "[XDb]"]);
+    reload_managed(&mut app, false);
+    assert_eq!(
+        visible_names(&app),
+        ["[XApp]", "[XDb]"],
+        "a refresh keeps the level"
+    );
+}
+
+#[test]
+fn the_highlighted_resource_survives_every_level_change() {
+    let mut app = managed_overview_app();
+    key(&mut app, KeyCode::Char(']'));
+    select_named(&mut app, "bucket-deep");
+    let selected = |app: &App| {
+        let node = app.selected_node().unwrap();
+        match node.role {
+            NodeRole::Header => format!("[{}]", node.resource_kind.kind),
+            NodeRole::Resource => node.identity.name.clone(),
+        }
+    };
+    assert_eq!(selected(&app), "bucket-deep");
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(
+        selected(&app),
+        "mid",
+        "a hidden row falls back to its parent"
+    );
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(selected(&app), "[XDb]");
+    key(&mut app, KeyCode::Char(']'));
+    assert_eq!(
+        selected(&app),
+        "[XDb]",
+        "the same row, though rows appeared above it"
+    );
+    assert!(app.selection.visible_index > 1);
+    key(&mut app, KeyCode::Char(']'));
+    assert_eq!(selected(&app), "[XDb]");
+    select_named(&mut app, "mid");
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(selected(&app), "mid");
+    key(&mut app, KeyCode::Char(']'));
+    key(&mut app, KeyCode::Char(']'));
+    assert_eq!(selected(&app), "mid");
+}
+
+#[test]
+fn a_context_switch_resets_the_level() {
+    let mut app = connected_overview_app();
+    app.overview.as_mut().unwrap().expansion = screen::Expansion::Expanded;
+    app.connection.begin_switch("dev".into());
+    app.commit_context_switch();
+    assert_eq!(
+        app.overview.as_ref().unwrap().expansion,
+        screen::Expansion::Default
+    );
 }
 
 #[test]
@@ -10706,6 +10982,7 @@ fn right_bracket_stays_expanded_after_a_refresh_and_left_bracket_stays_collapsed
     reload_managed(&mut app, false);
     assert!(visible_names(&app).contains(&"role-deep".to_owned()));
     key(&mut app, KeyCode::Char('['));
+    key(&mut app, KeyCode::Char('['));
     reload_managed(&mut app, false);
     assert_eq!(visible_names(&app), ["[XApp]", "[XDb]"]);
 }
@@ -10800,6 +11077,318 @@ fn upgrade_keys_and_the_filter_ignore_managed_resources_but_pause_works_on_them(
     assert_eq!(targets[0].identity.name, "bucket-top");
     key(&mut app, KeyCode::Char('v'));
     assert_eq!(visible_names(&app), Vec::<String>::new());
+}
+
+fn context_entries() -> Vec<contexts::ContextEntry> {
+    ["dev:kind-dev", "prod:eks-prod", "staging:eks-stage"]
+        .iter()
+        .map(|pair| {
+            let (name, cluster) = pair.split_once(':').unwrap();
+            contexts::ContextEntry {
+                name: name.into(),
+                cluster: cluster.into(),
+            }
+        })
+        .collect()
+}
+
+fn connected_overview_app() -> App {
+    let mut app = overview_app();
+    app.connection.initial_done = true;
+    app.kube_context = "prod".into();
+    app
+}
+
+fn picker_state(app: &App) -> (String, usize) {
+    let Some(Modal::ContextPicker { filter, cursor, .. }) = &app.modal else {
+        panic!("expected the context picker");
+    };
+    (filter.clone(), *cursor)
+}
+
+fn type_text(app: &mut App, text: &str) {
+    for character in text.chars() {
+        key(app, KeyCode::Char(character));
+    }
+}
+
+#[test]
+fn ctx_is_a_palette_command_and_opens_the_picker_marking_the_current_context() {
+    let mut app = connected_overview_app();
+    app.open_palette();
+    app.input = "ctx".into();
+    assert!(
+        app.palette_entries()
+            .iter()
+            .any(|entry| entry.action == PaletteAction::SwitchContext && entry.label == "ctx")
+    );
+    app.open_context_picker_with(context_entries(), Some("prod".into()));
+    let rendered = render_to_string(&app, 100, 30);
+    assert!(rendered.contains("Switch context"), "{rendered}");
+    let row = |name: &str| {
+        rendered
+            .lines()
+            .find(|line| {
+                line.contains(name) && line.contains("eks")
+                    || line.contains("kind-dev") && name == "dev"
+            })
+            .unwrap_or_else(|| panic!("{name}: {rendered}"))
+            .to_owned()
+    };
+    assert!(row("prod").contains("● prod"), "{}", row("prod"));
+    assert!(row("prod").contains("eks-prod"));
+    assert!(!row("staging").contains('●'));
+    assert!(row("dev").contains("kind-dev"));
+    let order: Vec<_> = ["dev", "prod", "staging"]
+        .iter()
+        .map(|name| rendered.find(&format!(" {name}")).unwrap())
+        .collect();
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+    app.config.ui.ascii = true;
+    assert!(render_to_string(&app, 100, 30).contains("* prod"));
+}
+
+#[test]
+fn the_picker_filters_by_typing_and_treats_q_j_k_as_text() {
+    let mut app = connected_overview_app();
+    app.open_context_picker_with(context_entries(), Some("prod".into()));
+    type_text(&mut app, "EKS");
+    assert_eq!(picker_state(&app), ("EKS".into(), 0));
+    key(&mut app, KeyCode::Down);
+    assert_eq!(picker_state(&app).1, 1);
+    key(&mut app, KeyCode::Down);
+    assert_eq!(picker_state(&app).1, 1, "clamped to the two matches");
+    type_text(&mut app, "qjk");
+    assert_eq!(picker_state(&app), ("EKSqjk".into(), 0));
+    assert!(render_to_string(&app, 100, 30).contains("No matching contexts"));
+    for _ in 0..3 {
+        key(&mut app, KeyCode::Backspace);
+    }
+    assert_eq!(picker_state(&app).0, "EKS");
+    press_with(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    assert_eq!(picker_state(&app).1, 1);
+    press_with(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    assert_eq!(picker_state(&app).1, 0);
+    key(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    assert_eq!(app.connection.epoch, 0);
+}
+
+fn press_with(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> UiAction {
+    app.handle_key(KeyEvent::new(code, modifiers), DEFAULT_AREA)
+}
+
+#[test]
+fn enter_switches_to_the_highlighted_context_and_the_current_one_does_nothing() {
+    let mut app = connected_overview_app();
+    app.open_context_picker_with(context_entries(), Some("dev".into()));
+    key(&mut app, KeyCode::Down);
+    let UiAction::ConnectContext { epoch, context } = key(&mut app, KeyCode::Enter) else {
+        panic!("expected a connect");
+    };
+    assert_eq!((epoch, context.as_str()), (1, "prod"));
+    assert!(app.modal.is_none());
+    assert_eq!(app.status, "Connecting to prod...");
+    assert_eq!(app.connection.pending.as_deref(), Some("prod"));
+
+    let mut app = connected_overview_app();
+    app.open_context_picker_with(context_entries(), Some("prod".into()));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    let UiAction::ConnectContext { context, .. } = key(&mut app, KeyCode::Enter) else {
+        panic!("expected a connect");
+    };
+    assert_eq!(context, "staging");
+
+    let mut same = connected_overview_app();
+    same.open_context_picker_with(context_entries(), Some("dev".into()));
+    assert!(matches!(key(&mut same, KeyCode::Enter), UiAction::None));
+    assert!(same.modal.is_none());
+    assert_eq!(same.connection.epoch, 0);
+    assert!(same.connection.pending.is_none());
+}
+
+#[test]
+fn context_switching_is_refused_off_the_overview_during_changes_and_before_connecting() {
+    let mut trace = app();
+    trace.connection.initial_done = true;
+    trace.execute_palette_action(PaletteAction::SwitchContext);
+    assert!(trace.modal.is_none());
+    assert_eq!(trace.status, "Switch context from the overview");
+    assert!(matches!(
+        trace.begin_context_switch("dev", None),
+        UiAction::None
+    ));
+
+    let mut busy = connected_overview_app();
+    busy.active_mutations
+        .insert(busy.snapshot.as_ref().unwrap().nodes[1].identity.clone());
+    busy.execute_palette_action(PaletteAction::SwitchContext);
+    assert!(busy.modal.is_none());
+    assert!(busy.status.contains("running changes"), "{}", busy.status);
+    assert!(matches!(
+        busy.begin_context_switch("dev", None),
+        UiAction::None
+    ));
+    assert_eq!(busy.connection.epoch, 0);
+
+    let mut early = overview_app();
+    early.execute_palette_action(PaletteAction::SwitchContext);
+    assert!(early.status.contains("Still connecting"));
+
+    let mut empty = connected_overview_app();
+    empty.open_context_picker_with(Vec::new(), None);
+    assert!(empty.modal.is_none());
+    assert_eq!(empty.status, "No contexts in the kubeconfig");
+}
+
+#[test]
+fn only_the_latest_connect_result_commits_and_a_failure_changes_nothing() {
+    let mut app = connected_overview_app();
+    let UiAction::ConnectContext { epoch: first, .. } =
+        app.begin_context_switch("dev", Some("prod"))
+    else {
+        panic!("expected a connect");
+    };
+    let UiAction::ConnectContext { epoch: second, .. } =
+        app.begin_context_switch("staging", Some("prod"))
+    else {
+        panic!("expected a connect");
+    };
+    assert_eq!(
+        app.connection.classify(first, true),
+        contexts::ConnectionEvent::Stale
+    );
+    assert_eq!(app.connection.pending.as_deref(), Some("staging"));
+
+    let before = visible_names(&app);
+    let selection = app.selection.visible_index;
+    app.filter = "x".into();
+    assert_eq!(
+        app.connection.classify(second, false),
+        contexts::ConnectionEvent::SwitchFailed("staging".into())
+    );
+    app.fail_context_switch("staging", "refused");
+    assert_eq!(app.status, "Could not connect to staging: refused");
+    assert_eq!(app.cli.context, None);
+    assert_eq!(app.kube_context, "prod");
+    assert_eq!(app.filter, "x");
+    assert_eq!(app.selection.visible_index, selection);
+    app.filter.clear();
+    assert_eq!(visible_names(&app), before);
+    assert!(app.overview.as_ref().unwrap().counts.xrs > 0);
+}
+
+#[test]
+fn committing_a_switch_resets_cluster_state_and_keeps_ui_preferences() {
+    let mut app = connected_overview_app();
+    app.revisions = RevisionDiscovery::loaded(upgrade::RevisionIndex::new(vec![revision(
+        "db-1", "db", 1, "XDb",
+    )]));
+    app.revisions.mark_pending(
+        app.snapshot.as_ref().unwrap().nodes[1].identity.clone(),
+        "db-3".into(),
+    );
+    let revisions_before = app.revisions.stamp();
+    select_named(&mut app, "old");
+    app.filter = "o".into();
+    app.find = "f".into();
+    app.kind_filter = Some(resource_kind("example.io", "XDb"));
+    app.health_filter = HealthFilter::Unhealthy;
+    app.upgradable_only = true;
+    app.excluded_kinds
+        .insert(resource_kind("example.io", "XApp"));
+    app.marked.insert(
+        app.snapshot.as_ref().unwrap().nodes[1].identity.clone(),
+        None,
+    );
+    app.upgrade_marked.insert(
+        app.snapshot.as_ref().unwrap().nodes[1].identity.clone(),
+        None,
+    );
+    app.collapsed
+        .insert(app.snapshot.as_ref().unwrap().nodes[0].identity.clone());
+    app.resource_scroll = 3;
+    app.resource_horizontal_scroll = 5;
+    app.status = "old status".into();
+    app.trace_failed = true;
+    app.paused = true;
+    app.show_logical_name = true;
+    app.show_external_name = true;
+    app.show_management_policies = true;
+    app.config.ui.ascii = true;
+    app.config.read_only = true;
+    let theme_name = app.theme.resolved_name.clone();
+    let generation = app.overview.as_ref().unwrap().generation;
+    let settle = app.overview.as_ref().unwrap().settle_epoch;
+    {
+        let overview = app.overview.as_mut().unwrap();
+        overview.in_flight = true;
+        overview.total = 9;
+        overview.type_count = 3;
+        overview.listed = 4;
+        overview.skipped.push(crate::overview::SkippedType {
+            kind: "K".into(),
+            group: "g".into(),
+            reason: "r".into(),
+        });
+    }
+    app.connection.begin_switch("dev".into());
+
+    app.commit_context_switch();
+
+    assert_eq!(app.cli.context.as_deref(), Some("dev"));
+    assert_eq!(app.kube_context, "dev");
+    assert_eq!(app.overview_context().as_deref(), Some("dev"));
+    assert!(header_line(&app, 100).contains("ctx:dev"));
+    assert!(app.snapshot.is_none());
+    assert_eq!(app.selection.visible_index, 0);
+    assert_eq!(
+        (app.resource_scroll, app.resource_horizontal_scroll),
+        (0, 0)
+    );
+    assert!(app.collapsed.is_empty() && app.marked.is_empty() && app.upgrade_marked.is_empty());
+    assert!(app.filter.is_empty() && app.find.is_empty());
+    assert!(app.kind_filter.is_none() && app.excluded_kinds.is_empty());
+    assert_eq!(app.health_filter, HealthFilter::All);
+    assert!(!app.upgradable_only && !app.trace_failed);
+    assert!(!app.revisions.has_cache() && app.revisions.stamp() != revisions_before);
+    assert!(!app.revisions.pending_contains(&crate::model::Identity {
+        group: "example.io".into(),
+        version: String::new(),
+        kind: "XDb".into(),
+        namespace: Some("apps".into()),
+        name: "old".into(),
+    }));
+    assert_eq!(app.status, "Switched to dev");
+    assert!(app.connection.pending.is_none());
+    let overview = app.overview.as_ref().unwrap();
+    assert_eq!(overview.generation, generation + 1);
+    assert_eq!(overview.settle_epoch, settle + 1);
+    assert!(
+        overview.in_flight,
+        "a load on the old cluster still blocks overlap"
+    );
+    assert_eq!(overview.counts, screen::OverviewCounts::default());
+    assert_eq!(
+        (overview.total, overview.type_count, overview.listed),
+        (0, 0, 0)
+    );
+    assert!(overview.skipped.is_empty() && overview.seen.is_empty() && overview.stash.is_none());
+
+    assert!(app.paused && app.show_logical_name && app.show_external_name);
+    assert!(app.show_management_policies && app.config.ui.ascii && app.config.read_only);
+    assert_eq!(app.theme.resolved_name, theme_name);
+
+    let stale = overview.generation.wrapping_sub(1);
+    app.apply_overview(stale, Ok(overview_load(&[("old", "XDb", "db-1")])));
+    assert!(
+        app.snapshot.is_none(),
+        "the old cluster's load is discarded"
+    );
+    assert!(!app.overview.as_ref().unwrap().in_flight);
+    assert!(render_to_string(&app, 100, 30).contains("Loading composite resources"));
+    assert_eq!(app.tree_area(Rect::new(0, 0, 150, 30)).unwrap().y, 6);
 }
 
 #[test]
@@ -11575,7 +12164,7 @@ fn overview_footer_left_hints_follow_the_decided_groups_and_ignore_the_selection
     let full = fit_hints(&overview_footer_groups(false), 400);
     assert_eq!(
         full,
-        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  s:status  E:events  a:all upgradable  u:upgrade  p:pause"
+        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  s:status  E:events  a:mark upgradable  u:upgrade  p:pause"
     );
     let read_only = fit_hints(&overview_footer_groups(true), 400);
     assert_eq!(
@@ -11592,7 +12181,7 @@ fn overview_footer_left_hints_follow_the_decided_groups_and_ignore_the_selection
     let on_resource = overview_footer(&app, 240);
     let left = |footer: &str| footer.split(SLOT_SEPARATOR).next().unwrap().to_owned();
     assert_eq!(left(&on_header), left(&on_resource));
-    assert!(left(&on_header).contains("a:all upgradable"));
+    assert!(left(&on_header).contains("a:mark upgradable"));
 }
 
 #[test]
@@ -11703,25 +12292,151 @@ fn trace_footer_still_reads_enter_details() {
     );
 }
 
+fn help_text(screen: HelpScreen) -> String {
+    help::help_lines(screen).join("\n")
+}
+
+fn has_key(help: &str, key_text: &str) -> bool {
+    help.lines()
+        .any(|line| line.starts_with(&format!("  {key_text} ")))
+}
+
 #[test]
-fn help_describes_which_screen_each_key_belongs_to() {
-    let help = HELP_LINES.join("\n");
-    for needle in [
-        "overview: open the trace of the highlighted XR",
-        "overview: mark every visible upgradable resource",
-        "overview: review revision upgrades",
-        "  f                 request immediate reconcile",
-        "trace: delete resource",
-        "trace: kubectl edit",
-        "go back to it",
+fn every_help_screen_keeps_the_same_seven_groups_and_no_screen_prefixes() {
+    for screen in [
+        HelpScreen::Trace,
+        HelpScreen::Overview,
+        HelpScreen::UpgradeView,
     ] {
-        assert!(help.contains(needle), "{needle}");
+        let lines = help::help_lines(screen);
+        let headings: Vec<_> = lines
+            .iter()
+            .filter(|line| !line.is_empty() && !line.starts_with(' '))
+            .collect();
+        assert_eq!(
+            headings,
+            [
+                &"Move and expand",
+                &"Columns",
+                &"Find and filter",
+                &"View",
+                &"Mark and change",
+                &"Palette commands",
+                &"Session"
+            ],
+            "{screen:?}"
+        );
+        let help = lines.join("\n");
+        for prefix in ["overview:", "trace:", "Overview:", "Trace:"] {
+            assert!(!help.contains(prefix), "{screen:?}: {prefix}");
+        }
     }
-    let headings: Vec<_> = HELP_LINES
-        .iter()
-        .filter(|line| !line.is_empty() && !line.starts_with(' '))
-        .collect();
-    assert_eq!(headings.len(), 7);
+}
+
+#[test]
+fn the_trace_help_lists_trace_keys_and_no_overview_only_keys() {
+    let help = help_text(HelpScreen::Trace);
+    for key in [
+        "Ctrl+D", "Ctrl+X", "e", "p", "f", ":upgrade", "Space", "[", "]", ":xrd",
+    ] {
+        assert!(has_key(&help, key), "{key}");
+    }
+    for key in ["t", "v", "a", "u", ":ctx", ":upgradable"] {
+        assert!(!has_key(&help, key), "{key}");
+    }
+    assert!(help.contains("collapse all below the root"));
+    assert!(help.contains("then go back to it"));
+    assert!(help.contains("problem details"));
+}
+
+#[test]
+fn the_overview_help_lists_overview_keys_and_no_trace_only_keys() {
+    let help = help_text(HelpScreen::Overview);
+    for key in [
+        "t",
+        "v",
+        "a",
+        "u",
+        ":ctx",
+        ":upgradable",
+        "[",
+        "]",
+        "p",
+        "f",
+        "Space",
+    ] {
+        assert!(has_key(&help, key), "{key}");
+    }
+    for key in ["Ctrl+D", "Ctrl+X", "e", ":upgrade"] {
+        assert!(!has_key(&help, key), "{key}");
+    }
+    assert!(help.contains("less expanded (all, default, groups)"));
+    assert!(help.contains("more expanded (groups, default, all)"));
+    assert!(help.contains("open the trace of the highlighted XR"));
+    assert!(!help.contains("go back to it"));
+}
+
+#[test]
+fn the_upgrade_view_help_lists_only_the_upgrade_keys() {
+    let help = help_text(HelpScreen::UpgradeView);
+    for key in ["Space", "a", "u", "v", "Enter", "Esc", ":upgradable"] {
+        assert!(has_key(&help, key), "{key}");
+    }
+    for key in ["Ctrl+D", "Ctrl+X", "e", "p", "f", "t", ":upgrade", ":ctx"] {
+        assert!(!has_key(&help, key), "{key}");
+    }
+    assert!(help.contains("review upgrades for the marked or highlighted rows"));
+    assert!(help.contains("then leave the upgrade view"));
+}
+
+#[test]
+fn the_help_overlay_follows_the_active_screen() {
+    let mut overview = overview_app();
+    assert_eq!(overview.help_screen(), HelpScreen::Overview);
+    let mut trace = app();
+    assert_eq!(trace.help_screen(), HelpScreen::Trace);
+    trace.upgrade_view = true;
+    assert_eq!(trace.help_screen(), HelpScreen::UpgradeView);
+    let screen = Rect::new(0, 0, 100, 90);
+    let area = centered(screen, 72, 80);
+    let draw = |screen_kind: HelpScreen| {
+        let mut terminal = Terminal::new(TestBackend::new(100, 90)).unwrap();
+        let theme = overview.theme.clone();
+        terminal
+            .draw(|frame| render_help(frame, area, 0, screen_kind, &theme, false))
+            .unwrap();
+        terminal.backend().to_string()
+    };
+    assert!(draw(HelpScreen::Overview).contains("kube context"));
+    assert!(!draw(HelpScreen::Trace).contains("kube context"));
+    assert!(draw(HelpScreen::Trace).contains("kubectl edit"));
+    assert!(!draw(HelpScreen::UpgradeView).contains("kubectl edit"));
+    overview.mode = InputMode::Help;
+    overview.help_scroll = help_max_scroll(
+        centered(Rect::new(0, 0, 100, 40), 72, 20),
+        HelpScreen::Overview,
+    );
+    assert!(render_to_string(&overview, 100, 40).contains("kube context"));
+}
+
+#[test]
+fn help_scroll_limits_differ_by_screen_but_always_fit_their_content() {
+    let area = centered(Rect::new(0, 0, 80, 24), 72, 20);
+    for screen in [
+        HelpScreen::Trace,
+        HelpScreen::Overview,
+        HelpScreen::UpgradeView,
+    ] {
+        let rows = help_rows(screen, area.width - 2).len() as u16;
+        assert_eq!(
+            help_max_scroll(area, screen),
+            rows.saturating_sub(help_body_height(area)),
+            "{screen:?}"
+        );
+    }
+    assert!(
+        help_row_count(area, HelpScreen::UpgradeView) < help_row_count(area, HelpScreen::Trace)
+    );
 }
 
 #[test]

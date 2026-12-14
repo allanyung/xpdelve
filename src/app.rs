@@ -43,6 +43,7 @@ use crate::model::{HealthFilter, Identity, NodeRole, ProjectedNode, ResourceKind
 use crate::text;
 use crate::theme::Theme;
 use crate::trace::{self, TraceRequest};
+use help::HelpScreen;
 use inspector::{InspectorLoad, InspectorTab};
 use screen::{OverviewLoad, OverviewSession, Screen};
 use upgrade::{RevisionDiscovery, UpgradePlan};
@@ -180,76 +181,16 @@ const HEALTH_FILTERS: [HealthFilter; 3] = [
     HealthFilter::Unhealthy,
     HealthFilter::Healthy,
 ];
-const HELP_LINES: &[&str] = &[
-    "Move and expand",
-    "  j/k, Up/Down      move selection",
-    "  PgUp/PgDn         move one page (also Ctrl+K / Ctrl+J)",
-    "  g/G, Home/End     first / last resource",
-    "  Right             expand or select first child",
-    "  Left              collapse or select parent",
-    "  [                 collapse all (overview: to group rows)",
-    "  ]                 expand all",
-    "  Mouse wheel       scroll vertically",
-    "",
-    "Columns",
-    "  h/l               scroll columns",
-    "  Shift+Left/Right  scroll columns",
-    "  Thumbwheel        scroll columns over tree",
-    "  Shift+wheel       scroll columns over tree",
-    "  L (Shift+L)       toggle logical name column",
-    "  X (Shift+X)       toggle external name column",
-    "  M (Shift+M)       toggle management policies column",
-    "",
-    "Find and filter",
-    "  :                 open command palette",
-    "  /                 filter tree (live; Enter keeps, Esc restores)",
-    "  Ctrl+F            find text (live)",
-    "  n / N             next / previous match",
-    "  v                 overview: only resources with upgrades",
-    "  Esc               clear marks, or find, text filter, kind, health, and upgradable; in a trace opened from the overview, go back to it",
-    "",
-    "View",
-    "  Enter             problem details (full status when deleting)",
-    "  t                 overview: open the trace of the highlighted XR",
-    "  d / y / s / E     describe / live YAML / status / events",
-    "  i / I             inspect Composition / XRD (Tab or Shift+Tab switches)",
-    "  c                 copy resource identifier",
-    "",
-    "Mark and change",
-    "  Space             mark / unmark resource for bulk actions",
-    "  a                 overview: mark every visible upgradable resource",
-    "  u                 overview: review revision upgrades (marked or selected)",
-    "  p                 pause / unpause resource (or marked resources)",
-    "  f                 request immediate reconcile (or marked)",
-    "  Ctrl+D            trace: delete resource (or marked resources)",
-    "  Ctrl+X            trace: select finalizers to remove (from marked)",
-    "  e                 trace: kubectl edit",
-    "",
-    "Palette commands",
-    "  :clear            clear kind filter",
-    "  :exclude          exclude resource kinds",
-    "  :health           filter by resource health",
-    "  :upgradable       overview: toggle upgradable filter (v)",
-    "  :composition      inspect the Composition (also i)",
-    "  :xrd              inspect the XRD (also I)",
-    "  :upgrade          trace: upgrade view (Space/a mark, Enter review)",
-    "  :skin             choose theme",
-    "  :reload           reload configuration",
-    "  :quit             exit xpdelve",
-    "",
-    "Session",
-    "  r                 refresh now",
-    "  P                 pause automatic refresh",
-    "  ?                 show help",
-    "  q / Ctrl+C        quit",
-];
 
 enum AppEvent {
     TraceFinished {
         generation: u64,
         result: TraceResult,
     },
-    KubernetesReady(Result<Arc<Kubernetes>, String>),
+    KubernetesReady {
+        epoch: u64,
+        result: Result<Arc<Kubernetes>, String>,
+    },
     /// A follow-up overview refresh after an action. Ignored unless `epoch` is the latest.
     OverviewSettle {
         epoch: u64,
@@ -300,6 +241,7 @@ enum PaletteAction {
     ClearKindFilter,
     OpenExcludePicker,
     OpenHealthPicker,
+    SwitchContext,
     ToggleUpgradable,
     OpenSkinPicker,
     OpenUpgradeView,
@@ -499,6 +441,16 @@ enum Modal {
         cursor: usize,
         scroll: usize,
     },
+    /// Type-to-filter list of kubeconfig contexts. Plain characters edit `filter`.
+    ContextPicker {
+        entries: Vec<contexts::ContextEntry>,
+        /// The context in use, marked in the list.
+        current: Option<String>,
+        filter: String,
+        /// Position within the filtered rows.
+        cursor: usize,
+        scroll: usize,
+    },
 }
 
 impl Modal {
@@ -660,6 +612,8 @@ impl ContentKind {
 struct App {
     screen: Screen,
     overview: Option<OverviewSession>,
+    /// Connect epoch and any context switch in progress.
+    connection: contexts::Connection,
     resource: String,
     /// Namespace passed to the trace command: `--namespace` for a direct trace, the
     /// resource's own namespace for one opened from the overview.
@@ -720,8 +674,10 @@ struct App {
 
 mod cache;
 mod content;
+mod contexts;
 mod events;
 mod footer;
+mod help;
 mod input;
 mod inspector;
 mod nav;
@@ -752,6 +708,11 @@ enum UiAction {
     UpgradeRevisions(Vec<UpgradePlan>),
     Inspect(Target),
     LeaveTrace,
+    /// Connect to `context` in the background. The result carries `epoch`.
+    ConnectContext {
+        epoch: u64,
+        context: String,
+    },
 }
 
 #[derive(Clone, Debug)]

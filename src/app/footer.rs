@@ -54,26 +54,28 @@ pub(super) fn fit_hints(groups: &[Vec<Hint>], width: usize) -> String {
 
 /// The overview screen's footer. Like the trace footer, it never depends on the selection.
 pub(super) fn overview_footer_groups(read_only: bool) -> HintGroups {
-    let navigation = vec![hint("Left/Right:collapse/expand", 6), hint("Space:mark", 6)];
+    // Kept in this order as the line narrows: the essentials, then Space and p, then u and a,
+    // then s and E, then Left/Right, then t, and v last.
+    let navigation = vec![hint("Left/Right:collapse/expand", 3), hint("Space:mark", 8)];
     let discovery = vec![
         hint("::command", 9),
         hint("/:filter", 9),
-        hint("v:upgradable", 2),
-        hint("t:trace", 3),
+        hint("v:upgradable", 1),
+        hint("t:trace", 2),
         hint("?:help", ESSENTIAL),
     ];
     let display = vec![
         hint("d:describe", 9),
         hint("y:YAML", 9),
-        hint("s:status", 8),
-        hint("E:events", 8),
+        hint("s:status", 4),
+        hint("E:events", 4),
     ];
     let mut groups = vec![navigation, discovery, display];
     if !read_only {
         groups.push(vec![
-            hint("a:all upgradable", 7),
-            hint("u:upgrade", 7),
-            hint("p:pause", 6),
+            hint("a:mark upgradable", 5),
+            hint("u:upgrade", 6),
+            hint("p:pause", 7),
         ]);
     }
     groups
@@ -152,17 +154,21 @@ pub(super) fn slot_region_width(terminal_width: u16) -> Option<u16> {
 }
 
 pub(super) fn upgrade_footer_groups() -> HintGroups {
+    // Kept in this order as the line narrows: Space and Enter, then a and u, then the
+    // palette, filter, and refresh, then Left/Right, and v last.
     vec![
         vec![
             hint("Space:mark", 9),
-            hint("a:mark-available", 6),
+            hint("a:mark upgradable", 8),
             hint("Enter:review", 9),
+            hint("u:review", 7),
             hint("Left/Right:collapse/expand", 3),
         ],
         vec![
-            hint("::command", 5),
-            hint("/:filter", 5),
-            hint("r:refresh", 4),
+            hint("::command", 6),
+            hint("/:filter", 6),
+            hint("v:upgradable", 1),
+            hint("r:refresh", 5),
             hint("?:help", ESSENTIAL),
             hint("Esc:back", ESSENTIAL),
         ],
