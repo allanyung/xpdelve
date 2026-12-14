@@ -617,8 +617,8 @@ fn the_overview_help_lists_overview_keys_and_no_trace_only_keys() {
     for key in ["Ctrl+D", "Ctrl+X", "e", ":upgrade"] {
         assert!(!has_key(&help, key), "{key}");
     }
-    assert!(help.contains("less expanded (all, default, groups)"));
-    assert!(help.contains("more expanded (groups, default, all)"));
+    assert!(help.contains("less open (everything, nested, roots, kinds)"));
+    assert!(help.contains("more open (kinds, roots, nested, everything)"));
     assert!(help.contains("open the trace of the highlighted XR"));
     assert!(!help.contains("go back to it"));
 }

@@ -50,11 +50,11 @@ const HELP: &[HelpEntry] = &[
     entry(TRACE | UPGRADE, "  ]                 expand all"),
     entry(
         OVERVIEW,
-        "  [                 less expanded (all, default, groups)",
+        "  [                 less open (everything, nested, roots, kinds)",
     ),
     entry(
         OVERVIEW,
-        "  ]                 more expanded (groups, default, all)",
+        "  ]                 more open (kinds, roots, nested, everything)",
     ),
     entry(ALL, "  Mouse wheel       scroll vertically"),
     entry(ALL, ""),

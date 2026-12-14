@@ -15,13 +15,15 @@ Set Theme {"name":"Catppuccin Mocha","black":"#45475a","red":"#f38ba8","green":"
 Hide
 Type "target/release/xpdelve --kubeconfig target/demo/kubeconfig --no-update-check"
 Enter
-Wait+Screen@30s /Available ↑/
+Wait+Screen@30s /[1-9][0-9]* available/
 Show
-Sleep 3s
+Sleep 2.5s
 
-# Step through the expansion levels: groups only, default, everything.
+# Step through the expansion levels: kinds, roots, nested XRs, everything.
 Type "["
 Sleep 1.5s
+Type "]"
+Sleep 1s
 Type "]"
 Sleep 1s
 Type "]"
@@ -40,7 +42,7 @@ Enter
 Type "v"
 Sleep 4s
 
-# Pause one nested XR under each root, then move off them so the peach shows.
+# Pause one nested XR under each root (back at the nested level), then move off them so the peach shows.
 Type "["
 Sleep 1s
 Type "g"

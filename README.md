@@ -136,7 +136,7 @@ The overview lists the composite resources (XRs) on the cluster as a tree. Each
 XR has the managed resources it composes beneath it (`Usage` and `ClusterUsage`
 objects are left out). XRs that no other XR references are roots, grouped under a
 header row for each kind. A resource referenced by several parents appears once.
-Groups and root XRs start expanded and nested XRs start collapsed. The summary
+Kind headers start open and every root XR shows with its children hidden; `]` opens them. The summary
 panel reports the scope, counts, available upgrades, health, and paused XRs, and
 the top line shows the kube context. The `NAMESPACE`, `UPGRADE`, `CURRENT`,
 `LATEST`, and `COMPOSITION` columns show which XRs have a newer Composition
@@ -221,7 +221,7 @@ The overview and the trace share most keys. Where a key differs, the table says 
 | `g`/`G`, `Home`/`End` | Select the first or last resource |
 | `Right` | Expand or select the first child |
 | `Left` | Collapse or select the parent |
-| `[`/`]` | Collapse or expand the tree. In a trace `[` collapses below the root and `]` expands everything. In the overview they step through three levels (collapsed to groups, default, expanded), see [docs/keys.md](docs/keys.md#expansion-levels) |
+| `[`/`]` | Collapse or expand the tree. In a trace `[` collapses below the root and `]` expands everything. In the overview they step through four levels (kinds, roots, nested XRs, everything), see [docs/keys.md](docs/keys.md#expansion-levels) |
 | Mouse wheel | Move through the tree, or scroll text views and help (three rows per wheel event) |
 
 ### Columns

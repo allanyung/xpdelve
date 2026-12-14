@@ -28,8 +28,8 @@ listed here works the same on both screens.
 
 | Key | Trace | Overview |
 | --- | --- | --- |
-| `[` | Collapse every subtree below the root | One expansion level toward the group rows |
-| `]` | Expand every subtree | One expansion level toward fully expanded |
+| `[` | Collapse every subtree below the root | One expansion level toward kinds only |
+| `]` | Expand every subtree | One expansion level toward everything |
 | `Enter` | Show problem details (review upgrades in the upgrade view) | Show problem details |
 | `t` | Unused | Open the trace of the highlighted XR |
 | `v` | Upgrade view only: toggle the upgradable filter | Toggle the upgradable filter |
@@ -362,28 +362,29 @@ reference appears once, under one parent that xpdelve picks the same way on ever
 load, so every object has exactly one row. A managed resource that no listed XR
 references is not shown.
 
-Groups and root XRs start expanded. Nested XRs that have children start collapsed.
-The first load applies this, and so does a refresh to each XR that has not been
-on screen before. A nested XR you expanded stays expanded across refreshes. Text,
+Kind headers start open and every root XR starts collapsed, so the first screen
+lists the roots. The first load applies this, and so does a refresh to each XR that has not been
+on screen before. An XR you expanded stays expanded across refreshes. Text,
 health, and upgradable filters ignore collapse state, so a match stays visible.
 
 ### Expansion levels
 
-`[` and `]` step the overview through three levels. Each press applies its target
+`[` and `]` step the overview through four levels. Each press applies its target
 level, even at an end, so it also resets rows you opened or closed by hand with
 Left and Right. Those hand toggles change rows but not the level.
 
 | Level | What shows |
 | --- | --- |
-| Collapsed | Only the group header rows |
-| Default | Groups and root XRs open, nested XRs with children closed |
-| Expanded | Everything |
+| Kinds | Only the kind header rows |
+| Roots | Kind headers open, every root XR shown with its children hidden |
+| Nested | Roots open, nested XRs with children closed |
+| Everything | Nothing collapsed |
 
-`[` moves Expanded to Default to Collapsed. `]` moves Collapsed to Default to
-Expanded. The status line says the new level (`Collapsed to groups`, `Default
-expansion`, `Expanded all`), or `Already fully collapsed` or `Already fully
-expanded` when a press at an end changes nothing you can see. The level starts at
-Default, and a row that is new to a refresh follows the current level. Switching
+`]` opens one level (Kinds, Roots, Nested, Everything) and `[` closes one. The
+status line says the new level (`Showing kinds`, `Showing roots`, `Showing nested
+XRs`, `Showing everything`), or `Already showing kinds` or `Already showing
+everything` when a press at an end changes nothing you can see. The level starts at
+Roots, and a row that is new to a refresh follows the current level. Switching
 context with `:ctx` resets the level. The highlighted resource stays highlighted
 when it is still visible, and otherwise its nearest visible parent is, so
 expanding never moves the highlight to another row.

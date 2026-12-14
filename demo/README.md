@@ -45,8 +45,8 @@ waits until each Composition has a higher revision than before. The platform
 Composition stays as it was.
 
 The result is four nested XRs that are one revision behind, under two roots
-that are up to date. The overview shows `Available ↑` on the nested XRs, and
-the `v` filter has something to show. Every reset writes a new timestamp, so
+that are up to date. The overview shows `Available ↑` on the nested XRs once the
+level is open that far, and the `v` filter shows them at any level. Every reset writes a new timestamp, so
 every recording starts with fresh drift.
 
 The network settings ConfigMap keeps a demonstration finalizer. To try a
@@ -58,17 +58,19 @@ script clears the finalizer in both namespaces.
 ## The recording
 
 `demo/xpdelve.tape` starts bare `xpdelve` on the overview, so it lists every
-composite resource on the cluster. The recording starts once the drift is
-visible.
+composite resource on the cluster. The recording starts once the summary panel reports
+upgrades available, because the opening roots level hides the nested XRs that
+show `Available ↑`.
 
-1. Press `[` and `]` to step through the expansion levels: groups only, the
-   default, and everything including managed resources.
+1. The overview opens at the roots level. Press `[` and `]` to step through the
+   expansion levels: kinds only, roots, nested XRs, and everything including
+   managed resources.
 2. Press `v` to show only the XRs with an upgrade available, plus their
    ancestors.
 3. Press `a` to mark every upgrade, `u` to review it, and Enter to apply. Press
    `v` again so the rows stay visible while they go from `Upgrading…` to
    `Up to date`.
-4. Press `[` to return to the default level, which collapses the nested XRs.
+4. Press `[` to return to the nested level, which collapses the nested XRs.
    Press Space on one nested XR under each root, then `p` to pause both.
 5. Move the highlight to the first root. The selected-row style hides the
    paused colour, so the two paused XRs only show in peach with `Paused` status
