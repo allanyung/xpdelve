@@ -3,6 +3,8 @@ use super::*;
 use crate::model::Health;
 use crate::overview::{Scope, SkippedType};
 
+pub(super) const OVERVIEW_ONLY: &str = "Only available in the overview";
+
 pub(super) const OVERVIEW_UNAVAILABLE: &str =
     "Not available in the overview; press Enter to open the trace";
 
@@ -94,6 +96,7 @@ pub(super) struct ViewStash {
     find: String,
     kind_filter: Option<ResourceKind>,
     health_filter: HealthFilter,
+    upgradable_only: bool,
     marked: HashMap<Identity, Option<String>>,
     status: String,
     trace_failed: bool,
@@ -113,6 +116,7 @@ impl Default for ViewStash {
             find: String::new(),
             kind_filter: None,
             health_filter: HealthFilter::All,
+            upgradable_only: false,
             marked: HashMap::new(),
             status: String::new(),
             trace_failed: false,
@@ -149,6 +153,7 @@ impl App {
             find,
             kind_filter,
             health_filter,
+            upgradable_only,
             marked,
             status,
             trace_failed,
@@ -167,6 +172,7 @@ impl App {
         std::mem::swap(&mut self.find, find);
         std::mem::swap(&mut self.kind_filter, kind_filter);
         std::mem::swap(&mut self.health_filter, health_filter);
+        std::mem::swap(&mut self.upgradable_only, upgradable_only);
         std::mem::swap(&mut self.marked, marked);
         std::mem::swap(&mut self.status, status);
         std::mem::swap(&mut self.trace_failed, trace_failed);
@@ -185,6 +191,7 @@ impl App {
             || !self.find.is_empty()
             || self.kind_filter.is_some()
             || self.health_filter != HealthFilter::All
+            || self.upgradable_only
     }
 
     /// Opens the highlighted composite resource's trace. Headers do nothing.

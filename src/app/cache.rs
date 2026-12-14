@@ -103,6 +103,10 @@ struct VisibleEntry {
     filter: String,
     kind: Option<ResourceKind>,
     health: HealthFilter,
+    upgradable: bool,
+    /// Revision state the upgradable predicate was built from; `None` while the filter is off,
+    /// so a revision refresh never recomputes an unaffected list.
+    revisions: Option<upgrade::Stamp>,
     visible: Arc<Vec<usize>>,
 }
 
@@ -110,6 +114,8 @@ impl VisibleEntry {
     fn matches(&self, app: &App, snapshot: &Arc<Snapshot>) -> bool {
         Arc::ptr_eq(&self.snapshot, snapshot)
             && self.health == app.health_filter
+            && self.upgradable == app.upgradable_only
+            && self.revisions == app.upgradable_stamp()
             && self.filter == app.filter
             && self.kind == app.kind_filter
             && self.collapsed == app.collapsed
@@ -136,12 +142,14 @@ impl App {
         {
             return Arc::clone(&entry.visible);
         }
+        let flags = self.upgradable_flags();
         let visible = Arc::new(snapshot.visible_indices(
             &self.collapsed,
             &self.excluded_kinds,
             (!self.filter.is_empty()).then_some(self.filter.as_str()),
             self.kind_filter.as_ref(),
             self.health_filter,
+            flags.as_deref(),
         ));
         *slot = Some(VisibleEntry {
             snapshot: Arc::clone(snapshot),
@@ -150,9 +158,30 @@ impl App {
             filter: self.filter.clone(),
             kind: self.kind_filter.clone(),
             health: self.health_filter,
+            upgradable: self.upgradable_only,
+            revisions: self.upgradable_stamp(),
             visible: Arc::clone(&visible),
         });
         visible
+    }
+
+    /// The revision stamp the visible list depends on, only while the upgradable filter is on.
+    pub(super) fn upgradable_stamp(&self) -> Option<upgrade::Stamp> {
+        self.upgradable_only.then(|| self.revisions.stamp())
+    }
+
+    /// Per-node "has an upgrade available" flags, only while the upgradable filter is on.
+    fn upgradable_flags(&self) -> Option<Vec<bool>> {
+        if !self.upgradable_only {
+            return None;
+        }
+        Some(self.upgrade_infos().map_or_else(Vec::new, |infos| {
+            infos
+                .by_node
+                .iter()
+                .map(|info| info.plan.is_some())
+                .collect()
+        }))
     }
 
     /// Upgrade projection of every node, recomputed only when the snapshot or the

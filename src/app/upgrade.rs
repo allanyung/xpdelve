@@ -366,6 +366,22 @@ impl App {
         self.upgrade_infos()?.by_node.get(index).cloned()
     }
 
+    /// Why the table is empty while the upgradable filter is on, when the filter itself is
+    /// the reason: revisions still loading, discovery failed, or nothing to upgrade.
+    pub(super) fn upgradable_empty_message(&self) -> Option<&'static str> {
+        if !self.upgradable_only {
+            return None;
+        }
+        if !self.revisions.has_cache() {
+            return Some(if self.revisions.error().is_some() {
+                "Revision discovery failed"
+            } else {
+                "Checking Composition revisions..."
+            });
+        }
+        (self.upgrade_available_count() == 0).then_some("No resources with upgrades available")
+    }
+
     pub(super) fn upgrade_available_count(&self) -> usize {
         self.upgrade_infos().map_or(0, |infos| infos.available)
     }

@@ -131,11 +131,13 @@ first frame so the table does not move when data arrives. Terminals of 100
 columns or more put two facts on a row. Narrower terminals drop Scope, Health,
 and Paused. Terminals shorter than 24 rows hide the panel.
 
+The overview's `v` filter shows only resources with an upgrade available. It passes a per-node predicate, built from the revision inventory, into `Snapshot::visible_indices`, which retains matches and their ancestors as the health filter does. The visible-row cache keys on the flag and, only while the flag is on, the revision stamp.
+
 The overview columns are `OBJECT`, `NAMESPACE`, `UPGRADE`, `CURRENT`, `LATEST`,
 `READY`, `SYNCED`, `COMPOSITION`, configured extra columns, and `STATUS`.
 Upgrade state sits before `COMPOSITION` because it is the decision the screen
-exists to support. Header rows fill only `OBJECT`, with kind labels capped at 40
-cells so one long group name does not widen the column for every row. The overview
+exists to support. Header rows use the theme's semantic `group_row` style (mauve, bold; bold only without colours), unless their roll-up health is warning or unhealthy, which keeps the problem colour. They fill only `OBJECT`, with kind labels capped at 64
+cells (`compact_header_label` shortens the kind first, then the middle of the group, keeping the count) so one long group name does not widen the column for every row. The overview
 footer has its own hint groups (`overview_footer_groups`) and a first slot,
 `Enter:trace`, in place of `Enter:details`.
 

@@ -2,7 +2,7 @@ use super::footer::*;
 use super::render::*;
 use super::selection::*;
 use super::*;
-use crate::model::Snapshot;
+use crate::model::{Health, Snapshot};
 use clap::Parser;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -10102,6 +10102,489 @@ fn overview_f_requests_reconcile_for_marked_or_highlighted_resources_but_not_hea
     assert!(matches!(key(&mut app, KeyCode::Char('f')), UiAction::None));
 }
 
+fn visible_names(app: &App) -> Vec<String> {
+    let snapshot = app.snapshot.as_ref().unwrap();
+    app.visible_shared()
+        .iter()
+        .map(|index| {
+            let node = &snapshot.nodes[*index];
+            match node.role {
+                NodeRole::Header => format!("[{}]", node.resource_kind.kind),
+                NodeRole::Resource => node.identity.name.clone(),
+            }
+        })
+        .collect()
+}
+
+fn rendered_overview_table(app: &App) -> String {
+    let area = Rect::new(0, 0, 150, 16);
+    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+    terminal
+        .draw(|frame| render_tree(frame, area, app))
+        .unwrap();
+    terminal.backend().to_string()
+}
+
+#[test]
+fn overview_v_shows_upgradable_rows_with_their_ancestors_and_hides_siblings() {
+    let mut app = overview_app();
+    assert_eq!(
+        visible_names(&app),
+        ["[XApp]", "other", "[XDb]", "old", "new"]
+    );
+    key(&mut app, KeyCode::Char('v'));
+    assert!(app.upgradable_only);
+    assert_eq!(visible_names(&app), ["[XApp]", "other", "[XDb]", "old"]);
+    assert!(rendered_overview_table(&app).contains(" upgradable"));
+    key(&mut app, KeyCode::Char('v'));
+    assert!(!app.upgradable_only);
+    assert_eq!(visible_names(&app).len(), 5);
+}
+
+#[test]
+fn overview_upgradable_composes_with_text_kind_and_health_filters() {
+    let mut app = overview_app();
+    key(&mut app, KeyCode::Char('v'));
+    app.filter = "oth".into();
+    assert_eq!(visible_names(&app), ["[XApp]", "other"]);
+    app.filter.clear();
+    app.kind_filter = Some(resource_kind("example.io", "XDb"));
+    assert_eq!(visible_names(&app), ["[XDb]", "old"]);
+    app.kind_filter = None;
+    let unhealthy_rows = {
+        app.health_filter = HealthFilter::Unhealthy;
+        visible_names(&app)
+    };
+    app.health_filter = HealthFilter::Healthy;
+    let healthy_rows = visible_names(&app);
+    let direct = |names: &[String]| names.iter().filter(|n| !n.starts_with('[')).count();
+    assert_eq!(
+        direct(&unhealthy_rows) + direct(&healthy_rows),
+        2 - unknown_health_upgradables(&app)
+    );
+}
+
+fn unknown_health_upgradables(app: &App) -> usize {
+    let snapshot = app.snapshot.as_ref().unwrap();
+    let infos = app.upgrade_infos().unwrap();
+    snapshot
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(index, node)| {
+            infos.by_node[*index].plan.is_some()
+                && !HealthFilter::Healthy.matches(node.health)
+                && !HealthFilter::Unhealthy.matches(node.health)
+        })
+        .count()
+}
+
+#[test]
+fn esc_clears_marks_then_upgradable_with_the_other_filters_then_returns_from_a_trace() {
+    let mut app = overview_app();
+    key(&mut app, KeyCode::Char('v'));
+    app.filter = "o".into();
+    select_named(&mut app, "old");
+    key(&mut app, KeyCode::Char(' '));
+    assert!(!app.marked.is_empty());
+    key(&mut app, KeyCode::Esc);
+    assert!(app.marked.is_empty() && app.upgradable_only && !app.filter.is_empty());
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.upgradable_only && app.filter.is_empty());
+    assert_eq!(app.status, "Showing all resources");
+
+    key(&mut app, KeyCode::Char('v'));
+    select_named(&mut app, "old");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.screen, Screen::Trace);
+    assert!(!app.upgradable_only);
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.screen, Screen::Overview);
+    assert!(app.upgradable_only, "the stash restores the filter");
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.upgradable_only);
+    assert_eq!(app.screen, Screen::Overview);
+}
+
+#[test]
+fn overview_upgradable_survives_a_refresh() {
+    let mut app = overview_app();
+    key(&mut app, KeyCode::Char('v'));
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.apply_overview(
+        generation,
+        Ok(overview_load(&[
+            ("old", "XDb", "db-1"),
+            ("new", "XDb", "db-3"),
+            ("other", "XApp", "db-1"),
+        ])),
+    );
+    assert!(app.upgradable_only);
+    assert_eq!(visible_names(&app), ["[XApp]", "other", "[XDb]", "old"]);
+}
+
+#[test]
+fn overview_upgradable_empty_states_say_why() {
+    let mut app = overview_app();
+    key(&mut app, KeyCode::Char('v'));
+    for (revisions, message) in [
+        (
+            RevisionDiscovery::loading(),
+            "Checking Composition revisions...",
+        ),
+        (RevisionDiscovery::failed(), "Revision discovery failed"),
+        (
+            RevisionDiscovery::loaded(upgrade::RevisionIndex::new(vec![])),
+            "No resources with upgrades available",
+        ),
+    ] {
+        app.revisions = revisions;
+        assert_eq!(visible_names(&app), Vec::<String>::new());
+        assert!(rendered_overview_table(&app).contains(message), "{message}");
+    }
+}
+
+#[test]
+fn toggling_upgradable_keeps_a_surviving_selection_else_selects_the_first_row() {
+    let mut app = overview_app();
+    select_named(&mut app, "old");
+    key(&mut app, KeyCode::Char('v'));
+    assert_eq!(app.selected_node().unwrap().identity.name, "old");
+    key(&mut app, KeyCode::Char('v'));
+    select_named(&mut app, "new");
+    key(&mut app, KeyCode::Char('v'));
+    assert_eq!(app.selection.visible_index, 0);
+}
+
+#[test]
+fn upgradable_is_overview_only() {
+    let mut trace = app();
+    assert!(matches!(
+        key(&mut trace, KeyCode::Char('v')),
+        UiAction::None
+    ));
+    assert!(!trace.upgradable_only);
+    trace.execute_palette_action(PaletteAction::ToggleUpgradable);
+    assert!(!trace.upgradable_only);
+    assert_eq!(trace.status, screen::OVERVIEW_ONLY);
+}
+
+#[test]
+fn palette_upgradable_toggles_the_overview_filter() {
+    let mut app = overview_app();
+    app.open_palette();
+    app.input = "upgradable".into();
+    assert!(
+        app.palette_entries()
+            .iter()
+            .any(|entry| entry.action == PaletteAction::ToggleUpgradable)
+    );
+    app.execute_palette_action(PaletteAction::ToggleUpgradable);
+    assert!(app.upgradable_only);
+    app.execute_palette_action(PaletteAction::ToggleUpgradable);
+    assert!(!app.upgradable_only);
+}
+
+#[test]
+fn upgradable_visible_cache_follows_the_flag_and_revision_stamp_only() {
+    let mut app = overview_app();
+    let base = app.visible_shared();
+    app.revisions = RevisionDiscovery::loaded(upgrade::RevisionIndex::new(vec![
+        revision("db-1", "db", 1, "XDb"),
+        revision("db-3", "db", 3, "XDb"),
+        revision("db-2", "db", 2, "XApp"),
+    ]));
+    assert!(
+        Arc::ptr_eq(&base, &app.visible_shared()),
+        "revisions do not matter while the filter is off"
+    );
+    app.status = "unrelated".into();
+    app.marked.clear();
+    assert!(Arc::ptr_eq(&base, &app.visible_shared()));
+
+    app.upgradable_only = true;
+    let on = app.visible_shared();
+    assert!(!Arc::ptr_eq(&base, &on));
+    assert!(Arc::ptr_eq(&on, &app.visible_shared()));
+    app.status = "still unrelated".into();
+    assert!(Arc::ptr_eq(&on, &app.visible_shared()));
+
+    app.revisions = RevisionDiscovery::loaded(upgrade::RevisionIndex::new(vec![]));
+    let refreshed = app.visible_shared();
+    assert!(!Arc::ptr_eq(&on, &refreshed));
+    assert!(refreshed.is_empty());
+}
+
+#[test]
+fn overview_footer_offers_upgradable_and_drops_it_first() {
+    let full = fit_hints(&overview_footer_groups(false), 400);
+    assert!(full.contains("v:upgradable"));
+    let without = full.replace("  v:upgradable", "");
+    let tight = fit_hints(&overview_footer_groups(false), without.width());
+    assert!(!tight.contains("v:upgradable"));
+    assert_eq!(tight, without);
+    assert!(fit_hints(&overview_footer_groups(true), 400).contains("v:upgradable"));
+}
+
+#[test]
+fn help_documents_the_upgradable_filter() {
+    let help = HELP_LINES.join("\n");
+    assert!(help.contains("  v                 overview: only resources with upgrades"));
+    assert!(help.contains(":upgradable"));
+}
+
+fn nested_overview_app() -> App {
+    let mut app = overview_app();
+    let leaf = xr_json("leaf", "XDb", true, false, &[]);
+    let mid = xr_json("mid", "XDb", true, false, &[leaf]);
+    let top = xr_json("top", "XDb", true, false, &[mid]);
+    let other = xr_json("solo", "XApp", true, false, &[]);
+    let roots = [top, other]
+        .into_iter()
+        .map(|value| serde_json::from_value(value).unwrap())
+        .collect();
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.apply_overview(
+        generation,
+        Ok(OverviewLoad {
+            snapshot: Snapshot::project_forest(roots).unwrap(),
+            type_count: 2,
+            total: 4,
+            skipped: Vec::new(),
+        }),
+    );
+    app
+}
+
+#[test]
+fn overview_bracket_collapses_to_the_header_rows_and_right_bracket_restores_all() {
+    let mut app = nested_overview_app();
+    let before = visible_names(&app);
+    assert_eq!(before, ["[XApp]", "solo", "[XDb]", "top", "mid", "leaf"]);
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(visible_names(&app), ["[XApp]", "[XDb]"]);
+    key(&mut app, KeyCode::Char(']'));
+    assert_eq!(visible_names(&app), before);
+}
+
+#[test]
+fn overview_bracket_moves_the_selection_to_the_header_of_the_selected_row() {
+    for (name, header) in [("leaf", "[XDb]"), ("mid", "[XDb]"), ("solo", "[XApp]")] {
+        let mut app = nested_overview_app();
+        select_named(&mut app, name);
+        key(&mut app, KeyCode::Char('['));
+        assert_eq!(visible_names(&app), ["[XApp]", "[XDb]"]);
+        let selected = app.selected_node().unwrap();
+        assert_eq!(selected.role, NodeRole::Header);
+        assert_eq!(
+            format!("[{}]", selected.resource_kind.kind),
+            header,
+            "{name}"
+        );
+    }
+    let mut app = nested_overview_app();
+    app.set_selection(2);
+    assert_eq!(app.selected_node().unwrap().resource_kind.kind, "XDb");
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(app.selection.visible_index, 1);
+    assert_eq!(app.selected_node().unwrap().role, NodeRole::Header);
+}
+
+#[test]
+fn overview_bracket_with_an_active_filter_does_not_hide_matches() {
+    let mut app = nested_overview_app();
+    app.filter = "leaf".into();
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(visible_names(&app), ["[XDb]", "top", "mid", "leaf"]);
+}
+
+#[test]
+fn trace_bracket_still_keeps_the_root_expanded() {
+    let mut app = app();
+    app.apply_snapshot(
+        Snapshot::parse(
+            br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}},"children":[{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"child"}},"children":[{"object":{"apiVersion":"v1","kind":"Grandchild","metadata":{"name":"grandchild"}}}]}]}"#,
+        )
+        .unwrap(),
+    );
+    app.set_selection(2);
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(*app.visible_shared(), vec![0, 1]);
+    assert_eq!(app.selection.visible_index, 0);
+}
+
+fn header_and_resource_nodes() -> (ProjectedNode, ProjectedNode) {
+    let app = nested_overview_app();
+    let nodes = &app.snapshot.as_ref().unwrap().nodes;
+    let header = nodes.iter().find(|n| n.role == NodeRole::Header).unwrap();
+    let resource = nodes.iter().find(|n| n.role == NodeRole::Resource).unwrap();
+    (header.clone(), resource.clone())
+}
+
+#[test]
+fn header_rows_use_the_group_colour_unless_a_problem_needs_to_show() {
+    let theme = app().theme;
+    let (mut header, resource) = header_and_resource_nodes();
+    let group = theme.group_row();
+    assert_eq!(group.fg, Some(theme.palette.mauve()));
+    assert!(group.add_modifier.contains(Modifier::BOLD));
+    for health in [Health::Healthy, Health::Unknown] {
+        header.health = health;
+        assert_eq!(tree_row_style(&theme, &header, false), group, "{health:?}");
+    }
+    for health in [Health::Warning, Health::Unhealthy] {
+        header.health = health;
+        let style = tree_row_style(&theme, &header, false);
+        assert_eq!(style.fg, theme.health(health).fg);
+        assert!(style.add_modifier.contains(Modifier::BOLD));
+    }
+    header.health = Health::Healthy;
+    header.paused = true;
+    assert_eq!(tree_row_style(&theme, &header, false), group);
+    assert_eq!(tree_row_style(&theme, &header, true), theme.selected_row());
+    assert_eq!(
+        tree_row_style(&theme, &resource, false),
+        theme.health(resource.health)
+    );
+    assert_ne!(group.fg, theme.health(Health::Healthy).fg);
+}
+
+#[test]
+fn header_rows_are_bold_only_without_colours() {
+    let theme = app_with_theme("catppuccin-mocha", crate::config::ColorMode::Never).theme;
+    let (header, _) = header_and_resource_nodes();
+    let style = tree_row_style(&theme, &header, false);
+    assert_eq!(style.fg, None);
+    assert!(style.add_modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn every_builtin_theme_gives_group_rows_a_colour_distinct_from_healthy_rows() {
+    for name in crate::theme::BUILTIN_NAMES {
+        let theme = app_with_theme(name, crate::config::ColorMode::Always).theme;
+        assert_ne!(
+            theme.group_row().fg,
+            theme.health(Health::Healthy).fg,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn overview_header_and_resource_rows_render_in_different_foreground_colours() {
+    let mut app = nested_overview_app();
+    select_named(&mut app, "top");
+    let area = Rect::new(0, 0, 150, 16);
+    let buffer = drawn_buffer(&app, area);
+    let table = app.tree_area(area).unwrap();
+    let find = |needle: &str| {
+        (table.y..table.bottom()).find_map(|row| {
+            let text: String = (0..area.width)
+                .map(|column| buffer.cell((column, row)).unwrap().symbol())
+                .collect();
+            text.find(needle).map(|column| (column as u16, row))
+        })
+    };
+    let cell = |needle: &str| {
+        let (column, row) = find(needle).unwrap();
+        buffer.cell((column, row)).unwrap().clone()
+    };
+    let header = cell("XApp.example.io");
+    assert_eq!(header.fg, app.theme.palette.mauve());
+    assert!(header.modifier.contains(Modifier::BOLD));
+    let resource = cell("XApp/solo");
+    assert_eq!(resource.fg, app.theme.health(Health::Healthy).fg.unwrap());
+    assert_ne!(header.fg, resource.fg);
+    let selected = cell("XDb/top");
+    assert_eq!(selected.fg, app.theme.palette.base());
+}
+
+const BRANCH_GROUPS: [(&str, &str); 4] = [
+    ("NNAIPWorkspaceTenant", "allan.databricks.azure.dai.nn.nl"),
+    ("NNAIPWorkspaceTenant", "pieter.databricks.azure.dai.nn.nl"),
+    ("NNAIPWorkspaceTenant", "richard.databricks.azure.dai.nn.nl"),
+    ("NNAIPDBXUseCase", "pieter.databricks.azure.dai.nn.nl"),
+];
+
+fn branch_groups_overview_app() -> App {
+    let mut app = overview_app();
+    let roots = BRANCH_GROUPS
+        .iter()
+        .map(|(kind, group)| {
+            let name = format!("{}-{}", kind.to_lowercase(), group.split('.').next().unwrap());
+            serde_json::from_value(serde_json::json!({"object": {
+                "apiVersion": format!("{group}/v1"),
+                "kind": kind,
+                "metadata": {"name": name, "uid": format!("{name}-uid"), "namespace": "dai-platform"},
+                "spec": {"compositionRef": {"name": "tenant"}},
+                "status": {"conditions": [
+                    {"type": "Ready", "status": "True"},
+                    {"type": "Synced", "status": "True"},
+                ]},
+            }}))
+            .unwrap()
+        })
+        .collect();
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.apply_overview(
+        generation,
+        Ok(OverviewLoad {
+            snapshot: Snapshot::project_forest(roots).unwrap(),
+            type_count: 4,
+            total: 4,
+            skipped: Vec::new(),
+        }),
+    );
+    app
+}
+
+#[test]
+fn expanded_overview_decision_columns_are_unchanged_at_100_and_120_columns() {
+    let app = branch_groups_overview_app();
+    // NAMESPACE starts here, so OBJECT took the same room as before the header cap rose.
+    for (width, namespace_column) in [(100u16, 31), (120, 51)] {
+        let area = Rect::new(0, 0, width, 30);
+        let tree = app.tree_area(area).unwrap();
+        let plan = tree_table_plan(&app, tree, &app.visible_shared()).unwrap();
+        assert_eq!(plan.header().find("NAMESPACE"), Some(namespace_column));
+        let header = plan.header();
+        for column in ["UPGRADE", "CURRENT", "LATEST", "READY", "SYNCED"] {
+            assert!(header.contains(column), "{width}: {column}");
+        }
+        let layout = plan.horizontal_layout(0);
+        let synced_end = header.find("SYNCED").unwrap() + "SYNCED".len();
+        assert!(
+            synced_end <= layout.pinned_width + layout.viewport_width,
+            "{width}: SYNCED must fit without scrolling"
+        );
+    }
+}
+
+#[test]
+fn collapsed_overview_at_150_columns_keeps_similar_group_rows_distinct() {
+    let mut app = branch_groups_overview_app();
+    key(&mut app, KeyCode::Char('['));
+    let rendered = render_to_string(&app, 150, 30);
+    let rows: Vec<&str> = rendered
+        .lines()
+        .filter(|line| line.contains("NNAIP") && line.contains("(1)"))
+        .collect();
+    assert_eq!(rows.len(), 4, "{rendered}");
+    let labels: HashSet<String> = rows
+        .iter()
+        .map(|row| {
+            let start = row.find("NNAIP").unwrap();
+            let end = row.find("(1)").unwrap();
+            row[start..end].trim().to_owned()
+        })
+        .collect();
+    assert_eq!(labels.len(), 4, "{rows:#?}");
+    for branch in ["allan", "pieter", "richard"] {
+        assert!(rows.iter().any(|row| row.contains(branch)), "{branch}");
+    }
+    assert!(rows.iter().all(|row| !row.contains('…')), "{rows:#?}");
+}
+
 #[test]
 fn overview_p_toggles_pause_on_marked_rows_and_read_only_blocks_it() {
     let mut app = overview_app();
@@ -10391,7 +10874,7 @@ fn overview_cells_show_namespace_composition_and_cap_long_composition_names() {
 }
 
 #[test]
-fn kind_header_rows_show_group_and_count_bold_in_roll_up_colour_with_blank_cells() {
+fn kind_header_rows_show_group_and_count_bold_in_group_colour_with_blank_cells() {
     let app = overview_app();
     let area = Rect::new(0, 0, 150, 30);
     let rendered = render_to_string(&app, 150, 30);
@@ -10418,13 +10901,7 @@ fn kind_header_rows_show_group_and_count_bold_in_roll_up_colour_with_blank_cells
     let (column, row) = find("XDb.example.io").unwrap();
     let kind_cell = buffer.cell((column, row)).unwrap();
     assert!(kind_cell.modifier.contains(Modifier::BOLD));
-    assert_eq!(
-        kind_cell.fg,
-        app.theme
-            .health(crate::model::Health::Unknown)
-            .fg
-            .unwrap_or_default()
-    );
+    assert_eq!(kind_cell.fg, app.theme.group_row().fg.unwrap_or_default());
     let (count_column, _) = find("(2)").unwrap();
     let count_cell = buffer.cell((count_column, row)).unwrap();
     assert_eq!(count_cell.fg, app.theme.subtle().fg.unwrap_or_default());
@@ -10835,12 +11312,12 @@ fn overview_footer_left_hints_follow_the_decided_groups_and_ignore_the_selection
     let full = fit_hints(&overview_footer_groups(false), 400);
     assert_eq!(
         full,
-        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  ?:help  d:describe  y:YAML  s:status  E:events  a:all upgradable  u:upgrade  p:pause"
+        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  ?:help  d:describe  y:YAML  s:status  E:events  a:all upgradable  u:upgrade  p:pause"
     );
     let read_only = fit_hints(&overview_footer_groups(true), 400);
     assert_eq!(
         read_only,
-        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  ?:help  d:describe  y:YAML  s:status  E:events"
+        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  ?:help  d:describe  y:YAML  s:status  E:events"
     );
     for dropped in [" :upgrade", "f:reconcile", "ctrl-d", "e:edit"] {
         assert!(!full.contains(dropped), "{dropped}");

@@ -1006,19 +1006,12 @@ impl App {
             (KeyCode::Right, _) => self.expand_or_child(),
             (KeyCode::Left, _) => self.collapse_or_parent(),
             (KeyCode::Char(']'), _) => self.collapsed.clear(),
-            (KeyCode::Char('['), _) => {
-                if let Some(snapshot) = &self.snapshot {
-                    self.collapsed = snapshot
-                        .nodes
-                        .iter()
-                        .filter(|node| node.parent.is_some() && node.child_count > 0)
-                        .map(|node| node.identity.clone())
-                        .collect();
-                }
-                self.set_selection(0);
-            }
+            (KeyCode::Char('['), _) => self.collapse_all(),
             (KeyCode::Char('/'), _) => {
                 self.begin_prompt(InputMode::Filter, self.filter.clone());
+            }
+            (KeyCode::Char('v'), KeyModifiers::NONE) if self.screen == Screen::Overview => {
+                self.toggle_upgradable_only();
             }
             (KeyCode::Char(':'), _) => self.open_palette(),
             (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
@@ -1035,6 +1028,9 @@ impl App {
                 self.find.clear();
                 self.kind_filter = None;
                 self.health_filter = HealthFilter::All;
+                if std::mem::take(&mut self.upgradable_only) {
+                    self.status = "Showing all resources".into();
+                }
                 self.set_selection(self.selection.visible_index);
             }
             (KeyCode::Char('?'), _) => {

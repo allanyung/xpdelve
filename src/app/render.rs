@@ -378,22 +378,16 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
         let node = &snapshot.nodes[*index];
         let content = rendered.lines[row + 1].clone();
         let selected = visible_position == app.selection.visible_index;
-        let mut style = if selected {
-            app.theme.selected_row()
-        } else if node.paused {
-            app.theme.fg(app.theme.palette.peach())
-        } else if node.role == NodeRole::Header {
-            app.theme.health(node.health).add_modifier(Modifier::BOLD)
-        } else {
-            app.theme.health(node.health)
-        };
+        let mut style = tree_row_style(&app.theme, node, selected);
         if !find.is_empty() && !selected && contains_lowercase(&content, &find) {
             style = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
         }
         lines.push(Line::styled(content, style));
     }
     if visible.is_empty() {
-        let message = if app.health_filter == HealthFilter::All {
+        let message = if let Some(message) = app.upgradable_empty_message() {
+            message.to_owned()
+        } else if app.health_filter == HealthFilter::All {
             "No resources match the active filters".to_owned()
         } else {
             format!(
@@ -443,6 +437,14 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
             format!(" /{}", text::sanitize(&app.filter)),
             app.theme
                 .fg(app.theme.palette.teal())
+                .remove_modifier(Modifier::BOLD),
+        ));
+    }
+    if app.upgradable_only {
+        title_spans.push(Span::styled(
+            " upgradable",
+            app.theme
+                .fg(app.theme.palette.peach())
                 .remove_modifier(Modifier::BOLD),
         ));
     }
@@ -857,8 +859,9 @@ const COMPOSITION_MAX_WIDTH: usize = 32;
 const NAMESPACE_MAX_WIDTH: usize = 20;
 /// OBJECT is never squeezed below this (with its checkbox cells) to make room for columns.
 const OVERVIEW_OBJECT_FLOOR: usize = 24;
-/// A long kind header is shortened rather than widening OBJECT for every row.
-const HEADER_OBJECT_MAX_WIDTH: usize = 40;
+/// A long kind header is shortened rather than widening OBJECT for every row. The table's
+/// OBJECT budget still clamps the column below this cap on narrow terminals.
+const HEADER_OBJECT_MAX_WIDTH: usize = 64;
 
 /// Which columns the resource table shows besides OBJECT, the name columns and STATUS.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1080,6 +1083,25 @@ pub(super) fn resource_kind_label(kind: &ResourceKind, qualified: bool) -> Strin
         &kind.group
     };
     format!("{}.{group}", kind.kind)
+}
+
+/// Row style by precedence: selection, then paused resources, then the overview group headers
+/// (their own colour while healthy or unknown, the problem colour otherwise), then health.
+pub(super) fn tree_row_style(theme: &Theme, node: &ProjectedNode, selected: bool) -> Style {
+    if selected {
+        theme.selected_row()
+    } else if node.role == NodeRole::Header {
+        match node.health {
+            Health::Healthy | Health::Unknown => theme.group_row(),
+            Health::Warning | Health::Unhealthy => {
+                theme.health(node.health).add_modifier(Modifier::BOLD)
+            }
+        }
+    } else if node.paused {
+        theme.fg(theme.palette.peach())
+    } else {
+        theme.health(node.health)
+    }
 }
 
 pub(super) fn health_filter_label(filter: HealthFilter) -> &'static str {
@@ -1483,14 +1505,21 @@ impl TablePlan {
         upgrade: Option<&UpgradeInfo>,
     ) -> String {
         let label = object_label(node);
+        let fit = |width: usize| {
+            if node.role == NodeRole::Header {
+                compact_header_object(guides, node, width)
+            } else {
+                compact_object(guides, &label, width)
+            }
+        };
         let object = if self.checkboxes {
             format!(
                 "{} {}",
                 if marked { "[x]" } else { "[ ]" },
-                compact_object(guides, &label, self.object.saturating_sub(CHECKBOX_WIDTH))
+                fit(self.object.saturating_sub(CHECKBOX_WIDTH))
             )
         } else {
-            compact_object(guides, &label, self.object)
+            fit(self.object)
         };
         let columns = self.columns();
         let cells: Vec<_> = columns
@@ -1782,6 +1811,83 @@ pub(super) fn compact_object(guides: &str, label: &str, width: usize) -> String 
     format!("{guides}{}", truncate_middle(label, width - guides.width()))
 }
 
+/// A kind header row, `guides` then `Kind.group (N)`, fitted into `width`.
+fn compact_header_object(guides: &str, node: &ProjectedNode, width: usize) -> String {
+    let kind = text::sanitize(&node.resource_kind.kind);
+    let group = text::sanitize(&node.resource_kind.group);
+    let full = format!("{guides}{}", object_label(node));
+    if full.width() <= width {
+        return full;
+    }
+    if guides_overflow(guides.width(), width) {
+        return compact_marker(&full, width);
+    }
+    format!(
+        "{guides}{}",
+        compact_header_label(&kind, &group, node.child_count, width - guides.width())
+    )
+}
+
+/// Fits `Kind.group (N)` into `width` cells while keeping what tells groups apart.
+///
+/// The kind shrinks first, from its end, so `.group (N)` stays whole. Only when even a one
+/// cell kind plus an ellipsis does not leave room does the group shrink. It then keeps its
+/// first label, which is usually the feature branch or team, and its last cells, and drops
+/// the middle (`pieter.…dai.nn.nl`). The count always stays. The result is never wider than
+/// `width`.
+pub(super) fn compact_header_label(kind: &str, group: &str, count: usize, width: usize) -> String {
+    let dotted = if group.is_empty() {
+        String::new()
+    } else {
+        format!(".{group}")
+    };
+    let tail = format!(" ({count})");
+    let full = format!("{kind}{dotted}{tail}");
+    if full.width() <= width {
+        return full;
+    }
+    // Kind shortened to its start plus an ellipsis needs at least two cells.
+    let kind_room = width.saturating_sub(dotted.width() + tail.width());
+    if kind_room >= 2 {
+        return format!("{}{dotted}{tail}", truncate_end(kind, kind_room));
+    }
+    let group_room = width.saturating_sub("…".width() + 1 + tail.width());
+    let first_label = group.split('.').next().unwrap_or_default();
+    let rest = group
+        .get(first_label.len()..)
+        .unwrap_or_default()
+        .trim_start_matches('.');
+    let shortened = if group.width() <= group_room {
+        group.to_owned()
+    } else if first_label.width() + 2 <= group_room {
+        let room = group_room - first_label.width() - 2;
+        let mut kept = Vec::new();
+        let mut used = 0;
+        for grapheme in rest.graphemes(true).rev() {
+            if used + grapheme.width() > room {
+                break;
+            }
+            kept.push(grapheme);
+            used += grapheme.width();
+        }
+        kept.reverse();
+        format!("{first_label}.…{}", kept.concat().trim_start_matches('.'))
+    } else {
+        truncate_end(first_label, group_room)
+    };
+    let label = format!(
+        "…{}{shortened}{tail}",
+        if group.is_empty() { "" } else { "." }
+    );
+    if label.width() <= width {
+        label
+    } else if width == 0 {
+        String::new()
+    } else {
+        truncate_end(&label, width)
+    }
+}
+
 fn compact_marker(value: &str, width: usize) -> String {
     if value.width() <= width || width < 4 {
         return value.to_owned();
@@ -1882,6 +1988,7 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
             InputMode::Normal | InputMode::Help
                 if app.kind_filter.is_some()
                     || app.health_filter != HealthFilter::All
+                    || app.upgradable_only
                     || !app.excluded_kinds.is_empty()
                     || !app.find.is_empty() =>
             {
@@ -1894,6 +2001,9 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
                         "Health: {}",
                         health_filter_label(app.health_filter)
                     ));
+                }
+                if app.upgradable_only {
+                    active.push("Upgradable".to_owned());
                 }
                 if !app.excluded_kinds.is_empty() {
                     let mut excluded = app
@@ -2071,6 +2181,7 @@ pub(super) fn palette_list_item<'a>(entry: &'a PaletteEntry, theme: &Theme) -> L
         PaletteAction::ClearKindFilter
         | PaletteAction::OpenExcludePicker
         | PaletteAction::OpenHealthPicker
+        | PaletteAction::ToggleUpgradable
         | PaletteAction::OpenSkinPicker
         | PaletteAction::OpenUpgradeView
         | PaletteAction::OpenComposition
@@ -3777,6 +3888,62 @@ mod tests {
         assert!(truncated.starts_with("abcde") && truncated.ends_with("vwxyz"));
         assert!(truncate_middle("界界界界界界", 7).width() <= 7);
         assert_eq!(truncate_middle("abc", 1), "…");
+    }
+
+    #[test]
+    fn header_label_trims_the_kind_before_the_group_and_keeps_the_count() {
+        let kind = "NNAIPWorkspaceTenant";
+        let group = "pieter.databricks.azure.dai.nn.nl";
+        let full = format!("{kind}.{group} (1)");
+        assert_eq!(compact_header_label(kind, group, 1, full.width()), full);
+        let cut = compact_header_label(kind, group, 1, 50);
+        assert_eq!(cut.width(), 50);
+        assert!(cut.starts_with("NNAIP") && cut.contains('…'));
+        assert!(
+            cut.ends_with(".pieter.databricks.azure.dai.nn.nl (1)"),
+            "{cut}"
+        );
+        let two_cells = compact_header_label(kind, group, 1, group.width() + 1 + 4 + 2);
+        assert!(two_cells.starts_with("N…."), "{two_cells}");
+    }
+
+    #[test]
+    fn header_label_shrinks_the_group_from_the_middle_keeping_its_first_label() {
+        let kind = "NNAIPWorkspaceTenant";
+        let group = "pieter.databricks.azure.dai.nn.nl";
+        for width in 14..40 {
+            let cut = compact_header_label(kind, group, 12, width);
+            assert!(cut.width() <= width, "{width}: {cut}");
+            assert!(cut.ends_with(" (12)"), "{width}: {cut}");
+            assert!(cut.starts_with('…'), "{width}: {cut}");
+            assert!(cut.contains("pieter") || width < 20, "{width}: {cut}");
+        }
+        assert_eq!(
+            compact_header_label(kind, group, 1, 24),
+            "….pieter.…dai.nn.nl (1)"
+        );
+    }
+
+    #[test]
+    fn header_label_handles_ascii_wide_characters_empty_groups_and_tiny_widths() {
+        assert_eq!(
+            compact_header_label("Bootstrap", "", 3, 40),
+            "Bootstrap (3)"
+        );
+        assert_eq!(compact_header_label("Bootstrap", "", 3, 9), "Boot… (3)");
+        let wide = compact_header_label("界界界界界界", "例え.グループ", 2, 18);
+        assert!(wide.width() <= 18, "{wide}");
+        for width in 0..30 {
+            for (kind, group) in [
+                ("NNAIPWorkspaceTenant", "pieter.databricks.azure.dai.nn.nl"),
+                ("界界界界", "例え.グループ.界"),
+                ("K", ""),
+                ("K", "g"),
+            ] {
+                let cut = compact_header_label(kind, group, 123, width);
+                assert!(cut.width() <= width, "{width}: {cut:?}");
+            }
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::cache::FrameCache;
 use super::render::{fuzzy_score, resource_kind_label};
-use super::screen::OVERVIEW_UNAVAILABLE;
+use super::screen::{OVERVIEW_ONLY, OVERVIEW_UNAVAILABLE};
 use super::*;
 
 pub(super) const ACTION_IN_PROGRESS: &str = "Kubernetes operation in progress...";
@@ -140,6 +140,7 @@ impl App {
             filter: String::new(),
             kind_filter: None,
             health_filter: HealthFilter::All,
+            upgradable_only: false,
             palette_selected: 0,
             find: String::new(),
             prompt_before: String::new(),
@@ -244,6 +245,12 @@ impl App {
             "health",
             PaletteAction::OpenHealthPicker,
         );
+        maybe_add_command(
+            &mut entries,
+            query,
+            "upgradable",
+            PaletteAction::ToggleUpgradable,
+        );
         maybe_add_command(&mut entries, query, "skin", PaletteAction::OpenSkinPicker);
         maybe_add_command(
             &mut entries,
@@ -321,6 +328,11 @@ impl App {
                     .position(|filter| *filter == self.health_filter)
                     .unwrap_or_default();
                 self.modal = Some(Modal::HealthPicker { selected });
+                return UiAction::None;
+            }
+            PaletteAction::ToggleUpgradable => {
+                self.leave_prompt();
+                self.toggle_upgradable_only();
                 return UiAction::None;
             }
             PaletteAction::OpenSkinPicker => {
@@ -934,6 +946,33 @@ impl App {
             .offset()
     }
 
+    /// `[`. A trace keeps its root expanded and selects the first row. The overview collapses
+    /// every node, kind headers included, and keeps the selection on the selected row's
+    /// nearest visible ancestor, which is its header.
+    pub(super) fn collapse_all(&mut self) {
+        let overview = self.screen == Screen::Overview;
+        let chain = if overview {
+            self.selection_chain()
+        } else {
+            Vec::new()
+        };
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        self.collapsed = snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.child_count > 0 && (overview || node.parent.is_some()))
+            .map(|node| node.identity.clone())
+            .collect();
+        let visible = self.visible_shared();
+        let position = chain.iter().find_map(|identity| {
+            let index = snapshot.by_identity.get(identity)?;
+            visible.iter().position(|visible| visible == index)
+        });
+        self.set_selection(position.unwrap_or(0));
+    }
+
     pub(super) fn expand_or_child(&mut self) {
         let visible = self.visible_shared();
         let Some(snapshot) = &self.snapshot else {
@@ -1054,6 +1093,22 @@ impl App {
     pub(super) fn restore_prompt_value(&mut self) {
         let before = std::mem::take(&mut self.prompt_before);
         self.set_prompt_value(before);
+    }
+
+    /// Toggles the overview's upgrades-available-only filter, keeping the selection when it
+    /// survives.
+    pub(super) fn toggle_upgradable_only(&mut self) {
+        if self.screen != Screen::Overview {
+            self.status = OVERVIEW_ONLY.into();
+            return;
+        }
+        self.upgradable_only = !self.upgradable_only;
+        self.status = if self.upgradable_only {
+            "Showing only resources with upgrades available".into()
+        } else {
+            "Showing all resources".into()
+        };
+        self.reselect_after_filter();
     }
 
     /// Keeps the selected resource when it survives the filter, else selects the first row.

@@ -38,7 +38,7 @@ fn visible_indices_timing_on_large_snapshot() {
         let mut visible = 0;
         crate::test_support::bench_avg(label, 20, || {
             visible = snapshot
-                .visible_indices(&collapsed, &excluded, filter, None, HealthFilter::All)
+                .visible_indices(&collapsed, &excluded, filter, None, HealthFilter::All, None)
                 .len();
         });
         println!("  visible {visible}");
@@ -68,6 +68,7 @@ fn filter_retains_ancestors() {
         Some("kind:secret"),
         None,
         HealthFilter::All,
+        None,
     );
     assert_eq!(visible, vec![0, 1]);
 }
@@ -85,6 +86,7 @@ fn kind_filter_only_retains_exact_kind_matches() {
         None,
         Some(&kind),
         HealthFilter::All,
+        None,
     );
     assert_eq!(visible, vec![1]);
 }
@@ -102,6 +104,7 @@ fn kind_filter_does_not_restore_non_matching_text_filter_ancestors() {
         Some("kind:secret"),
         Some(&kind),
         HealthFilter::All,
+        None,
     );
     assert_eq!(visible, vec![1]);
 }
@@ -131,6 +134,7 @@ fn health_filter_retains_ancestors_and_treats_nonhealthy_states_as_unhealthy() {
         None,
         None,
         HealthFilter::Unhealthy,
+        None,
     );
     let healthy = snapshot.visible_indices(
         &HashSet::new(),
@@ -138,6 +142,7 @@ fn health_filter_retains_ancestors_and_treats_nonhealthy_states_as_unhealthy() {
         None,
         None,
         HealthFilter::Healthy,
+        None,
     );
 
     assert_eq!(unhealthy, vec![0, 1, 2, 3, 4]);
@@ -158,6 +163,7 @@ fn health_filter_combines_with_kind_before_retaining_ancestors() {
         None,
         Some(&kind),
         HealthFilter::Unhealthy,
+        None,
     );
 
     assert_eq!(visible, vec![0, 1]);
@@ -182,8 +188,14 @@ fn excluded_kind_hides_its_entire_subtree() {
         kind: "Usage".into(),
     }]);
 
-    let visible =
-        snapshot.visible_indices(&HashSet::new(), &excluded, None, None, HealthFilter::All);
+    let visible = snapshot.visible_indices(
+        &HashSet::new(),
+        &excluded,
+        None,
+        None,
+        HealthFilter::All,
+        None,
+    );
 
     assert_eq!(visible, vec![0, 3]);
 }
@@ -205,8 +217,14 @@ fn excluded_kind_is_scoped_by_api_group() {
         kind: "Usage".into(),
     }]);
 
-    let visible =
-        snapshot.visible_indices(&HashSet::new(), &excluded, None, None, HealthFilter::All);
+    let visible = snapshot.visible_indices(
+        &HashSet::new(),
+        &excluded,
+        None,
+        None,
+        HealthFilter::All,
+        None,
+    );
 
     assert_eq!(visible, vec![0, 2]);
 }
@@ -760,7 +778,7 @@ fn forest_headers_collapse_and_stay_as_ancestors_of_health_matches() {
     let excluded = HashSet::new();
     let collapsed = HashSet::from([snapshot.nodes[2].identity.clone()]);
     assert_eq!(
-        snapshot.visible_indices(&collapsed, &excluded, None, None, HealthFilter::All),
+        snapshot.visible_indices(&collapsed, &excluded, None, None, HealthFilter::All, None),
         [0, 1, 2]
     );
     assert_eq!(
@@ -769,7 +787,8 @@ fn forest_headers_collapse_and_stay_as_ancestors_of_health_matches() {
             &excluded,
             None,
             None,
-            HealthFilter::Unhealthy
+            HealthFilter::Unhealthy,
+            None
         ),
         [2, 4, 5]
     );
@@ -851,8 +870,9 @@ fn resuming_rows_are_in_the_unhealthy_filter_with_other_unknown_rows() {
         }}]
     });
     let snapshot = Snapshot::parse(trace.to_string().as_bytes()).unwrap();
-    let visible =
-        |filter| snapshot.visible_indices(&HashSet::new(), &HashSet::new(), None, None, filter);
+    let visible = |filter| {
+        snapshot.visible_indices(&HashSet::new(), &HashSet::new(), None, None, filter, None)
+    };
     assert_eq!(visible(HealthFilter::Unhealthy), vec![0, 1]);
     assert_eq!(visible(HealthFilter::Healthy), vec![0]);
 }
@@ -950,4 +970,73 @@ fn resuming_does_not_override_deletion_trace_errors_or_packages() {
     );
     assert_eq!(package.status, "Error");
     assert_eq!(package.health, Health::Unhealthy);
+}
+
+#[test]
+fn upgradable_predicate_keeps_matches_and_ancestors_and_composes_with_other_filters() {
+    let trace = serde_json::json!({
+        "object": healthy_object("Root", "root"),
+        "children": [
+            {
+                "object": healthy_object("Branch", "branch"),
+                "children": [
+                    {"object": healthy_object("Leaf", "wanted")},
+                    {"object": healthy_object("Leaf", "sibling")}
+                ]
+            },
+            {"object": healthy_object("Other", "other")}
+        ]
+    });
+    let snapshot = Snapshot::parse(trace.to_string().as_bytes()).unwrap();
+    let names: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .map(|node| node.identity.name.as_str())
+        .collect();
+    assert_eq!(names, ["root", "branch", "wanted", "sibling", "other"]);
+    let flags = [false, false, true, false, false];
+    let visible = |collapsed: &HashSet<Identity>, text, kind, health| {
+        snapshot.visible_indices(collapsed, &HashSet::new(), text, kind, health, Some(&flags))
+    };
+
+    assert_eq!(
+        visible(&HashSet::new(), None, None, HealthFilter::All),
+        vec![0, 1, 2]
+    );
+    let collapsed = HashSet::from([snapshot.nodes[1].identity.clone()]);
+    assert_eq!(
+        visible(&collapsed, None, None, HealthFilter::All),
+        vec![0, 1, 2],
+        "collapse state is ignored while filtering"
+    );
+    assert_eq!(
+        visible(&HashSet::new(), Some("wanted"), None, HealthFilter::All),
+        vec![0, 1, 2]
+    );
+    assert!(visible(&HashSet::new(), Some("sibling"), None, HealthFilter::All).is_empty());
+    let leaf = snapshot.nodes[2].resource_kind.clone();
+    let other = snapshot.nodes[4].resource_kind.clone();
+    assert_eq!(
+        visible(&HashSet::new(), None, Some(&leaf), HealthFilter::All),
+        vec![0, 1, 2]
+    );
+    assert!(visible(&HashSet::new(), None, Some(&other), HealthFilter::All).is_empty());
+    assert_eq!(
+        visible(&HashSet::new(), None, None, HealthFilter::Healthy),
+        vec![0, 1, 2]
+    );
+    assert!(visible(&HashSet::new(), None, None, HealthFilter::Unhealthy).is_empty());
+    assert!(
+        snapshot
+            .visible_indices(
+                &HashSet::new(),
+                &HashSet::new(),
+                None,
+                None,
+                HealthFilter::All,
+                Some(&[]),
+            )
+            .is_empty(),
+        "no flags means nothing matches"
+    );
 }

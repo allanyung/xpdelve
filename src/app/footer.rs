@@ -58,6 +58,7 @@ pub(super) fn overview_footer_groups(read_only: bool) -> HintGroups {
     let discovery = vec![
         hint("::command", 9),
         hint("/:filter", 9),
+        hint("v:upgradable", 2),
         hint("?:help", ESSENTIAL),
     ];
     let display = vec![

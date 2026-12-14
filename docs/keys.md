@@ -29,7 +29,7 @@ Keys that differ between them are listed under [Overview keys](#overview-keys).
 | `g`/`G`, Home/End | Select first or last resource |
 | Right | Expand the subtree or select its first child |
 | Left | Collapse the subtree or select its parent |
-| `[` | Collapse every subtree below the root |
+| `[` | Collapse every subtree: to the root's children in a trace, to the group rows in the overview |
 | `]` | Expand every subtree |
 | Mouse wheel | Scroll the tree |
 
@@ -51,6 +51,7 @@ Keys that differ between them are listed under [Overview keys](#overview-keys).
 | `/` | Filter rows, keeping matching ancestor paths |
 | `Ctrl+F` | Find text without hiding rows |
 | `n`/`N` | Next or previous find match |
+| `v` | Overview: toggle showing only resources with an upgrade available |
 | `Esc` | Clear marks first, then find and all filters; in a trace opened from the overview, then return to the overview |
 
 ### View
@@ -87,6 +88,7 @@ Write actions are hidden by `--readonly`.
 | `:clear` | Remove the kind filter |
 | `:exclude` | Choose kinds to hide |
 | `:health` | Filter by health |
+| `:upgradable` | Overview: toggle the upgrades-available-only filter |
 | `:composition` | Inspect the Composition |
 | `:xrd` | Inspect the XRD |
 | `:upgrade` | Open the revision upgrade view (trace only) |
@@ -109,6 +111,7 @@ Write actions are hidden by `--readonly`.
 | --- | --- | --- |
 | `Enter` | Show problem details | Open the trace of the highlighted resource |
 | `Esc` | Clear marks, then filters | Same. In a trace opened from the overview, then go back to the overview |
+| `v` | Not bound in the main view | Toggle the upgrades-available-only filter |
 | `a` | Not bound in the main view | Mark every visible resource that has an upgrade |
 | `u` | Not bound in the main view | Review upgrades for the marked or highlighted resources |
 | `:upgrade` | Open the revision upgrade view | Not available |
@@ -133,7 +136,7 @@ differences.
 | `G`, End | Select last resource |
 | Right | Expand the selected subtree or select its first child |
 | Left | Collapse the subtree or select its parent |
-| `[` | Collapse every subtree below the root, leaving the root expanded |
+| `[` | Trace: collapse every subtree below the root, leaving the root expanded. Overview: collapse every node, so only the group rows remain |
 | `]` | Expand every subtree |
 
 Expandable rows reserve a fixed disclosure slot immediately before the resource
@@ -141,6 +144,11 @@ name. `▾` marks an expanded row and `▸` a collapsed row; ASCII mode uses `-`
 `+`. A leaf's tree branch extends through the same slot, so toggling a row never
 shifts resource names or table columns while leaf rows remain visually connected
 to the tree.
+
+In the overview, `[` keeps the selection meaningful: the highlighted row moves to
+its group row, or stays put when it already is one. In a trace it selects the first
+row. With a text, health, or upgradable filter active, collapse state is ignored,
+so matches stay visible. `]` expands everything on both screens.
 
 Enter and Space never expand or collapse a row. Use Left/Right or `[`/`]` to
 control expansion. Space toggles a bulk-action mark on the main screen; Enter and
@@ -309,7 +317,9 @@ The tree has three kinds of rows.
 
 - A kind header, such as `Database.example.org (2)`, groups the root resources
   of one kind and API group. Headers are synthetic. They are never a target for
-  Enter, marks, or any action.
+  Enter, marks, or any action. They show in a distinct group colour (the theme's
+  mauve, bold), except that a header whose roll-up health is warning or unhealthy
+  keeps that problem colour so it stays visible when everything is collapsed.
 - A root resource is an XR that no other XR references.
 - A nested XR sits under the XR that lists it in `spec.crossplane.resourceRefs`.
 
@@ -347,8 +357,31 @@ The overview table shows `OBJECT`, `NAMESPACE`, `UPGRADE`, `CURRENT`, `LATEST`,
 [configured extra columns](configuration.md#extra-columns), and `STATUS`.
 `OBJECT` and `STATUS` stay pinned while the middle columns scroll with `h`/`l`.
 `UPGRADE`, `CURRENT`, and `LATEST` use the same values as the
-[revision upgrade view](#revision-upgrade-view). Long kind headers are cut to
-40 cells in `OBJECT`.
+[revision upgrade view](#revision-upgrade-view). A group header adds at most 64
+cells to the width of `OBJECT`, and the usual `OBJECT` limit still applies. When a
+header does not fit, xpdelve shortens the kind from its end first and keeps
+`.group (N)` whole. If the group still does not fit, it keeps the group's first
+label and its last cells and drops the middle, so `…pieter.…dai.nn.nl (1)` still
+shows which branch it is.
+
+### Upgradable filter
+
+`v` or `:upgradable` shows only the resources that have an upgrade available, the
+same set that `a` marks, and keeps their ancestors (kind headers and parent XRs)
+so the tree still reads correctly. Other siblings are hidden. The filter combines
+with the `/` text filter, the kind filter, the health filter, and `:exclude`: a
+resource must pass all of them to show, and only its ancestors are kept
+regardless. Like the text filter, it ignores collapsed rows while it is on. The
+table title shows `upgradable`, and the status panel's Upgrades row does not
+change.
+
+Toggling keeps the highlighted resource when it still shows, and otherwise
+selects the first row. The filter survives refreshes and opening a trace, and
+`Esc` clears it with the other filters. While the revisions are loading the table
+says `Checking Composition revisions...`, if discovery failed it says `Revision
+discovery failed`, and if nothing has an upgrade it says `No resources with
+upgrades available`. `v` and `:upgradable` do nothing in a trace beyond a status
+message.
 
 ### Marking and upgrades
 
@@ -399,8 +432,9 @@ status line reports `N of M types skipped` with the first reason.
 ### Overview footer
 
 The footer's left side holds `Left/Right:collapse/expand`, `Space:mark`,
-`::command`, `/:filter`, `?:help`, `d:describe`, `y:YAML`, `s:status`, and
-`E:events`. Without `--readonly` it also holds `a:all upgradable`, `u:upgrade`,
+`::command`, `/:filter`, `v:upgradable`, `?:help`, `d:describe`, `y:YAML`,
+`s:status`, and `E:events`. `v:upgradable` is the first hint to drop on a narrow
+terminal. Without `--readonly` it also holds `a:all upgradable`, `u:upgrade`,
 and `p:pause`. It has no `f:reconcile` hint, but `f` works and `?` lists it. The three fixed slots follow the dim `│` and the first is
 `Enter:trace`. It is active on a resource row and dimmed on a header.
 `i/I:inspect` and `h/l:scroll` behave as in the [main view](#footer-hints), and
@@ -420,7 +454,8 @@ because its table already carries the upgrade columns.
 | `/` | Filter rows while retaining matching ancestor paths; applies as you type, Enter keeps it, Esc restores the previous filter |
 | `Ctrl+F` | Find text without hiding rows; applies as you type |
 | `n`, `N` | Select the next or previous find match |
-| `Esc` | Clear find, text filter, kind filter, and health filter |
+| `v` | Overview only: toggle the upgrades-available-only filter |
+| `Esc` | Clear find, text filter, kind filter, health filter, and the upgradable filter |
 
 The `/` text filter supports plain text and field-qualified queries. Plain text
 matches the resource identifier, status label, or problem details. `status:` also
@@ -478,6 +513,7 @@ across trace refreshes.
 | `:composition` | Open the inspector on the Composition tab for the selected composite or claim |
 | `:xrd` | Open the inspector on the XRD tab for the selected composite or claim |
 | `:health` | Show all resources, only healthy resources, or resources requiring attention |
+| `:upgradable` | Overview only: toggle the upgrades-available-only filter, like `v`. In a trace it reports that it is overview only |
 | `:skin` | Open the built-in theme picker; applying a theme also saves it to the active configuration file |
 | `:reload` | Reload the active configuration file, preserving command-line overrides and session state |
 | `:quit` | Exit xpdelve through the normal shutdown path |

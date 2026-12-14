@@ -303,6 +303,7 @@ impl Snapshot {
         filter: Option<&str>,
         kind: Option<&ResourceKind>,
         health: HealthFilter,
+        upgradable: Option<&[bool]>,
     ) -> Vec<usize> {
         let query = filter
             .map(str::trim)
@@ -310,7 +311,10 @@ impl Snapshot {
             .map(str::to_lowercase);
         let query = query.as_deref().map(NodeQuery::parse);
         let health_filtering = health != HealthFilter::All;
-        let filtering = query.is_some() || health_filtering;
+        // Like the health filter, an upgrade predicate keeps matching nodes and their
+        // ancestors. `upgradable[index]` says whether node `index` is a direct match.
+        let retaining = health_filtering || upgradable.is_some();
+        let filtering = query.is_some() || retaining;
         let kind_matches =
             |node: &ProjectedNode| kind.is_none_or(|kind| &node.resource_kind == kind);
 
@@ -320,7 +324,8 @@ impl Snapshot {
             for (index, node) in self.nodes.iter().enumerate() {
                 let direct = query.is_none_or(|query| query.matches(node))
                     && kind_matches(node)
-                    && health.matches(node.health);
+                    && health.matches(node.health)
+                    && upgradable.is_none_or(|flags| flags.get(index).copied().unwrap_or(false));
                 if !direct {
                     continue;
                 }
@@ -349,7 +354,7 @@ impl Snapshot {
             if !filtering && collapsed.contains(&node.identity) {
                 hidden_depth = Some(node.depth);
             }
-            if health_filtering {
+            if retaining {
                 if retained[index] {
                     visible.push(index);
                 }

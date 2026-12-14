@@ -202,7 +202,7 @@ The overview and the trace share most keys. Where a key differs, the table says 
 | `g`/`G`, `Home`/`End` | Select the first or last resource |
 | `Right` | Expand or select the first child |
 | `Left` | Collapse or select the parent |
-| `[`/`]` | Collapse or expand the whole tree |
+| `[`/`]` | Collapse or expand the whole tree. In the overview `[` collapses to the group header rows; in a trace it keeps the root expanded |
 | Mouse wheel | Move through the tree, or scroll text views and help (three rows per wheel event) |
 
 ### Columns
@@ -224,7 +224,8 @@ All three optional columns are hidden by default.
 | `/` | Filter the tree (applies and highlights as you type; `Esc` restores the previous value) |
 | `Ctrl+F` | Find in the tree (applies and highlights as you type; `Esc` restores the previous value) |
 | `n`/`N` | Next or previous match |
-| `Esc` | Clear marks, then filters; in a trace opened from the overview, then return to the overview |
+| `v` | Overview: show only resources with an upgrade available, plus their ancestors (toggle) |
+| `Esc` | Clear marks, then filters (including `v`); in a trace opened from the overview, then return to the overview |
 
 ### View
 
@@ -265,6 +266,7 @@ Type these after `:`. Details are in [Command palette, filtering, and exclusion]
 | `:clear` | Clear the selected kind filter |
 | `:exclude` | Hide resource kinds from the tree for the current session |
 | `:health` | Filter resources by health status |
+| `:upgradable` | Overview: toggle the upgrades-available-only filter (same as `v`) |
 | `:skin` | Open the theme picker |
 | `:reload` | Reload the active configuration file |
 | `:quit` | Close xpdelve |
