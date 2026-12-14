@@ -371,6 +371,7 @@ mod tests {
                 mr("mr.io", "Cluster", None, "global"),
                 mr("mr.io", "Namespaced", Some("elsewhere"), "away"),
             ],
+            Vec::new(),
             &Scope::default(),
         );
         let children = &forest.roots[0].children;
@@ -404,6 +405,7 @@ mod tests {
                 mr("mr.io", "Bucket", None, "kb"),
                 mr("mr.io", "Bucket", None, "db"),
             ],
+            Vec::new(),
             &scope(&["keep.io"]),
         );
         assert_eq!((forest.total, forest.managed), (2, 2));

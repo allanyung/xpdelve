@@ -256,7 +256,7 @@ pub(super) fn upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) 
 }
 
 fn projected_upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) -> UpgradeInfo {
-    if node.role == NodeRole::Header {
+    if node.role != NodeRole::Resource {
         return UpgradeInfo::of(UpgradeState::NotApplicable);
     }
     let object = node.object.as_ref();

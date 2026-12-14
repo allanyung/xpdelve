@@ -138,9 +138,15 @@ restart xpdelve after you edit `scope`.
 
 The scope limits what each load fetches: only the XR types of the covered groups are
 listed, plus the XR types that those XRs reference, so a nested XR from another group still
-appears under an included root. An in-scope XR whose parent is outside the scope appears as
-a root, because the parent is not fetched. The summary panel's Resources row shows
-`N of M XRs`, where M counts the XRs that were fetched.
+appears under an included root. An in-scope XR whose parent is outside the scope shows the
+parent chain above it, up to 8 levels, as dimmed rows marked `(context)`. xpdelve reads
+each parent by name through the controller `ownerReference` of the XR below it, with one
+request per distinct parent per refresh, and shows it only when the UID matches and the
+parent lists the child in `resourceRefs`. A parent that cannot be read stays out, its child
+remains a root, and `:skipped` lists the reason. Context rows are read-only and show only the
+in-scope branch: their other children and managed resources are not fetched. They are not
+counted, marked, upgraded, deleted, or opened as a trace. The summary panel's Resources row
+shows `N of M XRs`, where M counts the XRs that were fetched, without the context parents.
 
 ## Extra columns
 

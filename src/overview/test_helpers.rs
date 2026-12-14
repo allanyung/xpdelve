@@ -4,7 +4,7 @@ use super::*;
 use crate::model::TraceNode;
 
 pub(in crate::overview) fn build(objects: Vec<Value>, scope: &Scope) -> Forest {
-    build_forest(objects, Vec::new(), scope)
+    build_forest(objects, Vec::new(), Vec::new(), scope)
 }
 
 pub(in crate::overview) fn resource(

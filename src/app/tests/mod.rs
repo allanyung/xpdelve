@@ -12,6 +12,7 @@ use ratatui::style::Color;
 mod actions_tests;
 mod config_tests;
 mod content_tests;
+mod context_rows_tests;
 mod contexts_tests;
 mod filters_tests;
 mod footer_tests;
@@ -715,6 +716,7 @@ fn visible_names(app: &App) -> Vec<String> {
             match node.role {
                 NodeRole::Header => format!("[{}]", node.resource_kind.kind),
                 NodeRole::Resource => node.identity.name.clone(),
+                NodeRole::Context => format!("({})", node.identity.name),
             }
         })
         .collect()

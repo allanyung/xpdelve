@@ -753,7 +753,7 @@ fn the_highlighted_resource_survives_every_level_change() {
         let node = app.selected_node().unwrap();
         match node.role {
             NodeRole::Header => format!("[{}]", node.resource_kind.kind),
-            NodeRole::Resource => node.identity.name.clone(),
+            NodeRole::Resource | NodeRole::Context => node.identity.name.clone(),
         }
     };
     assert_eq!(selected(&app), "bucket-deep");

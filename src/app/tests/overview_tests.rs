@@ -778,6 +778,7 @@ fn t_opens_the_trace_of_an_xr_that_has_no_composition_yet() {
     let forest = crate::overview::build_forest(
         vec![xr("unresolved")],
         vec![managed],
+        Vec::new(),
         &crate::overview::Scope::default(),
     );
     let mut app = overview_app();
