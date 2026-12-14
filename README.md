@@ -41,6 +41,13 @@ curl -fsSL https://raw.githubusercontent.com/allanyung/xpdelve/main/install.sh |
 
 The installer also removes the Gatekeeper quarantine attribute on macOS.
 
+To install the newest release including prereleases, set `XPDELVE_PRERELEASE=1`.
+To pin a version, set `XPDELVE_VERSION` (for example `0.3.0-rc1`):
+
+```console
+curl -fsSL https://raw.githubusercontent.com/allanyung/xpdelve/main/install.sh | XPDELVE_PRERELEASE=1 sh
+```
+
 ### Manual installation
 
 Download the archive for your platform from the GitHub release:

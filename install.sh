@@ -3,14 +3,23 @@
 set -eu
 
 repo="https://github.com/allanyung/xpdelve"
-latest_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "$repo/releases/latest")"
-tag="${latest_url##*/}"
+api="https://api.github.com/repos/allanyung/xpdelve"
+
+if [ -n "${XPDELVE_VERSION:-}" ]; then
+  tag="v${XPDELVE_VERSION#v}"
+elif [ -n "${XPDELVE_PRERELEASE:-}" ]; then
+  tag="$(curl -fsSL "$api/releases?per_page=1" |
+    sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)"
+else
+  tag="$(curl -fsSL -o /dev/null -w '%{url_effective}' "$repo/releases/latest")"
+  tag="${tag##*/}"
+fi
 version="${tag#v}"
 
 case "$tag" in
   v[0-9]*) ;;
   *)
-    printf 'Could not determine the latest xpdelve version from %s\n' "$latest_url" >&2
+    printf 'Could not determine the xpdelve version to install (got "%s")\n' "$tag" >&2
     exit 1
     ;;
 esac
