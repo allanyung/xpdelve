@@ -3,6 +3,11 @@ kind: Namespace
 metadata:
   name: xpdelve-demo
 ---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: xpdelve-demo-staging
+---
 apiVersion: demo.xpdelve.io/v1alpha1
 kind: DemoPlatform
 metadata:
@@ -11,6 +16,22 @@ metadata:
   labels:
     app.kubernetes.io/name: xpdelve-demo
 spec:
+  crossplane:
+    compositionUpdatePolicy: Manual
   owner: xpdelve
   environment: recording
+  replicas: 2
+---
+apiVersion: demo.xpdelve.io/v1alpha1
+kind: DemoPlatform
+metadata:
+  namespace: xpdelve-demo-staging
+  name: xpdelve-demo
+  labels:
+    app.kubernetes.io/name: xpdelve-demo
+spec:
+  crossplane:
+    compositionUpdatePolicy: Manual
+  owner: xpdelve
+  environment: staging
   replicas: 2

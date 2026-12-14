@@ -22,6 +22,8 @@ spec:
               metadata:
                 name: xpdelve-demo-network
               spec:
+                crossplane:
+                  compositionUpdatePolicy: Manual
                 cidr: 10.42.0.0/16
             patches:
               - type: FromCompositeFieldPath
@@ -33,7 +35,9 @@ spec:
               kind: DemoApplication
               metadata:
                 name: xpdelve-demo-app
-              spec: {}
+              spec:
+                crossplane:
+                  compositionUpdatePolicy: Manual
             patches:
               - type: FromCompositeFieldPath
                 fromFieldPath: spec.owner
