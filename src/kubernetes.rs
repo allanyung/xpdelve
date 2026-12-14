@@ -498,6 +498,42 @@ impl Kubernetes {
         .await
     }
 
+    /// Reads one out-of-scope parent XR under [`OVERVIEW_REQUEST_TIMEOUT`]. A failure is
+    /// classified like a failed list, so it lands in `:skipped` instead of failing the load.
+    pub async fn get_parent(&self, request: &overview::ParentRequest) -> Result<Value, SkipReason> {
+        self.read_parent(request)
+            .await
+            .map_err(|error| classify_list_error(&error))
+    }
+
+    async fn read_parent(&self, request: &overview::ParentRequest) -> Result<Value> {
+        let kind = &request.kind;
+        let api_version = if kind.group.is_empty() {
+            kind.version.clone()
+        } else {
+            format!("{}/{}", kind.group, kind.version)
+        };
+        let resource = ApiResource {
+            group: kind.group.clone(),
+            version: kind.version.clone(),
+            api_version: api_version.clone(),
+            kind: kind.kind.clone(),
+            plural: kind.plural.clone(),
+        };
+        let api = match request.namespace.as_deref() {
+            Some(namespace) => {
+                Api::<DynamicObject>::namespaced_with(self.client.clone(), namespace, &resource)
+            }
+            None => Api::<DynamicObject>::all_with(self.client.clone(), &resource),
+        };
+        let mut object = page(api.get(&request.name)).await?;
+        object.metadata.managed_fields = None;
+        let mut value = serde_json::to_value(object)?;
+        value["apiVersion"] = Value::String(api_version);
+        value["kind"] = Value::String(kind.kind.clone());
+        Ok(value)
+    }
+
     async fn list_type(&self, xr_type: &XrType, selector: Option<&str>) -> Result<Vec<Value>> {
         let api_version = if xr_type.group.is_empty() {
             xr_type.version.clone()
@@ -1237,7 +1273,12 @@ mod tests {
         skipped.extend(all.skipped.clone());
         let managed_listed = all.objects.len();
         let started = Instant::now();
-        let forest = overview::build_forest(xrs.objects, all.objects, &overview::Scope::default());
+        let forest = overview::build_forest(
+            xrs.objects,
+            all.objects,
+            Vec::new(),
+            &overview::Scope::default(),
+        );
         let build_time = started.elapsed();
         let roots = forest.roots.len();
         let (total, managed) = (forest.total, forest.managed);

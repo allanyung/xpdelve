@@ -40,9 +40,20 @@ the load, as in the unlimited case. A deadline in a later round keeps everything
 far, skips the unfinished types the same way, and lets the load succeed with the partial
 marker. Managed kinds come from
 the refs of every fetched XR. The unlimited scope covers every type, so it is one round,
-as before. `build_forest` still filters roots by scope as a safety net. An in-scope XR whose
-parent is out of scope is no longer reachable through a fetched parent, so it appears as a
-root. Types per group come from discovery for every group, but XR counts exist only for
+as before. `build_forest` still filters roots by scope as a safety net.
+
+An in-scope XR whose parent is out of scope would otherwise be a root. After the XR fetch,
+`fetch_parents` (`src/overview/parents.rs`) reads each unfetched controller owner by name,
+level by level up to `PARENT_CHAIN_MAX_LEVELS` (8), using the catalog for the plural and
+scope and the bounded concurrency of the list helpers. It accepts a parent only when the UID
+matches the owner reference and the parent's `resourceRefs` list a child that was fetched. A
+parent that fails, mismatches, or has no served kind is recorded as skipped and its child
+stays a root. An unlimited scope makes no request. Accepted parents enter `build_forest` as
+`context`, which links them to XRs only (their managed resources never show), exempts them
+from the scope filter, drops one with no child, and counts them in neither `total` nor
+`managed`. They project as `NodeRole::Context`: `ProjectedNode::target()` returns `None` for
+them, so no mark, action, upgrade plan, or trace starts from one; overview counts and
+`Retained` skip them; rows render dimmed with a `(context)` suffix. Types per group come from discovery for every group, but XR counts exist only for
 groups whose types all listed (fresh or restored from retained objects), so a group with a
 type that timed out or failed shows its type count only, and no request is made just for counts.
 

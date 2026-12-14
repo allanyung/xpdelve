@@ -652,6 +652,7 @@ fn root_node(api_version: &str, kind: &str, name: &str, ready: &str) -> TraceNod
         error: None,
         children: Vec::new(),
         composite: None,
+        context: false,
     }
 }
 
@@ -1093,6 +1094,7 @@ mod overview_health {
             error: None,
             children: Vec::new(),
             composite: Some(composite),
+            context: false,
         }
     }
 

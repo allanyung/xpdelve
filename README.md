@@ -174,8 +174,10 @@ covers `bananas.example.org` but not `notexample.org`. `*` means no limit. The f
 replaces the configured list, and it is an error with a resource or a utility
 command. Only the XR types in scope, and the nested XR types they reference, are
 fetched, so a narrow scope also makes each refresh cheaper. Nested XRs from other
-groups still appear under an included root, and an XR in scope that sits under an
-XR outside the scope appears as a root. See
+groups still appear under an included root. An XR in scope that sits under an XR
+outside the scope shows that parent chain above it as dimmed `(context)` rows. They
+are read-only: not counted, marked, upgraded, or traced, and nothing beneath them
+except the in-scope branch is shown. See
 [overview configuration](docs/configuration.md#overview).
 
 ### Trace header

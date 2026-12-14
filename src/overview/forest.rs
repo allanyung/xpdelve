@@ -21,6 +21,12 @@ pub(super) struct Key {
     name: String,
 }
 
+impl Key {
+    pub(super) fn namespace(&self) -> Option<&str> {
+        self.namespace.as_deref()
+    }
+}
+
 pub(super) fn key_of(
     api_version: Option<&str>,
     kind: Option<&str>,
@@ -73,6 +79,21 @@ pub(super) fn ref_keys(reference: &Value, parent_namespace: Option<&str>) -> Vec
     }
 }
 
+/// Where an object in the forest came from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Source {
+    Xr,
+    /// An out-of-scope parent of a listed XR, shown above it for orientation only.
+    Context,
+    Managed,
+}
+
+impl Source {
+    const fn is_xr(self) -> bool {
+        matches!(self, Self::Xr | Self::Context)
+    }
+}
+
 /// Links objects through `spec.crossplane.resourceRefs` into a forest in which every
 /// object appears exactly once. Cycles and multi-parent nodes are broken deterministically.
 ///
@@ -80,23 +101,40 @@ pub(super) fn ref_keys(reference: &Value, parent_namespace: Option<&str>) -> Vec
 /// under the XR that references it, so one nobody references is dropped. Children keep the
 /// order of the parent's `resourceRefs`, so nested XRs and managed resources interleave as
 /// Crossplane lists them. An XR and a managed resource with the same key resolve to the XR.
-pub fn build_forest(xrs: Vec<Value>, managed: Vec<Value>, scope: &Scope) -> Forest {
+///
+/// `context` holds out-of-scope parents of listed XRs. They are roots whatever the scope, link
+/// only to XRs so that none of their own managed resources shows, and count in neither `total`
+/// nor `managed`. One that ends up with no child is dropped. A listed XR with the same key wins.
+pub fn build_forest(
+    xrs: Vec<Value>,
+    managed: Vec<Value>,
+    context: Vec<Value>,
+    scope: &Scope,
+) -> Forest {
     let mut by_key = BTreeMap::new();
-    for (is_xr, objects) in [(true, xrs), (false, managed)] {
+    for (source, objects) in [
+        (Source::Xr, xrs),
+        (Source::Context, context),
+        (Source::Managed, managed),
+    ] {
         for object in objects {
             if let Some(key) = object_key(&object) {
-                by_key.entry(key).or_insert((object, is_xr));
+                by_key.entry(key).or_insert((object, source));
             }
         }
     }
 
     let keys: Vec<Key> = by_key.keys().cloned().collect();
     let index: BTreeMap<&Key, usize> = keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
-    let (objects, is_xr): (Vec<Option<Value>>, Vec<bool>) = by_key
+    let (objects, sources): (Vec<Option<Value>>, Vec<Source>) = by_key
         .into_values()
-        .map(|(object, is_xr)| (Some(object), is_xr))
+        .map(|(object, source)| (Some(object), source))
         .unzip();
-    let total = is_xr.iter().filter(|is_xr| **is_xr).count();
+    let is_xr: Vec<bool> = sources.iter().map(|source| source.is_xr()).collect();
+    let total = sources
+        .iter()
+        .filter(|source| **source == Source::Xr)
+        .count();
 
     let mut edges: Vec<Vec<usize>> = Vec::with_capacity(objects.len());
     let mut referenced = BTreeSet::new();
@@ -118,6 +156,7 @@ pub fn build_forest(xrs: Vec<Value>, managed: Vec<Value>, scope: &Scope) -> Fore
                     .find_map(|key| index.get(key).copied())
             })
             .filter(|&child| child != parent)
+            .filter(|&child| sources[parent] != Source::Context || is_xr[child])
             .collect();
         referenced.extend(targets.iter().copied());
         edges.push(targets);
@@ -149,7 +188,10 @@ pub fn build_forest(xrs: Vec<Value>, managed: Vec<Value>, scope: &Scope) -> Fore
             }
         }
     }
-    let managed = order.iter().filter(|&&node| !is_xr[node]).count();
+    let managed = order
+        .iter()
+        .filter(|&&node| sources[node] == Source::Managed)
+        .count();
 
     // A child is always placed after its parent, so reverse placement order builds bottom-up.
     let mut built: Vec<Option<TraceNode>> = (0..keys.len()).map(|_| None).collect();
@@ -163,13 +205,15 @@ pub fn build_forest(xrs: Vec<Value>, managed: Vec<Value>, scope: &Scope) -> Fore
             error: None,
             children: kids,
             composite: Some(is_xr[node]),
+            context: sources[node] == Source::Context,
         });
     }
 
     let mut roots: Vec<(&Key, TraceNode)> = seed_roots
         .into_iter()
-        .filter(|&node| scope.includes(&keys[node].group))
+        .filter(|&node| scope.includes(&keys[node].group) || sources[node] == Source::Context)
         .filter_map(|node| Some((&keys[node], built[node].take()?)))
+        .filter(|(_, node)| !node.context || !node.children.is_empty())
         .collect();
     roots.sort_by_cached_key(|(key, _)| {
         (
@@ -193,7 +237,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::model::Snapshot;
+    use crate::model::{NodeRole, Snapshot};
     use crate::overview::test_helpers::*;
 
     fn collect_keys(nodes: &[TraceNode], keys: &mut Vec<Key>) {
@@ -403,6 +447,7 @@ mod tests {
             error: None,
             children: forest.roots,
             composite: None,
+            context: false,
         };
         let snapshot = Snapshot::project(root).unwrap();
         assert_eq!(snapshot.nodes.len(), 4);
@@ -423,7 +468,7 @@ mod tests {
             .iter()
             .map(|kind| core(kind, "x"))
             .collect();
-        let forest = build_forest(vec![root], managed, &Scope::default());
+        let forest = build_forest(vec![root], managed, Vec::new(), &Scope::default());
         assert_eq!((forest.total, forest.managed), (1, 4));
         let snapshot = projected(forest);
         let kinds: Vec<_> = snapshot
@@ -473,6 +518,7 @@ mod tests {
                 mr("mr.io", "Bucket", Some("ns"), "b"),
                 mr("mr.io", "Bucket", Some("ns"), "inner"),
             ],
+            Vec::new(),
             &Scope::default(),
         );
         assert_eq!((forest.total, forest.managed), (2, 3));
@@ -491,6 +537,7 @@ mod tests {
                 xr("a.io", "Root", None, "p1", std::slice::from_ref(&shared)),
             ],
             vec![mr("mr.io", "Bucket", None, "b")],
+            Vec::new(),
             &Scope::default(),
         );
         assert_eq!(forest.managed, 1);
@@ -510,6 +557,7 @@ mod tests {
                 &[reference("mr.io", "Bucket", None, "missing")],
             )],
             vec![mr("mr.io", "Bucket", None, "orphan")],
+            Vec::new(),
             &Scope::default(),
         );
         assert_eq!((forest.total, forest.managed), (1, 0));
@@ -532,7 +580,7 @@ mod tests {
         );
         let mut managed = xr("m.io", "M", None, "mr", &[]);
         managed["spec"]["compositionRef"] = json!({"name": "looks-like-an-xr"});
-        let forest = build_forest(vec![bare_xr], vec![managed], &Scope::default());
+        let forest = build_forest(vec![bare_xr], vec![managed], Vec::new(), &Scope::default());
         let snapshot = projected(forest);
         let flag = |name: &str| {
             snapshot
@@ -561,6 +609,7 @@ mod tests {
             error: None,
             children: Vec::new(),
             composite: None,
+            context: false,
         };
         let with_ref = node(json!({
             "apiVersion": "a.io/v1", "kind": "X", "metadata": {"name": "x"},
@@ -571,5 +620,77 @@ mod tests {
         }));
         assert!(Snapshot::project(with_ref).unwrap().nodes[0].is_composite());
         assert!(!Snapshot::project(without).unwrap().nodes[0].is_composite());
+    }
+
+    fn child_ref() -> Value {
+        reference("in.io", "Child", Some("ns"), "c")
+    }
+
+    #[test]
+    fn a_context_parent_is_a_root_outside_the_scope_with_only_the_in_scope_branch() {
+        let child = xr("in.io", "Child", Some("ns"), "c", &[]);
+        let parent = xr(
+            "out.io",
+            "Parent",
+            Some("ns"),
+            "p",
+            &[
+                child_ref(),
+                reference("in.io", "Child", Some("ns"), "unlisted"),
+                reference("mr.io", "Bucket", Some("ns"), "b"),
+            ],
+        );
+        let forest = build_forest(
+            vec![child],
+            vec![mr("mr.io", "Bucket", Some("ns"), "b")],
+            vec![parent],
+            &scope(&["in.io"]),
+        );
+        assert_eq!(names(&forest.roots), ["p"]);
+        assert!(forest.roots[0].context && !forest.roots[0].children[0].context);
+        assert_eq!(names(&forest.roots[0].children), ["c"]);
+        assert_eq!(
+            (forest.total, forest.managed),
+            (1, 0),
+            "context counts as neither XR nor managed, and its managed refs are not linked"
+        );
+        let snapshot = Snapshot::project_forest(forest.roots).unwrap();
+        let roles: Vec<_> = snapshot.nodes.iter().map(|node| node.role).collect();
+        assert_eq!(
+            roles,
+            [NodeRole::Header, NodeRole::Context, NodeRole::Resource]
+        );
+    }
+
+    #[test]
+    fn a_context_chain_nests_and_a_context_without_a_listed_child_is_dropped() {
+        let child = xr("in.io", "Child", Some("ns"), "c", &[]);
+        let parent = xr("mid.io", "Mid", Some("ns"), "m", &[child_ref()]);
+        let top = xr(
+            "top.io",
+            "Top",
+            Some("ns"),
+            "t",
+            &[reference("mid.io", "Mid", Some("ns"), "m")],
+        );
+        let stray = xr("top.io", "Top", Some("ns"), "stray", &[]);
+        let forest = build_forest(
+            vec![child],
+            Vec::new(),
+            vec![parent, top, stray],
+            &scope(&["in.io"]),
+        );
+        assert_eq!(names(&forest.roots), ["t"]);
+        assert_eq!(names(&forest.roots[0].children), ["m"]);
+        assert_eq!(names(&forest.roots[0].children[0].children), ["c"]);
+    }
+
+    #[test]
+    fn a_listed_xr_wins_over_a_context_copy_of_the_same_object() {
+        let listed = xr("in.io", "Child", Some("ns"), "c", &[]);
+        let copy = xr("in.io", "Child", Some("ns"), "c", &[]);
+        let forest = build_forest(vec![listed], Vec::new(), vec![copy], &scope(&["in.io"]));
+        assert_eq!(forest.total, 1);
+        assert!(!forest.roots[0].context);
     }
 }

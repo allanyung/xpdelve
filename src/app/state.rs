@@ -24,7 +24,8 @@ fn maybe_add_command(
 }
 
 impl ProjectedNode {
-    /// `None` for synthetic header rows, which are never actionable.
+    /// `None` for synthetic header rows and out-of-scope context rows, which are never actionable.
+    /// Every action builds its target here.
     pub(super) fn target(&self) -> Option<Target> {
         (self.role == NodeRole::Resource).then(|| Target {
             identity: self.identity.clone(),
@@ -681,7 +682,7 @@ impl App {
         else {
             return;
         };
-        if node.role == NodeRole::Header {
+        if node.target().is_none() {
             return;
         }
         let identity = node.identity.clone();

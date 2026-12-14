@@ -1072,11 +1072,14 @@ pub(super) fn resource_kind_label(kind: &ResourceKind, qualified: bool) -> Strin
     format!("{}.{group}", kind.kind)
 }
 
-/// Row style by precedence: selection, then paused resources, then the overview group headers
-/// (their own colour while healthy or unknown, the problem colour otherwise), then health.
+/// Row style by precedence: selection, then dimmed context rows, then paused resources, then
+/// the overview group headers (their own colour while healthy or unknown, the problem colour
+/// otherwise), then health.
 pub(super) fn tree_row_style(theme: &Theme, node: &ProjectedNode, selected: bool) -> Style {
     if selected {
         theme.selected_row()
+    } else if node.role == NodeRole::Context {
+        theme.subtle()
     } else if node.role == NodeRole::Header {
         match node.health {
             Health::Healthy | Health::Unknown => theme.group_row(),
@@ -1198,7 +1201,7 @@ impl TablePlan {
             let cell = object_cell(snapshot, node, ascii).width();
             match node.role {
                 NodeRole::Header => cell.min(HEADER_OBJECT_MAX_WIDTH),
-                NodeRole::Resource => cell,
+                NodeRole::Resource | NodeRole::Context => cell,
             }
         });
         let logical_name = width("LOGICAL NAME", &|node| logical_name_cell(node).width());
@@ -1630,11 +1633,16 @@ fn object_label(node: &ProjectedNode) -> String {
             node.child_count
         );
     }
-    format!(
+    let label = format!(
         "{}/{}",
         text::sanitize(&node.identity.kind),
         text::sanitize(&node.identity.name)
-    )
+    );
+    if node.role == NodeRole::Context {
+        format!("{label} (context)")
+    } else {
+        label
+    }
 }
 
 /// The tree connector prefix and disclosure marker that lead an object cell.
@@ -2189,7 +2197,7 @@ pub(super) fn render_status(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
         .selected_node()
         .map(|node| match node.role {
             NodeRole::Header => node.resource_kind.to_string(),
-            NodeRole::Resource => node.identity.to_string(),
+            NodeRole::Resource | NodeRole::Context => node.identity.to_string(),
         })
         .unwrap_or_default();
     let message = if selected.is_empty() {

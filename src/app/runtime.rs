@@ -979,8 +979,18 @@ pub(super) async fn load_overview(
     skipped.extend(unresolved);
     skipped.extend(managed.skipped);
     let keep = crate::overview::listed_types(&referenced, &skipped);
+    let parents = crate::overview::fetch_parents(
+        &xrs.objects,
+        &discovery.catalog,
+        &scope,
+        Some(deadline),
+        |request| async move { kubernetes.get_parent(&request).await },
+    )
+    .await;
+    skipped.extend(parents.skipped);
+    let context = parents.objects;
     tokio::task::spawn_blocking(move || {
-        let forest = build_forest(xrs.objects, managed.objects, &scope);
+        let forest = build_forest(xrs.objects, managed.objects, context, &scope);
         let total = forest.total;
         Snapshot::project_forest(forest.roots)
             .map(|snapshot| OverviewLoad {

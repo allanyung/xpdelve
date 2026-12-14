@@ -6,6 +6,7 @@ use crate::overview::{GroupSummary, Retained, Scope, SkippedType};
 pub(super) const UNKNOWN_CONTEXT: &str = "current context";
 
 pub(super) const OVERVIEW_TRACE_HINT: &str = "Open the trace from an XR row";
+pub(super) const OVERVIEW_CONTEXT_HINT: &str = "Context rows are outside the scope and read-only";
 
 pub(super) const OVERVIEW_UNAVAILABLE: &str =
     "Not available in the overview; press t on an XR to open the trace";
@@ -23,7 +24,8 @@ pub(super) enum Screen {
 pub(super) enum Expansion {
     /// Only the group header rows show.
     Collapsed,
-    /// Groups and root XRs are open, and nested XRs with children are closed.
+    /// Groups and root XRs are open, and nested XRs with children are closed. The top of an
+    /// in-scope branch under a context row counts as a root.
     #[default]
     Default,
     /// Nothing is collapsed.
@@ -36,7 +38,9 @@ impl Expansion {
         node.child_count > 0
             && match self {
                 Self::Collapsed => true,
-                Self::Default => node.role == NodeRole::Resource && node.depth >= 2,
+                Self::Default => {
+                    node.role == NodeRole::Resource && node.depth >= 2 && !node.under_context
+                }
                 Self::Expanded => false,
             }
     }
@@ -102,13 +106,14 @@ pub(super) fn overview_counts(snapshot: &Snapshot) -> OverviewCounts {
     for node in snapshot.nodes.iter() {
         match node.role {
             NodeRole::Header => counts.kinds += 1,
+            NodeRole::Context => {}
             NodeRole::Resource => {
                 if node.is_composite() {
                     counts.xrs += 1;
                 } else {
                     counts.managed += 1;
                 }
-                counts.roots += usize::from(node.depth == 1);
+                counts.roots += usize::from(node.depth == 1 || node.under_context);
                 counts.need_attention += usize::from(node.health != Health::Healthy);
                 counts.paused += usize::from(node.paused);
             }
@@ -425,7 +430,15 @@ impl App {
             return UiAction::None;
         }
         let Some(node) = self.selected_node().filter(|node| node.is_composite()) else {
-            self.status = OVERVIEW_TRACE_HINT.into();
+            self.status = if self
+                .selected_node()
+                .is_some_and(|node| node.role == NodeRole::Context)
+            {
+                OVERVIEW_CONTEXT_HINT
+            } else {
+                OVERVIEW_TRACE_HINT
+            }
+            .into();
             return UiAction::None;
         };
         let resource = node.identity.to_string();

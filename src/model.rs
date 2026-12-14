@@ -26,6 +26,9 @@ pub struct TraceNode {
     /// falls back to `spec.compositionRef`.
     #[serde(skip)]
     pub composite: Option<bool>,
+    /// An out-of-scope parent shown above an in-scope XR for orientation only.
+    #[serde(skip)]
+    pub context: bool,
 }
 
 #[derive(Clone, Debug, Eq)]
@@ -115,10 +118,13 @@ struct ConditionProjection<'a> {
     resuming: bool,
 }
 
-/// Header rows are synthetic: they have no object or UID and are never actionable.
+/// Header rows are synthetic: they have no object or UID and are never actionable. Context
+/// rows are real XRs outside the overview scope, shown above the in-scope XRs they own. They
+/// are read-only orientation: never counted, marked, or targeted by an action.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NodeRole {
     Resource,
+    Context,
     Header,
 }
 
@@ -130,6 +136,8 @@ pub struct ProjectedNode {
     pub uid: Option<String>,
     pub depth: usize,
     pub parent: Option<usize>,
+    /// The parent is a context row, so this node is the top of its in-scope branch.
+    pub under_context: bool,
     pub is_last_child: bool,
     pub child_count: usize,
     pub health: Health,
@@ -443,6 +451,8 @@ fn project_node(
         is_last_child,
         child_count,
     ));
+    projected[index].under_context =
+        parent.is_some_and(|parent| projected[parent].role == NodeRole::Context);
 
     let last = child_count.saturating_sub(1);
     for (child_index, child) in children.into_iter().enumerate() {
@@ -473,6 +483,7 @@ fn header_node(kind: &ResourceKind, child_count: usize, is_last_child: bool) -> 
         uid: None,
         depth: 0,
         parent: None,
+        under_context: false,
         is_last_child,
         child_count,
         health: Health::Unknown,
@@ -596,11 +607,16 @@ fn resource_node(
         .to_lowercase();
     ProjectedNode {
         identity,
-        role: NodeRole::Resource,
+        role: if node.context {
+            NodeRole::Context
+        } else {
+            NodeRole::Resource
+        },
         resource_kind,
         uid,
         depth,
         parent,
+        under_context: false,
         is_last_child,
         child_count,
         health,
