@@ -24,11 +24,12 @@ fn maybe_add_command(
 }
 
 impl ProjectedNode {
-    pub(super) fn target(&self) -> Target {
-        Target {
+    /// `None` for synthetic header rows, which are never actionable.
+    pub(super) fn target(&self) -> Option<Target> {
+        (self.role == NodeRole::Resource).then(|| Target {
             identity: self.identity.clone(),
             expected_uid: self.uid.clone(),
-        }
+        })
     }
 }
 
@@ -437,7 +438,7 @@ impl App {
     }
 
     pub(super) fn selected_target(&self) -> Option<Target> {
-        self.selected_node().map(ProjectedNode::target)
+        self.selected_node().and_then(ProjectedNode::target)
     }
 
     pub(super) fn toggle_mark(&mut self) {
@@ -452,6 +453,9 @@ impl App {
         else {
             return;
         };
+        if node.role == NodeRole::Header {
+            return;
+        }
         let identity = node.identity.clone();
         let uid = node.uid.clone();
         let eligible = !self.upgrade_view
@@ -492,7 +496,11 @@ impl App {
     /// Marked resources in tree order, or the highlighted resource when none are marked.
     pub(super) fn action_nodes(&self) -> Vec<&ProjectedNode> {
         if self.marked.is_empty() {
-            return self.selected_node().into_iter().collect();
+            return self
+                .selected_node()
+                .filter(|node| node.role == NodeRole::Resource)
+                .into_iter()
+                .collect();
         }
         self.marked_nodes(&self.marked)
             .map(|(_, node)| node)
@@ -518,7 +526,7 @@ impl App {
     pub(super) fn action_targets(&self) -> Vec<(Target, bool)> {
         self.action_nodes()
             .into_iter()
-            .map(|node| (node.target(), node.paused))
+            .filter_map(|node| Some((node.target()?, node.paused)))
             .collect()
     }
 
@@ -536,8 +544,9 @@ impl App {
         let targets: Vec<FinalizerTarget> = self
             .action_nodes()
             .into_iter()
-            .map(|node| FinalizerTarget {
-                target: node.target(),
+            .filter_map(|node| Some((node.target()?, node)))
+            .map(|(target, node)| FinalizerTarget {
+                target,
                 finalizers: node
                     .object
                     .pointer("/metadata/finalizers")
@@ -639,6 +648,9 @@ impl App {
         }) else {
             return;
         };
+        if node.role == NodeRole::Header {
+            return;
+        }
         let title = format!("{} — status", node.identity);
         let content = node.object.get("status").map_or_else(
             || "No status reported.\n".to_owned(),

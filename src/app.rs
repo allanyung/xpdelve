@@ -39,7 +39,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::cli::Cli;
 use crate::config::{self, Config};
 use crate::kubernetes::{CompositionRevisionInfo, DeletePropagation, Kubernetes, Target};
-use crate::model::{HealthFilter, Identity, ProjectedNode, ResourceKind, Snapshot};
+use crate::model::{HealthFilter, Identity, NodeRole, ProjectedNode, ResourceKind, Snapshot};
 use crate::text;
 use crate::theme::Theme;
 use crate::trace::{self, TraceRequest};

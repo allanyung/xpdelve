@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use futures_util::StreamExt;
 use json_patch::Patch as JsonPatch;
 use kube::api::{
     Api, DeleteParams, GroupVersionKind, ListParams, Patch, PatchParams, Preconditions,
@@ -20,6 +21,7 @@ use crate::inspect::{
     self, CompositionView, DefinitionView, FunctionHealth, Inspectable, Inspection, Section,
 };
 use crate::model::Identity;
+use crate::overview::{self, OVERVIEW_CONCURRENCY, OverviewFetch, SkippedType, XrType};
 use crate::text;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -373,6 +375,85 @@ impl Kubernetes {
             .resolve_any(&candidates, "CompositionRevisions")
             .await?;
         Ok(Api::all_with(self.client.clone(), &resource))
+    }
+
+    /// Composite resource types the cluster serves, found through aggregated discovery
+    /// because only that response carries resource categories.
+    pub async fn xr_types(&self) -> Result<Vec<XrType>> {
+        let request = http::Request::get("/apis")
+            .header(
+                http::header::ACCEPT,
+                "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList",
+            )
+            .body(Vec::new())
+            .context("failed to build the discovery request")?;
+        let list: Value = self
+            .client
+            .request(request)
+            .await
+            .context("failed to fetch API discovery")?;
+        if list.get("kind").and_then(Value::as_str) != Some("APIGroupDiscoveryList") {
+            bail!("the overview needs a cluster that supports aggregated API discovery");
+        }
+        Ok(overview::select_xr_types(
+            overview::parse_aggregated_discovery(&list),
+        ))
+    }
+
+    /// Lists every instance of `types` cluster-wide. A type that cannot be listed is
+    /// reported in `skipped` and never fails the fetch. Objects follow the order of `types`.
+    pub async fn list_xrs(&self, types: &[XrType]) -> OverviewFetch {
+        let mut results: Vec<_> = futures_util::stream::iter(types.iter().enumerate())
+            .map(|(index, xr_type)| async move { (index, self.list_type(xr_type).await) })
+            .buffer_unordered(OVERVIEW_CONCURRENCY)
+            .collect()
+            .await;
+        results.sort_by_key(|(index, _)| *index);
+
+        let mut fetch = OverviewFetch::default();
+        for ((_, result), xr_type) in results.into_iter().zip(types) {
+            match result {
+                Ok(objects) => fetch.objects.extend(objects),
+                Err(error) => fetch.skipped.push(SkippedType {
+                    kind: xr_type.kind.clone(),
+                    group: xr_type.group.clone(),
+                    reason: text::sanitize(&format_error(&error))
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                }),
+            }
+        }
+        fetch
+    }
+
+    async fn list_type(&self, xr_type: &XrType) -> Result<Vec<Value>> {
+        let api_version = format!("{}/{}", xr_type.group, xr_type.version);
+        let resource = ApiResource {
+            group: xr_type.group.clone(),
+            version: xr_type.version.clone(),
+            api_version: api_version.clone(),
+            kind: xr_type.kind.clone(),
+            plural: xr_type.plural.clone(),
+        };
+        let api = Api::<DynamicObject>::all_with(self.client.clone(), &resource);
+        let mut objects = Vec::new();
+        let mut params = ListParams::default().limit(500);
+        loop {
+            let list = api.list(&params).await?;
+            for mut item in list.items {
+                item.metadata.managed_fields = None;
+                let mut object = serde_json::to_value(item)?;
+                object["apiVersion"] = Value::String(api_version.clone());
+                object["kind"] = Value::String(xr_type.kind.clone());
+                objects.push(object);
+            }
+            match list.metadata.continue_.filter(|token| !token.is_empty()) {
+                Some(token) => params = params.continue_token(&token),
+                None => return Ok(objects),
+            }
+        }
     }
 
     pub async fn composition_revisions(&self) -> Result<Vec<CompositionRevisionInfo>> {
@@ -870,6 +951,72 @@ mod tests {
         assert_eq!(event_count(&modern), 7);
         assert_eq!(event_message(&legacy), "legacy");
         assert_eq!(event_count(&legacy), 3);
+    }
+
+    #[tokio::test]
+    #[ignore = "reads a live cluster named by XPDELVE_LIVE_CONTEXT"]
+    async fn live_overview_discovery() {
+        let context = std::env::var("XPDELVE_LIVE_CONTEXT").expect("XPDELVE_LIVE_CONTEXT");
+        let kubernetes = Kubernetes::connect(None, Some(&context)).await.unwrap();
+
+        let started = Instant::now();
+        let types = kubernetes.xr_types().await.unwrap();
+        let discovery_time = started.elapsed();
+
+        let started = Instant::now();
+        let fetch = kubernetes.list_xrs(&types).await;
+        let list_time = started.elapsed();
+
+        let listed = fetch.objects.len();
+        let mut keys = std::collections::BTreeSet::new();
+        for object in &fetch.objects {
+            let key = (
+                object["apiVersion"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .split('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+                object["kind"].as_str().unwrap_or_default().to_owned(),
+                object
+                    .pointer("/metadata/namespace")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                object
+                    .pointer("/metadata/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+            assert!(keys.insert(key.clone()), "duplicate object {key:?}");
+        }
+        let forest = overview::build_forest(fetch.objects, &overview::Scope::default());
+        let roots = forest.roots.len();
+        let snapshot = crate::model::Snapshot::project_forest(forest.roots).unwrap();
+        let headers = snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.role == crate::model::NodeRole::Header)
+            .count();
+        println!(
+            "types={} skipped={} objects={} roots={} total={} nodes={} headers={headers} discovery={discovery_time:?} list={list_time:?}",
+            types.len(),
+            fetch.skipped.len(),
+            listed,
+            roots,
+            forest.total,
+            snapshot.nodes.len(),
+        );
+        for skipped in &fetch.skipped {
+            println!(
+                "skipped {}.{}: {}",
+                skipped.kind, skipped.group, skipped.reason
+            );
+        }
+        assert_eq!(forest.total, keys.len());
+        assert_eq!(snapshot.nodes.len(), forest.total + headers);
     }
 }
 

@@ -100,9 +100,17 @@ struct ConditionProjection<'a> {
     package_revision: bool,
 }
 
+/// Header rows are synthetic: they have no object or UID and are never actionable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NodeRole {
+    Resource,
+    Header,
+}
+
 #[derive(Clone, Debug)]
 pub struct ProjectedNode {
     pub identity: Identity,
+    pub role: NodeRole,
     pub resource_kind: ResourceKind,
     pub uid: Option<String>,
     pub depth: usize,
@@ -192,6 +200,17 @@ impl Identity {
     }
 }
 
+impl Health {
+    fn severity(self) -> u8 {
+        match self {
+            Self::Healthy => 0,
+            Self::Unknown => 1,
+            Self::Warning => 2,
+            Self::Unhealthy => 3,
+        }
+    }
+}
+
 impl fmt::Display for ResourceKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_kind(formatter, &self.kind, &self.group)
@@ -215,7 +234,52 @@ impl Snapshot {
     pub fn project(root: TraceNode) -> Result<Self, ModelError> {
         let mut nodes = Vec::new();
         project_node(root, None, 0, true, "root", &mut nodes)?;
+        Self::index(nodes)
+    }
 
+    /// Roots are grouped under one synthetic header per kind, ordered by kind then group.
+    pub fn project_forest(roots: Vec<TraceNode>) -> Result<Self, ModelError> {
+        let mut groups: Vec<(ResourceKind, Vec<(usize, TraceNode)>)> = Vec::new();
+        for (position, root) in roots.into_iter().enumerate() {
+            let kind = identity(&root.object, &format!("roots[{position}]"))?.resource_kind();
+            match groups.iter_mut().find(|(existing, _)| *existing == kind) {
+                Some((_, members)) => members.push((position, root)),
+                None => groups.push((kind, vec![(position, root)])),
+            }
+        }
+        groups
+            .sort_by_cached_key(|(kind, _)| (kind.kind.to_lowercase(), kind.group.to_lowercase()));
+
+        let mut nodes = Vec::new();
+        let group_count = groups.len();
+        for (group_index, (kind, members)) in groups.into_iter().enumerate() {
+            let header = nodes.len();
+            nodes.push(header_node(
+                &kind,
+                members.len(),
+                group_index + 1 == group_count,
+            ));
+            let last = members.len() - 1;
+            for (member_index, (position, root)) in members.into_iter().enumerate() {
+                project_node(
+                    root,
+                    Some(header),
+                    1,
+                    member_index == last,
+                    &format!("roots[{position}]"),
+                    &mut nodes,
+                )?;
+            }
+            nodes[header].health = nodes[header + 1..]
+                .iter()
+                .map(|node| node.health)
+                .max_by_key(|health| health.severity())
+                .unwrap_or(Health::Unknown);
+        }
+        Self::index(nodes)
+    }
+
+    fn index(nodes: Vec<ProjectedNode>) -> Result<Self, ModelError> {
         let mut by_identity = HashMap::with_capacity(nodes.len());
         for (index, node) in nodes.iter().enumerate() {
             if by_identity.insert(node.identity.clone(), index).is_some() {
@@ -298,7 +362,7 @@ impl Snapshot {
 }
 
 fn project_node(
-    node: TraceNode,
+    mut node: TraceNode,
     parent: Option<usize>,
     depth: usize,
     is_last_child: bool,
@@ -306,6 +370,79 @@ fn project_node(
     projected: &mut Vec<ProjectedNode>,
 ) -> Result<(), ModelError> {
     let identity = identity(&node.object, path)?;
+    let children = std::mem::take(&mut node.children);
+    let child_count = children.len();
+    let index = projected.len();
+    projected.push(resource_node(
+        node,
+        identity,
+        parent,
+        depth,
+        is_last_child,
+        child_count,
+    ));
+
+    let last = child_count.saturating_sub(1);
+    for (child_index, child) in children.into_iter().enumerate() {
+        project_node(
+            child,
+            Some(index),
+            depth + 1,
+            child_index == last,
+            &format!("{path}.children[{child_index}]"),
+            projected,
+        )?;
+    }
+    Ok(())
+}
+
+fn header_node(kind: &ResourceKind, child_count: usize, is_last_child: bool) -> ProjectedNode {
+    let identity = Identity {
+        group: kind.group.clone(),
+        version: String::new(),
+        kind: kind.kind.clone(),
+        namespace: None,
+        name: String::new(),
+    };
+    let search_text = kind.to_string().to_lowercase();
+    ProjectedNode {
+        role: NodeRole::Header,
+        resource_kind: kind.clone(),
+        uid: None,
+        depth: 0,
+        parent: None,
+        is_last_child,
+        child_count,
+        health: Health::Unknown,
+        status: String::new(),
+        status_details: None,
+        ready: None,
+        synced: None,
+        ready_last: None,
+        synced_last: None,
+        paused: false,
+        is_package: false,
+        package: None,
+        version: None,
+        state: None,
+        object: Arc::new(Value::Null),
+        status_offset: search_text.len(),
+        kind_lower: identity.kind.to_lowercase(),
+        group_lower: identity.group.to_lowercase(),
+        namespace_lower: String::new(),
+        search_text,
+        identity,
+    }
+}
+
+fn resource_node(
+    node: TraceNode,
+    identity: Identity,
+    parent: Option<usize>,
+    depth: usize,
+    is_last_child: bool,
+    child_count: usize,
+) -> ProjectedNode {
     let uid = pointer_string(&node.object, "/metadata/uid");
     let paused = node
         .object
@@ -376,8 +513,6 @@ fn project_node(
     };
     let (package, version) =
         package_reference.map_or((None, None), |reference| split_image_reference(&reference));
-    let child_count = node.children.len();
-    let index = projected.len();
     let resource_kind = identity.resource_kind();
     let (search_text, status_offset) = search_text(&identity, &status, status_details.as_deref());
     let kind_lower = identity.kind.to_lowercase();
@@ -387,8 +522,9 @@ fn project_node(
         .as_deref()
         .unwrap_or_default()
         .to_lowercase();
-    projected.push(ProjectedNode {
+    ProjectedNode {
         identity,
+        role: NodeRole::Resource,
         resource_kind,
         uid,
         depth,
@@ -413,20 +549,7 @@ fn project_node(
         kind_lower,
         group_lower,
         namespace_lower,
-    });
-
-    let last = child_count.saturating_sub(1);
-    for (child_index, child) in node.children.into_iter().enumerate() {
-        project_node(
-            child,
-            Some(index),
-            depth + 1,
-            child_index == last,
-            &format!("{path}.children[{child_index}]"),
-            projected,
-        )?;
     }
-    Ok(())
 }
 
 fn identity(object: &Value, path: &str) -> Result<Identity, ModelError> {

@@ -53,6 +53,10 @@ pub struct Cli {
     #[arg(long, alias = "wi", value_parser = parse_duration, global = true)]
     pub watch_interval: Option<Duration>,
 
+    /// Limit the overview to these API groups; `*.suffix` selects descendant groups.
+    #[arg(long, value_name = "GROUP", value_delimiter = ',', global = true)]
+    pub api_group: Vec<String>,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 
@@ -97,6 +101,9 @@ impl From<Shell> for clap_complete::Shell {
 
 impl Cli {
     pub fn root_resource(&self) -> Result<Option<String>> {
+        if !self.api_group.is_empty() && (self.command.is_some() || !self.resource.is_empty()) {
+            bail!("--api-group only applies when no resource is given");
+        }
         if self.command.is_some() {
             if !self.resource.is_empty() {
                 bail!("a resource cannot be used with a utility command");
@@ -158,5 +165,30 @@ mod tests {
     fn rejects_incomplete_resource() {
         let cli = Cli::try_parse_from(["xpdelve", "Bucket"]).unwrap();
         assert!(cli.root_resource().is_err());
+    }
+
+    #[test]
+    fn api_group_accepts_repeats_and_commas() {
+        let cli = Cli::try_parse_from([
+            "xpdelve",
+            "--api-group",
+            "a.io,b.io",
+            "--api-group",
+            "*.c.io",
+        ])
+        .unwrap();
+        assert_eq!(cli.api_group, ["a.io", "b.io", "*.c.io"]);
+        assert_eq!(cli.root_resource().unwrap(), None);
+    }
+
+    #[test]
+    fn api_group_conflicts_with_a_resource_or_utility_command() {
+        let with_resource =
+            Cli::try_parse_from(["xpdelve", "--api-group", "a.io", "Bucket/x"]).unwrap();
+        let error = with_resource.root_resource().unwrap_err().to_string();
+        assert!(error.contains("--api-group only applies when no resource is given"));
+
+        let with_command = Cli::try_parse_from(["xpdelve", "--api-group", "a.io", "info"]).unwrap();
+        assert!(with_command.root_resource().is_err());
     }
 }

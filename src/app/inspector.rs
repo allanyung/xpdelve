@@ -319,14 +319,16 @@ impl Modal {
 
 impl App {
     pub(super) fn request_inspector(&mut self, tab: InspectorTab) -> UiAction {
-        let Some(node) = self.selected_node() else {
+        let Some((node, target)) = self
+            .selected_node()
+            .and_then(|node| Some((node, node.target()?)))
+        else {
             return UiAction::None;
         };
         if inspect::classify(&node.object).is_none() {
             self.status = "Selected resource is not a composite or claim".into();
             return UiAction::None;
         }
-        let target = node.target();
         self.begin_inspector(target, tab)
     }
 

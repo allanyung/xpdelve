@@ -9534,3 +9534,81 @@ mod inspector_tests {
         ));
     }
 }
+
+fn app_with_header_selected() -> App {
+    let root = |name: &str, revision: &str| {
+        serde_json::from_str::<crate::model::TraceNode>(&format!(
+            "{}}}",
+            xr(name, "XDb", &manual_ref(revision))
+        ))
+        .unwrap()
+    };
+    let mut app = app();
+    app.apply_snapshot(
+        Snapshot::project_forest(vec![root("old", "db-1"), root("new", "db-3")]).unwrap(),
+    );
+    app.revisions = RevisionDiscovery::loaded(upgrade::RevisionIndex::new(vec![
+        revision("db-1", "db", 1, "XDb"),
+        revision("db-3", "db", 3, "XDb"),
+    ]));
+    assert_eq!(app.selected_node().unwrap().role, NodeRole::Header);
+    app
+}
+
+#[test]
+fn header_rows_cannot_be_marked() {
+    let mut app = app_with_header_selected();
+    key(&mut app, KeyCode::Char(' '));
+    assert!(app.marked.is_empty());
+    app.toggle_mark_at(0);
+    assert!(app.marked.is_empty());
+    app.upgrade_view = true;
+    key(&mut app, KeyCode::Char(' '));
+    assert!(app.upgrade_marked.is_empty());
+    key(&mut app, KeyCode::Char('a'));
+    let marked: Vec<_> = app
+        .upgrade_marked
+        .keys()
+        .map(|id| id.name.as_str())
+        .collect();
+    assert_eq!(marked, ["old"]);
+    assert!(app.action_nodes().is_empty());
+    assert!(app.action_targets().is_empty());
+    assert!(app.selected_target().is_none());
+}
+
+#[test]
+fn actions_on_a_selected_header_do_nothing() {
+    let mut app = app_with_header_selected();
+    for event in [
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('E'), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+    ] {
+        let action = app.handle_key(event, DEFAULT_AREA);
+        assert!(matches!(action, UiAction::None), "{event:?}");
+        assert!(app.modal.is_none(), "{event:?}");
+        assert!(app.marked.is_empty());
+    }
+}
+
+#[test]
+fn upgrade_info_on_a_header_is_not_applicable() {
+    use upgrade::{UpgradeState, upgrade_info};
+    let app = app_with_header_selected();
+    let nodes = &app.snapshot.as_ref().unwrap().nodes;
+    let info = upgrade_info(&nodes[0], &app.revisions);
+    assert_eq!(info.state, UpgradeState::NotApplicable);
+    assert!(info.plan.is_none());
+    assert_eq!(
+        upgrade_info(&nodes[1], &app.revisions).state,
+        UpgradeState::Available
+    );
+}

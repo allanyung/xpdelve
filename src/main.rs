@@ -19,6 +19,9 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let cli = Cli::parse();
+    if cli.command.is_some() {
+        cli.root_resource()?;
+    }
     match cli.command {
         Some(Command::Version) => {
             print_version();

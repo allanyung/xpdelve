@@ -622,3 +622,155 @@ fn transition_time_omits_timezone() {
     assert!(chrono::NaiveDateTime::parse_from_str(timestamp, "%d %b %y %H:%M").is_ok());
     assert!(!timestamp.ends_with("UTC"));
 }
+
+fn root_node(api_version: &str, kind: &str, name: &str, ready: &str) -> TraceNode {
+    TraceNode {
+        object: serde_json::json!({
+            "apiVersion": api_version,
+            "kind": kind,
+            "metadata": {"name": name},
+            "status": {"conditions": [{"type": "Ready", "status": ready}]}
+        }),
+        error: None,
+        children: Vec::new(),
+    }
+}
+
+fn forest() -> Snapshot {
+    let mut parent = root_node("example.io/v1", "XDb", "db-b", "True");
+    parent
+        .children
+        .push(root_node("example.io/v1", "Bucket", "child", "False"));
+    Snapshot::project_forest(vec![
+        root_node("example.io/v1", "XDb", "db-a", "True"),
+        root_node("alpha.io/v1", "xcache", "cache", "True"),
+        parent,
+    ])
+    .unwrap()
+}
+
+#[test]
+fn forest_groups_roots_under_headers_ordered_by_kind_then_group() {
+    let snapshot = forest();
+    let shape: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .map(|node| {
+            (
+                node.role,
+                node.identity.to_string(),
+                node.depth,
+                node.parent,
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (NodeRole::Header, "xcache.alpha.io/".into(), 0, None),
+            (
+                NodeRole::Resource,
+                "xcache.alpha.io/cache".into(),
+                1,
+                Some(0)
+            ),
+            (NodeRole::Header, "XDb.example.io/".into(), 0, None),
+            (NodeRole::Resource, "XDb.example.io/db-a".into(), 1, Some(2)),
+            (NodeRole::Resource, "XDb.example.io/db-b".into(), 1, Some(2)),
+            (
+                NodeRole::Resource,
+                "Bucket.example.io/child".into(),
+                2,
+                Some(4)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn forest_sets_sibling_flags_and_child_counts() {
+    let snapshot = forest();
+    let flags: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .map(|node| (node.is_last_child, node.child_count))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            (false, 1),
+            (true, 0),
+            (true, 2),
+            (false, 0),
+            (true, 1),
+            (true, 0)
+        ]
+    );
+}
+
+#[test]
+fn forest_header_has_no_object_uid_or_status_and_rolls_up_worst_health() {
+    let snapshot = forest();
+    let header = &snapshot.nodes[2];
+    assert_eq!(header.uid, None);
+    assert!(header.object.is_null());
+    assert!(header.status.is_empty());
+    assert_eq!(header.identity.version, "");
+    assert_eq!(header.resource_kind.to_string(), "XDb.example.io");
+    assert_eq!(snapshot.nodes[0].health, Health::Healthy);
+    assert_eq!(header.health, Health::Unhealthy);
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.role == NodeRole::Resource)
+            .all(|node| node.uid.is_none() || node.depth > 0)
+    );
+}
+
+#[test]
+fn forest_duplicate_identity_is_rejected_across_the_forest() {
+    let duplicate = Snapshot::project_forest(vec![
+        root_node("example.io/v1", "XDb", "db", "True"),
+        root_node("example.io/v2", "XDb", "db", "True"),
+    ]);
+    assert!(matches!(duplicate, Err(ModelError::DuplicateIdentity(_))));
+}
+
+#[test]
+fn empty_forest_projects_an_empty_snapshot() {
+    let snapshot = Snapshot::project_forest(Vec::new()).unwrap();
+    assert!(snapshot.nodes.is_empty());
+    assert!(snapshot.by_identity.is_empty());
+}
+
+#[test]
+fn forest_header_matches_kind_and_group_text_only() {
+    let snapshot = forest();
+    let header = &snapshot.nodes[2];
+    assert!(header.matches_text("xdb.example.io"));
+    assert!(header.matches_text("example"));
+    assert!(!header.matches_text("db-a"));
+    assert!(!header.matches_text("ready"));
+}
+
+#[test]
+fn forest_headers_collapse_and_stay_as_ancestors_of_health_matches() {
+    let snapshot = forest();
+    let excluded = HashSet::new();
+    let collapsed = HashSet::from([snapshot.nodes[2].identity.clone()]);
+    assert_eq!(
+        snapshot.visible_indices(&collapsed, &excluded, None, None, HealthFilter::All),
+        [0, 1, 2]
+    );
+    assert_eq!(
+        snapshot.visible_indices(
+            &HashSet::new(),
+            &excluded,
+            None,
+            None,
+            HealthFilter::Unhealthy
+        ),
+        [2, 4, 5]
+    );
+}

@@ -236,6 +236,9 @@ pub(super) fn upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) 
 }
 
 fn projected_upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) -> UpgradeInfo {
+    if node.role == NodeRole::Header {
+        return UpgradeInfo::of(UpgradeState::NotApplicable);
+    }
     let object = node.object.as_ref();
     let Some(composition) = spec_name(object, "compositionRef") else {
         return UpgradeInfo::of(UpgradeState::NotApplicable);
@@ -281,8 +284,8 @@ fn projected_upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) -
     };
     if latest.number > current.number {
         info.state = UpgradeState::Available;
-        info.plan = Some(UpgradePlan {
-            target: node.target(),
+        info.plan = node.target().map(|target| UpgradePlan {
+            target,
             composition: composition.to_owned(),
             from_name: current.name.clone(),
             from_number: current.number,
