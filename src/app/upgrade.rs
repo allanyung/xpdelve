@@ -321,6 +321,14 @@ impl App {
         }
     }
 
+    pub(super) fn active_marks_mut(&mut self) -> &mut HashMap<Identity, Option<String>> {
+        if self.upgrade_view {
+            &mut self.upgrade_marked
+        } else {
+            &mut self.marked
+        }
+    }
+
     /// Marks the targets as upgrading so the view reflects it before any refresh.
     pub(super) fn begin_upgrades(&mut self, plans: &[UpgradePlan]) {
         for plan in plans {
@@ -424,7 +432,7 @@ impl App {
             let node = &snapshot.nodes[index];
             if infos.by_node[index].plan.is_some()
                 && self
-                    .upgrade_marked
+                    .active_marks_mut()
                     .insert(node.identity.clone(), node.uid.clone())
                     .is_none()
             {
@@ -464,10 +472,10 @@ impl App {
     }
 
     pub(super) fn request_upgrade_review(&mut self) {
-        let indices = if self.upgrade_marked.is_empty() {
+        let indices = if self.active_marks().is_empty() {
             self.selected_index().into_iter().collect()
         } else {
-            self.marked_nodes(&self.upgrade_marked)
+            self.marked_nodes(self.active_marks())
                 .map(|(index, _)| index)
                 .collect()
         };
@@ -481,6 +489,7 @@ impl App {
         if !self.ensure_writable("Upgrades") {
             return;
         }
+        let selected = indices.len();
         let plans: Vec<_> = indices
             .into_iter()
             .filter_map(|index| self.upgrade_info_at(index)?.plan)
@@ -488,7 +497,8 @@ impl App {
         if plans.is_empty() {
             self.status = none_available.into();
         } else {
-            self.modal = Some(Modal::UpgradeReview { plans });
+            let skipped = selected - plans.len();
+            self.modal = Some(Modal::UpgradeReview { plans, skipped });
         }
     }
 

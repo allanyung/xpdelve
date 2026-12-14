@@ -1,9 +1,9 @@
-use std::io;
+use std::io::{self, IsTerminal};
 
 use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser};
 use clap_complete::generate;
-use xpdelve::app;
+use xpdelve::app::{self, Mode};
 use xpdelve::cli::{Cli, Command};
 use xpdelve::config::{self, Config};
 use xpdelve::theme::Theme;
@@ -41,14 +41,15 @@ async fn run() -> Result<()> {
         None => {}
     }
 
-    let Some(resource) = cli.root_resource()? else {
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let Some(mode) = Mode::select(cli.root_resource()?, interactive) else {
         Cli::command().print_help()?;
         println!();
         return Ok(());
     };
     let path = cli.config.clone().unwrap_or_else(config::default_path);
     let config = Config::load_from(&cli, &path)?;
-    app::run(&cli, resource, config, path).await
+    app::run(&cli, mode, config, path).await
 }
 
 fn print_version() {

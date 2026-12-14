@@ -1,5 +1,6 @@
 use super::inspector::inspector_key_tab;
 use super::render::*;
+use super::screen::OVERVIEW_UNAVAILABLE;
 use super::selection::*;
 use super::state::{chosen_finalizers, finalizer_removals};
 use super::*;
@@ -324,6 +325,10 @@ impl App {
                 Some(self.begin_inspector(target, InspectorTab::Composition))
             }
             ContextAction::Xrd => Some(self.begin_inspector(target, InspectorTab::Xrd)),
+            ContextAction::Edit if self.screen == Screen::Overview => {
+                self.status = OVERVIEW_UNAVAILABLE.into();
+                None
+            }
             ContextAction::Edit => Some(UiAction::Edit(target)),
             ContextAction::Pause => Some(UiAction::SetPaused(vec![target], !paused)),
             ContextAction::Reconcile => Some(UiAction::Reconcile(vec![target])),
@@ -674,7 +679,7 @@ impl App {
                 }
                 _ => {}
             },
-            Modal::UpgradeReview { plans } => match key.code {
+            Modal::UpgradeReview { plans, .. } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
                 KeyCode::Enter => {
                     let action = UiAction::UpgradeRevisions(plans.clone());
@@ -870,6 +875,7 @@ impl App {
                 UiAction::None
             }
             KeyCode::Char('r') => UiAction::Refresh,
+            KeyCode::Esc if self.trace_from_overview() => self.return_to_overview(),
             _ => UiAction::None,
         }
     }
@@ -961,10 +967,24 @@ impl App {
             (KeyCode::Char('q'), _) => {
                 self.quit = true;
             }
+            (KeyCode::Char('d' | 'x'), KeyModifiers::CONTROL) | (KeyCode::Char('e'), _)
+                if self.screen == Screen::Overview =>
+            {
+                self.status = OVERVIEW_UNAVAILABLE.into();
+            }
             (KeyCode::Char('d'), KeyModifiers::CONTROL) => self.request_delete(),
             (KeyCode::Char(' '), KeyModifiers::NONE) => self.toggle_mark(),
             (KeyCode::Char('x'), KeyModifiers::CONTROL) => self.request_finalizers(),
+            (KeyCode::Enter, _) if self.screen == Screen::Overview => {
+                return self.open_selected_trace();
+            }
             (KeyCode::Enter, _) => self.show_resource_details(),
+            (KeyCode::Char('a'), KeyModifiers::NONE) if self.screen == Screen::Overview => {
+                self.mark_available_upgrades();
+            }
+            (KeyCode::Char('u'), KeyModifiers::NONE) if self.screen == Screen::Overview => {
+                self.request_upgrade_review();
+            }
             (KeyCode::Right, KeyModifiers::SHIFT) | (KeyCode::Char('l'), KeyModifiers::NONE) => {
                 self.scroll_tree_horizontal(terminal_area, true, 1);
             }
@@ -1007,6 +1027,9 @@ impl App {
             (KeyCode::Char('n'), _) => self.find_next(false),
             (KeyCode::Char('N'), _) => self.find_next(true),
             (KeyCode::Esc, _) if !self.marked.is_empty() => self.marked.clear(),
+            (KeyCode::Esc, _) if self.trace_from_overview() && !self.has_view_filters() => {
+                return self.return_to_overview();
+            }
             (KeyCode::Esc, _) => {
                 self.filter.clear();
                 self.find.clear();

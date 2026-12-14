@@ -44,6 +44,7 @@ use crate::text;
 use crate::theme::Theme;
 use crate::trace::{self, TraceRequest};
 use inspector::{InspectorLoad, InspectorTab};
+use screen::{OverviewLoad, OverviewSession, Screen};
 use upgrade::{RevisionDiscovery, UpgradePlan};
 
 #[derive(Clone, Debug)]
@@ -244,6 +245,10 @@ enum AppEvent {
         result: TraceResult,
     },
     KubernetesReady(Result<Arc<Kubernetes>, String>),
+    OverviewLoaded {
+        generation: u64,
+        result: Result<OverviewLoad, String>,
+    },
     RevisionsLoaded {
         generation: u64,
         result: Result<Vec<CompositionRevisionInfo>, String>,
@@ -441,6 +446,8 @@ enum Modal {
     },
     UpgradeReview {
         plans: Vec<UpgradePlan>,
+        /// Selected resources that have no upgrade and are left out.
+        skipped: usize,
     },
     PauseChoice {
         targets: Vec<Target>,
@@ -641,7 +648,12 @@ impl ContentKind {
 }
 
 struct App {
+    screen: Screen,
+    overview: Option<OverviewSession>,
     resource: String,
+    /// Namespace passed to the trace command: `--namespace` for a direct trace, the
+    /// resource's own namespace for one opened from the overview.
+    trace_namespace: Option<String>,
     snapshot: Option<Arc<Snapshot>>,
     selection: Selection,
     resource_scroll: usize,
@@ -702,6 +714,7 @@ mod inspector;
 mod nav;
 mod render;
 mod runtime;
+mod screen;
 mod selection;
 mod state;
 mod terminal;
@@ -724,6 +737,7 @@ enum UiAction {
     DiscoverRevisions,
     UpgradeRevisions(Vec<UpgradePlan>),
     Inspect(Target),
+    LeaveTrace,
 }
 
 #[derive(Clone, Debug)]
@@ -739,6 +753,23 @@ enum ActionKind {
 }
 
 pub use runtime::run;
+
+/// What the app opens on: the overview of composite resources, or one resource's trace.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Mode {
+    Overview,
+    Trace(String),
+}
+
+impl Mode {
+    /// `None` means print help: no resource was given and there is no terminal to browse in.
+    pub fn select(resource: Option<String>, interactive: bool) -> Option<Self> {
+        match resource {
+            Some(resource) => Some(Self::Trace(resource)),
+            None => interactive.then_some(Self::Overview),
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "app/tests.rs"]

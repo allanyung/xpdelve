@@ -403,8 +403,14 @@ impl Kubernetes {
     /// Lists every instance of `types` cluster-wide. A type that cannot be listed is
     /// reported in `skipped` and never fails the fetch. Objects follow the order of `types`.
     pub async fn list_xrs(&self, types: &[XrType]) -> OverviewFetch {
-        let mut results: Vec<_> = futures_util::stream::iter(types.iter().enumerate())
+        // Futures are built up front because a closure-mapped stream of borrowed items does
+        // not satisfy the higher-ranked bounds of `tokio::spawn`; none runs before it is polled.
+        let requests: Vec<_> = types
+            .iter()
+            .enumerate()
             .map(|(index, xr_type)| async move { (index, self.list_type(xr_type).await) })
+            .collect();
+        let mut results: Vec<_> = futures_util::stream::iter(requests)
             .buffer_unordered(OVERVIEW_CONCURRENCY)
             .collect()
             .await;

@@ -3,18 +3,29 @@ use super::render::render;
 use super::state::ACTION_IN_PROGRESS;
 use super::terminal::TerminalGuard;
 use super::*;
+use crate::overview::{OVERVIEW_REFRESH_INTERVAL, Scope, build_forest};
 
 const KUBERNETES_UNAVAILABLE: &str = "Kubernetes client is unavailable";
 
-pub async fn run(cli: &Cli, resource: String, config: Config, config_path: PathBuf) -> Result<()> {
+const TRACE_EXECUTABLE_HINT: &str = "install the Crossplane CLI or configure trace.program";
+
+/// Fails with the install hint when the Crossplane CLI cannot be started.
+pub(super) fn ensure_trace_executable(program: &str) -> Result<()> {
+    if trace::executable_available(program).unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "trace executable {program:?} was not found in PATH; {TRACE_EXECUTABLE_HINT}"
+        ))
+    }
+}
+
+pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(anyhow!("xpdelve requires an interactive terminal"));
     }
-    if !trace::executable_available(&config.trace.program).unwrap_or(false) {
-        return Err(anyhow!(
-            "trace executable {:?} was not found in PATH; install the Crossplane CLI or configure trace.program",
-            config.trace.program
-        ));
+    if matches!(mode, Mode::Trace(_)) {
+        ensure_trace_executable(&config.trace.program)?;
     }
 
     let theme = Theme::resolve(&config.skin, config.ui.color)?;
@@ -24,7 +35,15 @@ pub async fn run(cli: &Cli, resource: String, config: Config, config_path: PathB
     let mut refresh =
         time::interval_at(time::Instant::now() + config.interval(), config.interval());
     refresh.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    let mut app = App::new(resource, config, config_path, cli, theme);
+    let mut overview_refresh = time::interval_at(
+        time::Instant::now() + OVERVIEW_REFRESH_INTERVAL,
+        OVERVIEW_REFRESH_INTERVAL,
+    );
+    overview_refresh.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let mut app = match &mode {
+        Mode::Trace(resource) => App::new(resource.clone(), config, config_path, cli, theme),
+        Mode::Overview => App::new_overview(config, config_path, cli, theme),
+    };
     let mut active = None;
     let mut wheel_input = WheelInput::default();
     let mut input_view = InputView::of(&app);
@@ -36,7 +55,7 @@ pub async fn run(cli: &Cli, resource: String, config: Config, config_path: PathB
     if app.config.update_check {
         start_update_check(&sender);
     }
-    request_refresh(&mut app, cli, &sender, &mut active, true);
+    request_active_refresh(&mut app, cli, &sender, &mut active, true);
 
     while !app.quit {
         update_refresh_interval(&mut refresh, app.config.interval());
@@ -139,6 +158,12 @@ pub async fn run(cli: &Cli, resource: String, config: Config, config_path: PathB
                         }
                     }
                     AppEvent::TraceFinished { .. } => {}
+                    AppEvent::OverviewLoaded { generation, result } => {
+                        app.apply_overview(generation, result);
+                        if app.overview_refresh_due() {
+                            request_overview_refresh(&mut app, &sender);
+                        }
+                    }
                     AppEvent::RevisionsLoaded { generation, result } => {
                         app.apply_revisions(generation, result);
                     }
@@ -152,9 +177,16 @@ pub async fn run(cli: &Cli, resource: String, config: Config, config_path: PathB
                             if app.upgrade_view {
                                 start_revision_discovery(&mut app, &sender);
                             }
+                            if app.overview_refresh_due() {
+                                request_overview_refresh(&mut app, &sender);
+                            }
                         }
                         Err(error) => {
                             app.kubernetes_status = format!("Kubernetes actions unavailable: {error}");
+                            if app.overview_refresh_due() {
+                                app.status.clone_from(&app.kubernetes_status);
+                                app.loading = false;
+                            }
                         }
                     },
                     AppEvent::ActionFinished { kind, identities, failed, result, refresh } => {
@@ -168,7 +200,7 @@ pub async fn run(cli: &Cli, resource: String, config: Config, config_path: PathB
                             start_revision_discovery(&mut app, &sender);
                         }
                         if refresh && (succeeded || batch) {
-                            request_refresh(&mut app, cli, &sender, &mut active, false);
+                            request_active_refresh(&mut app, cli, &sender, &mut active, false);
                         }
                     }
                     AppEvent::Retry { generation }
@@ -189,6 +221,10 @@ pub async fn run(cli: &Cli, resource: String, config: Config, config_path: PathB
             }
             _ = refresh.tick(), if !app.loading && app.auto_refresh_enabled() => {
                 request_refresh(&mut app, cli, &sender, &mut active, false);
+                dirty = true;
+            }
+            _ = overview_refresh.tick(), if app.overview_auto_refresh_enabled() => {
+                request_overview_refresh(&mut app, &sender);
                 dirty = true;
             }
             _ = time::sleep(toast_delay), if toast_active => {
@@ -215,10 +251,16 @@ async fn handle_ui_action(
     match action {
         UiAction::None => {}
         UiAction::Refresh => {
-            request_refresh(app, cli, sender, active, true);
+            request_active_refresh(app, cli, sender, active, true);
             if app.upgrade_view {
                 start_revision_discovery(app, sender);
             }
+        }
+        UiAction::LeaveTrace => {
+            if let Some(token) = active.take() {
+                token.cancel();
+            }
+            request_overview_refresh(app, sender);
         }
         UiAction::CopyWithStatus(value) => {
             app.status = copy_osc52(&value).map_or_else(
@@ -232,7 +274,7 @@ async fn handle_ui_action(
         },
         UiAction::Edit(target) => {
             if run_edit(terminal, app, cli, target).await {
-                request_refresh(app, cli, sender, active, false);
+                request_active_refresh(app, cli, sender, active, false);
             }
         }
         UiAction::Inspect(target) => start_inspection(app, target, sender),
@@ -442,6 +484,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
             }
             UiAction::None
             | UiAction::Refresh
+            | UiAction::LeaveTrace
             | UiAction::DiscoverRevisions
             | UiAction::Inspect(..)
             | UiAction::Edit(_)
@@ -708,6 +751,57 @@ pub(super) fn kubectl_args(
     args
 }
 
+fn request_active_refresh(
+    app: &mut App,
+    cli: &Cli,
+    sender: &mpsc::Sender<AppEvent>,
+    active: &mut Option<CancellationToken>,
+    cancel_active: bool,
+) {
+    match app.screen {
+        Screen::Trace => request_refresh(app, cli, sender, active, cancel_active),
+        Screen::Overview => request_overview_refresh(app, sender),
+    }
+}
+
+fn request_overview_refresh(app: &mut App, sender: &mpsc::Sender<AppEvent>) {
+    let Some((generation, kubernetes)) = app.begin_overview_refresh() else {
+        return;
+    };
+    start_revision_discovery(app, sender);
+    let scope = app.overview.as_ref().map(|overview| overview.scope.clone());
+    let sender = sender.clone();
+    tokio::spawn(async move {
+        let result = load_overview(&kubernetes, scope.unwrap_or_default()).await;
+        let _ = sender
+            .send(AppEvent::OverviewLoaded { generation, result })
+            .await;
+    });
+}
+
+async fn load_overview(kubernetes: &Kubernetes, scope: Scope) -> Result<OverviewLoad, String> {
+    let types = kubernetes
+        .xr_types()
+        .await
+        .map_err(|error| crate::kubernetes::format_error(&error))?;
+    let fetch = kubernetes.list_xrs(&types).await;
+    let type_count = types.len();
+    tokio::task::spawn_blocking(move || {
+        let forest = build_forest(fetch.objects, &scope);
+        let total = forest.total;
+        Snapshot::project_forest(forest.roots)
+            .map(|snapshot| OverviewLoad {
+                snapshot,
+                type_count,
+                total,
+                skipped: fetch.skipped,
+            })
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("overview projection stopped unexpectedly: {error}"))?
+}
+
 fn request_refresh(
     app: &mut App,
     cli: &Cli,
@@ -733,7 +827,7 @@ fn request_refresh(
     let request = TraceRequest {
         resource: app.resource.clone(),
         context: cli.context.clone(),
-        namespace: cli.namespace.clone(),
+        namespace: app.trace_namespace.clone(),
         kubeconfig: cli.kubeconfig.clone(),
         timeout: app.config.timeout(),
     };

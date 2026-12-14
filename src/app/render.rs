@@ -77,7 +77,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
                 },
             ),
             Modal::PauseChoice { .. } => centered(area, 60, 10),
-            Modal::UpgradeReview { plans } => centered(
+            Modal::UpgradeReview { plans, .. } => centered(
                 area,
                 100,
                 u16::try_from(plans.len() * 2)
@@ -214,13 +214,19 @@ pub(super) fn render_header(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
     let update_width = update
         .as_ref()
         .map_or(0, |(notice, separator)| notice.width() + separator.width());
-    let resource = text::sanitize(&app.resource).to_string();
+    let overview = app.screen == Screen::Overview;
+    let resource = if overview {
+        "Overview".to_owned()
+    } else {
+        text::sanitize(&app.resource).to_string()
+    };
     // Before the first trace, show the requested namespace so the badge does
     // not appear late. Without one the kubeconfig default applies and there is
     // nothing to show.
     let root_namespace = match app.snapshot.as_ref().and_then(|s| s.nodes.first()) {
+        _ if overview => None,
         Some(root) => Some(root.identity.namespace.as_deref()),
-        None => app.cli.namespace.as_deref().map(Some),
+        None => app.trace_namespace.as_deref().map(Some),
     };
     let namespace = root_namespace
         .map(|namespace| match namespace {
@@ -951,7 +957,7 @@ pub(super) fn health_filter_label(filter: HealthFilter) -> &'static str {
 }
 
 pub(super) fn render_resource_missing(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
-    let scope = app.cli.namespace.as_deref().map_or_else(
+    let scope = app.trace_namespace.as_deref().map_or_else(
         || "the current namespace".to_owned(),
         |namespace| format!("namespace {namespace}"),
     );
@@ -1894,7 +1900,10 @@ pub(super) fn render_status(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
     .split(area);
     let selected = app
         .selected_node()
-        .map(|node| node.identity.to_string())
+        .map(|node| match node.role {
+            NodeRole::Header => node.resource_kind.to_string(),
+            NodeRole::Resource => node.identity.to_string(),
+        })
         .unwrap_or_default();
     let message = if selected.is_empty() {
         format!(" {}", text::sanitize(&app.status))
@@ -2488,7 +2497,7 @@ pub(super) fn render_modal(
                 regions[1],
             );
         }
-        Modal::UpgradeReview { plans } => {
+        Modal::UpgradeReview { plans, skipped } => {
             let title = if plans.len() > 1 {
                 format!(" Apply {} revision updates ", plans.len())
             } else {
@@ -2533,23 +2542,28 @@ pub(super) fn render_modal(
                 ));
             }
             frame.render_widget(Paragraph::new(lines), regions[0]);
-            frame.render_widget(
-                Paragraph::new(vec![
-                    Line::styled(
-                        "Only compositionRevisionRef changes, to the highest revision of each Composition.",
-                        theme.subtle(),
-                    ),
-                    Line::styled(
-                        "Update policies and pause annotations are untouched.",
-                        theme.subtle(),
-                    ),
-                    Line::styled(
-                        "Composed resources may be created, updated, or deleted.",
-                        theme.subtle(),
-                    ),
-                ]),
-                regions[1],
-            );
+            let mut summary = Vec::new();
+            if *skipped > 0 {
+                summary.push(Line::styled(
+                    format!("{skipped} selected without an available upgrade are skipped."),
+                    theme.warning(),
+                ));
+            }
+            summary.extend([
+                Line::styled(
+                    "Only compositionRevisionRef changes, to the highest revision of each Composition.",
+                    theme.subtle(),
+                ),
+                Line::styled(
+                    "Update policies and pause annotations are untouched.",
+                    theme.subtle(),
+                ),
+                Line::styled(
+                    "Composed resources may be created, updated, or deleted.",
+                    theme.subtle(),
+                ),
+            ]);
+            frame.render_widget(Paragraph::new(summary), regions[1]);
             let apply_style = danger_action_style(theme);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![

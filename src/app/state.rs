@@ -1,5 +1,6 @@
 use super::cache::FrameCache;
 use super::render::{fuzzy_score, resource_kind_label};
+use super::screen::OVERVIEW_UNAVAILABLE;
 use super::*;
 
 pub(super) const ACTION_IN_PROGRESS: &str = "Kubernetes operation in progress...";
@@ -120,6 +121,9 @@ impl App {
         theme: Theme,
     ) -> Self {
         Self {
+            screen: Screen::Trace,
+            overview: None,
+            trace_namespace: cli.namespace.clone(),
             resource,
             snapshot: None,
             selection: Selection::empty(),
@@ -334,6 +338,10 @@ impl App {
             }
             PaletteAction::OpenUpgradeView => {
                 self.leave_prompt();
+                if self.screen == Screen::Overview {
+                    self.status = OVERVIEW_UNAVAILABLE.into();
+                    return UiAction::None;
+                }
                 // Opens the view; running it while already there leaves it untouched.
                 return if self.upgrade_view {
                     UiAction::None
@@ -420,7 +428,7 @@ impl App {
     }
 
     pub(super) fn auto_refresh_enabled(&self) -> bool {
-        !self.cli.no_watch && !self.paused && !self.resource_missing
+        self.screen == Screen::Trace && !self.cli.no_watch && !self.paused && !self.resource_missing
     }
 
     pub(super) fn retry_backoff_max(&self) -> Duration {

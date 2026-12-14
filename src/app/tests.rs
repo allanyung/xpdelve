@@ -1461,7 +1461,7 @@ fn successful_snapshot_recovers_from_resource_not_found() {
 fn resource_not_found_renders_empty_panel_and_retry_legend() {
     let mut app = app();
     app.resource = "Widget/example".into();
-    app.cli.namespace = Some("apps".into());
+    app.trace_namespace = Some("apps".into());
     app.cli.context = Some("development".into());
     app.apply_resource_not_found();
     let rendered = render_to_string(&app, 100, 20);
@@ -6636,7 +6636,7 @@ fn upgrade_review_applies_only_after_enter_and_respects_read_only() {
     with_full_revisions(&mut app);
     // Nothing marked: the highlighted upgrade is reviewed.
     assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
-    let Some(Modal::UpgradeReview { plans }) = &app.modal else {
+    let Some(Modal::UpgradeReview { plans, .. }) = &app.modal else {
         panic!("expected review");
     };
     assert_eq!(plans.len(), 1);
@@ -6753,6 +6753,7 @@ fn upgrade_review_keeps_revisions_visible_for_long_names() {
     let mut app = app();
     app.modal = Some(Modal::UpgradeReview {
         plans: vec![plan.clone(), plan],
+        skipped: 0,
     });
     let rendered = render_to_string(&app, 120, 30);
     assert!(rendered.contains("10 -> 11"), "{rendered}");
@@ -6875,7 +6876,7 @@ fn an_open_review_is_not_changed_by_a_background_refresh() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
     key(&mut app, KeyCode::Enter);
-    let Some(Modal::UpgradeReview { plans }) = &app.modal else {
+    let Some(Modal::UpgradeReview { plans, .. }) = &app.modal else {
         panic!("expected review");
     };
     assert_eq!(plans[0].to_name, "db-3");
@@ -7155,7 +7156,7 @@ fn upgrade_menu_marks_unmarks_and_reviews_only_the_clicked_resource() {
     key(&mut app, KeyCode::Char('a'));
     right_click(&mut app, area, 1);
     assert!(click_menu_label(&mut app, area, "Review upgrade").is_none());
-    let Some(Modal::UpgradeReview { plans }) = &app.modal else {
+    let Some(Modal::UpgradeReview { plans, .. }) = &app.modal else {
         panic!("expected review");
     };
     assert_eq!(plans.len(), 1);
@@ -7414,7 +7415,7 @@ fn header_shows_namespace_badge() {
 fn header_namespace_falls_back_to_cli_before_the_first_snapshot() {
     let mut app = header_app(Some("prod"), false);
     app.snapshot = None;
-    app.cli.namespace = Some("requested".into());
+    app.trace_namespace = Some("requested".into());
     assert!(ns_header_text(&app, 100).contains("ns:requested"));
 
     let interstitial = render_to_string(&app, 100, 20);
@@ -7422,7 +7423,7 @@ fn header_namespace_falls_back_to_cli_before_the_first_snapshot() {
     assert!(first_row.contains("ns:requested"), "{first_row}");
     assert!(interstitial.contains("Waiting for the first complete trace"));
 
-    app.cli.namespace = None;
+    app.trace_namespace = None;
     let interstitial = render_to_string(&app, 100, 20);
     assert!(!interstitial.lines().next().unwrap().contains("ns:"));
 }
@@ -7430,13 +7431,13 @@ fn header_namespace_falls_back_to_cli_before_the_first_snapshot() {
 #[test]
 fn header_namespace_prefers_the_snapshot_over_cli() {
     let mut app = header_app(Some("prod"), false);
-    app.cli.namespace = Some("requested".into());
+    app.trace_namespace = Some("requested".into());
     let text = ns_header_text(&app, 100);
     assert!(text.contains("ns:prod"), "{text}");
     assert!(!text.contains("requested"), "{text}");
 
     let mut app = header_app(None, false);
-    app.cli.namespace = Some("requested".into());
+    app.trace_namespace = Some("requested".into());
     assert!(ns_header_text(&app, 100).contains("ns:<cluster>"));
 }
 
@@ -9611,4 +9612,402 @@ fn upgrade_info_on_a_header_is_not_applicable() {
         upgrade_info(&nodes[1], &app.revisions).state,
         UpgradeState::Available
     );
+}
+
+fn overview_root(
+    name: &str,
+    kind: &str,
+    namespace: Option<&str>,
+    revision: &str,
+) -> crate::model::TraceNode {
+    let namespace =
+        namespace.map_or_else(String::new, |value| format!(r#","namespace":"{value}""#));
+    serde_json::from_str(&format!(
+        r#"{{"object":{{"apiVersion":"example.io/v1","kind":"{kind}","metadata":{{"name":"{name}","uid":"{name}-uid"{namespace}}},"spec":{}}}}}"#,
+        manual_ref(revision)
+    ))
+    .unwrap()
+}
+
+fn overview_load(names: &[(&str, &str, &str)]) -> OverviewLoad {
+    let roots = names
+        .iter()
+        .map(|(name, kind, revision)| overview_root(name, kind, Some("apps"), revision))
+        .collect();
+    OverviewLoad {
+        snapshot: Snapshot::project_forest(roots).unwrap(),
+        type_count: 2,
+        total: names.len(),
+        skipped: Vec::new(),
+    }
+}
+
+/// Overview screen with XDb `old` (upgradable), `new` (current) and XApp `other` (upgradable).
+fn overview_app() -> App {
+    let mut app = app();
+    let cli = Cli::parse_from(["xpdelve"]);
+    app = App::new_overview(
+        app.config.clone(),
+        config::default_path(),
+        &cli,
+        app.theme.clone(),
+    );
+    app.config.trace.program = "/bin/sh".into();
+    app.overview.as_mut().unwrap().generation = 1;
+    let generation = 1;
+    app.apply_overview(
+        generation,
+        Ok(overview_load(&[
+            ("old", "XDb", "db-1"),
+            ("new", "XDb", "db-3"),
+            ("other", "XApp", "db-1"),
+        ])),
+    );
+    app.revisions = RevisionDiscovery::loaded(upgrade::RevisionIndex::new(vec![
+        revision("db-1", "db", 1, "XDb"),
+        revision("db-3", "db", 3, "XDb"),
+        revision("db-2", "db", 2, "XApp"),
+    ]));
+    app
+}
+
+fn select_named(app: &mut App, name: &str) {
+    let position = app
+        .visible_shared()
+        .iter()
+        .position(|index| app.snapshot.as_ref().unwrap().nodes[*index].identity.name == name)
+        .unwrap();
+    app.set_selection(position);
+}
+
+#[test]
+fn bare_launch_selects_the_mode() {
+    assert_eq!(Mode::select(None, true), Some(Mode::Overview));
+    assert_eq!(Mode::select(None, false), None);
+    assert_eq!(
+        Mode::select(Some("Bucket/x".into()), false),
+        Some(Mode::Trace("Bucket/x".into()))
+    );
+}
+
+#[test]
+fn overview_screen_titles_itself_and_prints_headers_without_a_slash() {
+    let app = overview_app();
+    assert_eq!(app.screen, Screen::Overview);
+    assert_eq!(app.selected_node().unwrap().role, NodeRole::Header);
+    let rendered = render_to_string(&app, 120, 16);
+    assert!(rendered.contains("Overview"), "{rendered}");
+    assert!(rendered.contains("XApp.example.io |"), "{rendered}");
+    assert!(!rendered.contains("XApp.example.io/ |"), "{rendered}");
+    assert!(!rendered.contains("ns:"), "{rendered}");
+}
+
+#[test]
+fn a_stash_round_trip_restores_the_overview_view_exactly() {
+    let mut app = overview_app();
+    select_named(&mut app, "new");
+    key(&mut app, KeyCode::Char(' '));
+    select_named(&mut app, "old");
+    app.filter = "o".into();
+    app.find = "ol".into();
+    app.health_filter = HealthFilter::Healthy;
+    app.collapsed
+        .insert(app.snapshot.as_ref().unwrap().nodes[0].identity.clone());
+    app.resource_scroll = 1;
+    app.resource_horizontal_scroll = 4;
+    app.status = "overview status".into();
+    app.paused = true;
+    let snapshot = app.snapshot.clone().unwrap();
+    let identity = app.selection.identity.clone();
+    let visible_index = app.selection.visible_index;
+    let marked = app.marked.clone();
+    let collapsed = app.collapsed.clone();
+
+    app.enter_trace("XDb.example.io/old".into(), Some("apps".into()));
+    assert_eq!(app.screen, Screen::Trace);
+    assert!(app.snapshot.is_none());
+    assert!(app.marked.is_empty() && app.filter.is_empty() && app.collapsed.is_empty());
+    assert!(!app.paused && app.status.is_empty());
+    assert_eq!(app.resource, "XDb.example.io/old");
+    assert_eq!(app.trace_namespace.as_deref(), Some("apps"));
+
+    assert!(matches!(app.return_to_overview(), UiAction::LeaveTrace));
+    assert_eq!(app.screen, Screen::Overview);
+    assert!(Arc::ptr_eq(app.snapshot.as_ref().unwrap(), &snapshot));
+    assert_eq!(app.selection.identity, identity);
+    assert_eq!(app.selection.visible_index, visible_index);
+    assert_eq!(app.marked, marked);
+    assert_eq!(app.collapsed, collapsed);
+    assert_eq!((app.filter.as_str(), app.find.as_str()), ("o", "ol"));
+    assert_eq!(app.health_filter, HealthFilter::Healthy);
+    assert_eq!(
+        (app.resource_scroll, app.resource_horizontal_scroll),
+        (1, 4)
+    );
+    assert_eq!(app.status, "overview status");
+    assert!(app.paused);
+}
+
+#[test]
+fn apply_overview_drops_stale_generations_and_keeps_the_snapshot_on_error() {
+    let mut app = overview_app();
+    let generation = app.overview.as_ref().unwrap().generation;
+    let before = app.snapshot.clone().unwrap();
+
+    app.overview.as_mut().unwrap().in_flight = true;
+    app.apply_overview(generation - 1, Err("old".into()));
+    assert!(!app.overview.as_ref().unwrap().in_flight);
+    assert!(!app.trace_failed && app.status.is_empty());
+
+    app.apply_overview(generation, Err("boom".into()));
+    assert!(app.trace_failed);
+    assert_eq!(app.status, "boom");
+    assert!(Arc::ptr_eq(app.snapshot.as_ref().unwrap(), &before));
+    assert_eq!(sync_indicator(&app).unwrap().1, "stale");
+
+    app.apply_overview(generation, Ok(overview_load(&[("old", "XDb", "db-1")])));
+    assert!(!app.trace_failed);
+    assert!(app.status.is_empty());
+}
+
+#[test]
+fn apply_overview_reconciles_selection_and_marks_by_identity() {
+    let mut app = overview_app();
+    select_named(&mut app, "new");
+    key(&mut app, KeyCode::Char(' '));
+    select_named(&mut app, "old");
+    key(&mut app, KeyCode::Char(' '));
+    assert_eq!(app.marked.len(), 2);
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.apply_overview(
+        generation,
+        Ok(overview_load(&[
+            ("other", "XApp", "db-1"),
+            ("old", "XDb", "db-1"),
+        ])),
+    );
+    assert_eq!(app.marked.len(), 1);
+    assert!(app.marked.keys().all(|identity| identity.name == "old"));
+    assert_eq!(app.selected_node().unwrap().identity.name, "old");
+
+    let mut skipped = overview_load(&[("old", "XDb", "db-1")]);
+    skipped.skipped = vec![crate::overview::SkippedType {
+        kind: "Gone".into(),
+        group: "example.io".into(),
+        reason: "forbidden".into(),
+    }];
+    app.apply_overview(generation, Ok(skipped));
+    assert_eq!(app.status, "1 of 2 types skipped: forbidden");
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn overview_refresh_coalesces_and_waits_for_kubernetes() {
+    let mut app = overview_app();
+    assert!(app.begin_overview_refresh().is_none());
+    assert!(app.loading && app.overview_refresh_due());
+    let overview = app.overview.as_mut().unwrap();
+    overview.in_flight = true;
+    overview.pending = false;
+    assert!(app.begin_overview_refresh().is_none());
+    assert!(!app.overview_refresh_due());
+    let generation = app.overview.as_ref().unwrap().generation;
+    app.apply_overview(generation, Err("x".into()));
+    assert!(app.overview_refresh_due());
+}
+
+#[test]
+fn entering_a_trace_discards_the_in_flight_overview_load() {
+    let mut app = overview_app();
+    app.overview.as_mut().unwrap().in_flight = true;
+    let generation = app.overview.as_ref().unwrap().generation;
+    select_named(&mut app, "old");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.screen, Screen::Trace);
+    app.apply_overview(generation, Ok(overview_load(&[("old", "XDb", "db-1")])));
+    assert!(app.snapshot.is_none());
+    assert!(!app.overview.as_ref().unwrap().in_flight);
+}
+
+#[test]
+fn auto_refresh_predicates_follow_the_active_screen() {
+    let mut overview = overview_app();
+    overview.loading = false;
+    assert!(overview.overview_auto_refresh_enabled());
+    assert!(!overview.auto_refresh_enabled());
+    overview.loading = true;
+    assert!(!overview.overview_auto_refresh_enabled());
+    overview.loading = false;
+    overview.paused = true;
+    assert!(!overview.overview_auto_refresh_enabled());
+    overview.paused = false;
+    overview.cli.no_watch = true;
+    assert!(!overview.overview_auto_refresh_enabled());
+    overview.cli.no_watch = false;
+    select_named(&mut overview, "old");
+    key(&mut overview, KeyCode::Enter);
+    assert!(!overview.overview_auto_refresh_enabled());
+    assert!(overview.auto_refresh_enabled());
+
+    let direct = app();
+    assert!(direct.auto_refresh_enabled());
+    assert!(!direct.overview_auto_refresh_enabled());
+}
+
+#[test]
+fn p_capital_pauses_the_overview_screen_only() {
+    let mut app = overview_app();
+    key(&mut app, KeyCode::Char('P'));
+    assert!(app.paused);
+    select_named(&mut app, "old");
+    key(&mut app, KeyCode::Enter);
+    assert!(!app.paused);
+    key(&mut app, KeyCode::Esc);
+    assert!(app.paused);
+}
+
+#[test]
+fn enter_on_a_header_does_nothing_and_on_a_resource_opens_its_trace() {
+    let mut app = overview_app();
+    assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
+    assert_eq!(app.screen, Screen::Overview);
+
+    select_named(&mut app, "old");
+    assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::Refresh));
+    assert_eq!(app.screen, Screen::Trace);
+    assert_eq!(app.resource, "XDb.example.io/old");
+    assert_eq!(app.trace_namespace.as_deref(), Some("apps"));
+    assert!(!app.resource_missing && !app.refresh_pending && !app.trace_failed);
+}
+
+#[test]
+fn drill_in_without_the_trace_executable_reports_and_stays() {
+    let mut app = overview_app();
+    app.config.trace.program = "definitely-not-a-crossplane-binary".into();
+    select_named(&mut app, "old");
+    assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::None));
+    assert_eq!(app.screen, Screen::Overview);
+    assert!(
+        app.status.contains("was not found in PATH"),
+        "{}",
+        app.status
+    );
+}
+
+#[test]
+fn esc_in_a_overview_trace_clears_before_it_returns() {
+    let mut app = overview_app();
+    select_named(&mut app, "old");
+    key(&mut app, KeyCode::Enter);
+    app.apply_snapshot(
+        Snapshot::parse(
+            br#"{"object":{"apiVersion":"v1","kind":"Root","metadata":{"name":"root"}},"children":[{"object":{"apiVersion":"v1","kind":"Child","metadata":{"name":"child"}}}]}"#,
+        )
+        .unwrap(),
+    );
+    app.modal = Some(Modal::error("Oops", "details"));
+    key(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    assert_eq!(app.screen, Screen::Trace);
+
+    app.marked.insert(root_identity(), None);
+    key(&mut app, KeyCode::Esc);
+    assert!(app.marked.is_empty());
+    assert_eq!(app.screen, Screen::Trace);
+
+    app.filter = "child".into();
+    key(&mut app, KeyCode::Esc);
+    assert!(app.filter.is_empty());
+    assert_eq!(app.screen, Screen::Trace);
+
+    assert!(matches!(key(&mut app, KeyCode::Esc), UiAction::LeaveTrace));
+    assert_eq!(app.screen, Screen::Overview);
+    assert!(app.snapshot.as_ref().unwrap().nodes.len() > 2);
+}
+
+#[test]
+fn esc_in_a_directly_launched_trace_stays_in_the_trace() {
+    let mut app = app();
+    assert!(matches!(key(&mut app, KeyCode::Esc), UiAction::None));
+    assert_eq!(app.screen, Screen::Trace);
+    assert!(app.snapshot.is_some());
+}
+
+#[test]
+fn overview_upgrade_review_skips_rows_without_an_upgrade() {
+    let mut app = overview_app();
+    for name in ["old", "new"] {
+        select_named(&mut app, name);
+        key(&mut app, KeyCode::Char(' '));
+    }
+    key(&mut app, KeyCode::Char('u'));
+    let Some(Modal::UpgradeReview { plans, skipped }) = &app.modal else {
+        panic!("expected review");
+    };
+    assert_eq!((plans.len(), *skipped), (1, 1));
+    assert!(!app.upgrade_view);
+    assert!(render_to_string(&app, 120, 24).contains("1 selected without an available upgrade"));
+    assert!(matches!(
+        key(&mut app, KeyCode::Enter),
+        UiAction::UpgradeRevisions(_)
+    ));
+
+    app.marked.clear();
+    select_named(&mut app, "new");
+    key(&mut app, KeyCode::Char('u'));
+    assert!(app.modal.is_none());
+    assert!(app.status.contains("No revision upgrades"));
+}
+
+#[test]
+fn overview_a_marks_only_visible_upgradable_rows() {
+    let mut app = overview_app();
+    key(&mut app, KeyCode::Char('a'));
+    let mut names: Vec<_> = app.marked.keys().map(|id| id.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["old", "other"]);
+    assert!(app.upgrade_marked.is_empty());
+
+    app.marked.clear();
+    app.filter = "oth".into();
+    app.set_selection(0);
+    key(&mut app, KeyCode::Char('a'));
+    assert_eq!(app.marked.len(), 1);
+    assert!(app.marked.keys().all(|id| id.name == "other"));
+}
+
+#[test]
+fn overview_p_toggles_pause_on_marked_rows_and_read_only_blocks_it() {
+    let mut app = overview_app();
+    key(&mut app, KeyCode::Char('a'));
+    let UiAction::SetPaused(targets, true) = key(&mut app, KeyCode::Char('p')) else {
+        panic!("expected pause");
+    };
+    assert_eq!(targets.len(), 2);
+
+    app.config.read_only = true;
+    assert!(matches!(key(&mut app, KeyCode::Char('p')), UiAction::None));
+    assert!(app.status.contains("read-only"));
+    key(&mut app, KeyCode::Char('u'));
+    assert!(app.modal.is_none());
+    assert!(app.status.contains("read-only"));
+}
+
+#[test]
+fn overview_does_not_offer_delete_finalizers_or_edit() {
+    let mut app = overview_app();
+    select_named(&mut app, "old");
+    for event in [
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+    ] {
+        app.status.clear();
+        assert!(matches!(
+            app.handle_key(event, DEFAULT_AREA),
+            UiAction::None
+        ));
+        assert_eq!(app.status, screen::OVERVIEW_UNAVAILABLE, "{event:?}");
+        assert!(app.modal.is_none());
+    }
 }
