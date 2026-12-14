@@ -580,7 +580,8 @@ impl App {
                 | Modal::SkinPicker { .. }
                 | Modal::HealthPicker { .. }
                 | Modal::ExcludePicker { .. }
-                | Modal::ContextPicker { .. },
+                | Modal::ContextPicker { .. }
+                | Modal::ScopePicker { .. },
             ) => false,
             None => {
                 self.mode == InputMode::Help
@@ -795,6 +796,64 @@ impl App {
                         }
                     }
                 }
+            }
+            Modal::ScopePicker {
+                groups,
+                loaded: _,
+                selection,
+                filter,
+                cursor,
+                scroll,
+            } => {
+                let rows = scope_picker::rows(groups, selection, filter);
+                let viewport = scope_picker_viewport(terminal_area, rows.len());
+                let last = rows.len().saturating_sub(1);
+                match (key.code, key.modifiers) {
+                    (KeyCode::Esc, _) => {
+                        self.modal = None;
+                        return UiAction::None;
+                    }
+                    (KeyCode::Enter, _) => {
+                        let applied = selection.applied(rows.get(*cursor), groups);
+                        self.modal = None;
+                        return match applied {
+                            Ok(scope) => self.apply_scope(scope),
+                            Err(error) => {
+                                self.status = text::sanitize(&format!("Invalid scope: {error}"));
+                                UiAction::None
+                            }
+                        };
+                    }
+                    (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::CONTROL) => {
+                        *cursor = cursor.saturating_sub(1);
+                    }
+                    (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
+                        *cursor = (*cursor + 1).min(last);
+                    }
+                    (KeyCode::PageUp, _) => *cursor = cursor.saturating_sub(viewport),
+                    (KeyCode::PageDown, _) => *cursor = (*cursor + viewport).min(last),
+                    (KeyCode::Char(' '), KeyModifiers::NONE) => {
+                        if let Some(row) = rows.get(*cursor).cloned() {
+                            selection.toggle(&row, groups);
+                        }
+                    }
+                    (KeyCode::Backspace, _) => {
+                        filter.pop();
+                        *cursor = 0;
+                    }
+                    (KeyCode::Char(character), modifiers)
+                        if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
+                        filter.push(character);
+                        *cursor = 0;
+                    }
+                    _ => {}
+                }
+                let shown = scope_picker::rows(groups, selection, filter).len();
+                *cursor = (*cursor).min(shown.saturating_sub(1));
+                *scroll = Scroller::with_offset(*scroll, shown.saturating_sub(viewport))
+                    .ensure_visible(*cursor, viewport)
+                    .offset();
             }
             Modal::ContextPicker {
                 entries,

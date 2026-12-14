@@ -876,9 +876,15 @@ async fn load_overview(kubernetes: &Kubernetes, scope: Scope) -> Result<Overview
     )
     .await?;
     let type_count = discovery.xr_types.len();
+    let scope_types = discovery
+        .xr_types
+        .iter()
+        .filter(|xr_type| scope.includes(&xr_type.group))
+        .count();
     let xrs = crate::overview::xr_fetch_or_timeout(
         kubernetes.list_xrs(&discovery.xr_types, deadline).await,
     )?;
+    let groups = crate::overview::group_summaries(&discovery.xr_types, &xrs.objects);
     let (kinds, unresolved) =
         crate::overview::managed_kinds(&xrs.objects, &discovery.xr_types, &discovery.catalog);
     let managed = kubernetes
@@ -895,6 +901,8 @@ async fn load_overview(kubernetes: &Kubernetes, scope: Scope) -> Result<Overview
             .map(|snapshot| OverviewLoad {
                 snapshot,
                 type_count,
+                scope_types,
+                groups,
                 listed,
                 total,
                 skipped,

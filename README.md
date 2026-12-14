@@ -81,7 +81,7 @@ xattr -d com.apple.quarantine ~/.local/bin/xpdelve
 ```console
 xpdelve
 xpdelve --context development
-xpdelve --api-group example.org
+xpdelve --scope example.org
 xpdelve ObjectStorage/example
 xpdelve --namespace default ObjectStorage example
 xpdelve --context development ObjectStorage/example
@@ -111,7 +111,7 @@ By default, configuration is read from `$XDG_CONFIG_HOME/xpdelve/config.toml`, o
 | `--no-watch` | Start with automatic refresh disabled |
 | `--watch-interval SECONDS` | Set the automatic refresh interval |
 | `--cmd COMMAND` | Override the trace command prefix without invoking a shell |
-| `--api-group GROUP` | Limit the overview to an API group; repeat it or separate groups with commas (`*.suffix` selects descendant groups) |
+| `--scope API-GROUP` | Limit the overview to these API groups and their subgroups; repeat it or separate groups with commas (`*` means no limit) |
 
 Run `xpdelve --help` for the complete CLI reference. Shell completions can be
 generated with `xpdelve completion SHELL`.
@@ -146,19 +146,20 @@ for the full guide.
 
 #### Overview scope
 
-By default the overview shows every API group. Limit the roots with `--api-group`
+By default the overview shows every API group. Limit the roots with `--scope`
 or the configuration file:
 
 ```console
-xpdelve --api-group example.org --api-group '*.platform.example.org'
+xpdelve --scope example.org --scope platform.example.org
 ```
 
 ```toml
 [overview]
-api_groups = ["example.org", "*.platform.example.org"]
+scope = ["example.org", "platform.example.org"]
 ```
 
-`*.suffix` selects groups that end in `.suffix`, not `suffix` itself. The flag
+Each entry matches the group and all of its subgroups, so `example.org` also covers
+`team.example.org` but not `notexample.org`. `*` means no limit. The flag
 replaces the configured list, and it is an error with a resource or a utility
 command. Nested XRs from other groups still appear under an included root. See
 [overview configuration](docs/configuration.md#overview).
@@ -273,6 +274,7 @@ Type these after `:`. Details are in [Command palette, filtering, and exclusion]
 | `:health` | Filter resources by health status |
 | `:upgradable` | Overview: toggle the upgrades-available-only filter (same as `v`) |
 | `:ctx` | Overview: switch to another kubeconfig context (type to filter, `Enter` to switch) |
+| `:scope` | Overview: choose which API groups (and their subgroups) the overview shows (type to filter, `Space` toggles, `Enter` applies) |
 | `:skin` | Open the theme picker |
 | `:reload` | Reload the active configuration file |
 | `:quit` | Close xpdelve |

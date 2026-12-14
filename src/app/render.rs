@@ -9,6 +9,7 @@ use super::footer::{
 };
 use super::inspector::{HeaderRow, InspectorHeader, inspector_header};
 use super::panel::{overview_panel_row_count, render_overview_panel};
+use super::scope_picker::ScopeRow;
 use super::selection::*;
 use super::state::chosen_finalizers;
 use super::upgrade::{UpgradeInfo, UpgradeInfos};
@@ -112,6 +113,12 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
             Modal::HealthPicker { .. } => centered(area, 58, 5),
             Modal::ExcludePicker { kinds, .. } => exclude_picker_area(area, kinds.len()),
             Modal::ContextPicker { entries, .. } => context_picker_area(area, entries.len()),
+            Modal::ScopePicker {
+                groups,
+                selection,
+                filter,
+                ..
+            } => scope_picker_area(area, scope_picker::rows(groups, selection, filter).len()),
         };
         render_modal(frame, modal_area, modal, &app.theme, app.config.ui.ascii);
     }
@@ -400,7 +407,9 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
         lines.push(Line::styled(content, style));
     }
     if visible.is_empty() {
-        let message = if let Some(message) = app.upgradable_empty_message() {
+        let message = if app.scope_matches_nothing() {
+            "No API groups match the scope; use :scope to change it".to_owned()
+        } else if let Some(message) = app.upgradable_empty_message() {
             message.to_owned()
         } else if app.health_filter == HealthFilter::All {
             "No resources match the active filters".to_owned()
@@ -1004,6 +1013,15 @@ fn build_rendered_tree(
     let marks = app.active_marks();
     let checkbox_width = if marks.is_empty() { 0 } else { CHECKBOX_WIDTH };
     let ascii = app.config.ui.ascii;
+    // While a filter ignores collapse state, a row whose children are shown reads as expanded.
+    let parents_with_visible_children: HashSet<usize> = if app.collapse_applies() {
+        HashSet::new()
+    } else {
+        visible
+            .iter()
+            .filter_map(|index| snapshot.nodes[*index].parent)
+            .collect()
+    };
     let mut lines = Vec::with_capacity(viewport + 1);
     let mut guides = Vec::with_capacity(viewport);
     let mut label_widths = Vec::with_capacity(viewport);
@@ -1015,7 +1033,8 @@ fn build_rendered_tree(
             node,
             ascii,
             show_tree_prefix,
-            app.collapsed.contains(&node.identity),
+            !parents_with_visible_children.contains(index)
+                && app.collapsed.contains(&node.identity),
         );
         let row = plan.row(
             node,
@@ -2190,6 +2209,7 @@ pub(super) fn palette_list_item<'a>(entry: &'a PaletteEntry, theme: &Theme) -> L
         | PaletteAction::OpenExcludePicker
         | PaletteAction::OpenHealthPicker
         | PaletteAction::SwitchContext
+        | PaletteAction::ChangeScope
         | PaletteAction::ToggleUpgradable
         | PaletteAction::OpenSkinPicker
         | PaletteAction::OpenUpgradeView
@@ -2256,6 +2276,22 @@ pub(super) fn context_picker_viewport(area: Rect, entry_count: usize) -> usize {
             .saturating_sub(4),
     )
     .max(1)
+}
+
+pub(super) fn scope_picker_area(area: Rect, row_count: usize) -> Rect {
+    centered(
+        area,
+        76,
+        u16::try_from(row_count)
+            .unwrap_or(u16::MAX)
+            .saturating_add(5)
+            .clamp(9, 22),
+    )
+}
+
+/// Rows that fit: the box less its borders, the filter line, the preview, and the hint line.
+pub(super) fn scope_picker_viewport(area: Rect, row_count: usize) -> usize {
+    usize::from(scope_picker_area(area, row_count).height.saturating_sub(5)).max(1)
 }
 
 pub(super) fn render_status(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
@@ -3199,6 +3235,115 @@ pub(super) fn render_modal(
                 .highlight_symbol("● ")
                 .highlight_style(theme.selected_row());
             frame.render_stateful_widget(list, area, &mut state);
+        }
+        Modal::ScopePicker {
+            groups,
+            loaded,
+            selection,
+            filter,
+            cursor,
+            scroll,
+        } => {
+            let block = bordered_block(" Scope ", theme);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            let regions = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(" filter: ", theme.subtle()),
+                    Span::raw(text::sanitize(filter).to_string()),
+                    Span::styled(if ascii { "_" } else { "▏" }, theme.subtle()),
+                ])),
+                regions[0],
+            );
+            let rows = scope_picker::rows(groups, selection, filter);
+            let viewport = usize::from(regions[1].height);
+            let end = scroll.saturating_add(viewport).min(rows.len());
+            let name_width = groups
+                .iter()
+                .map(|summary| summary.group.width())
+                .max()
+                .unwrap_or(0);
+            let mut items = rows[(*scroll).min(end)..end]
+                .iter()
+                .map(|row| {
+                    let checked = selection.checked(row, groups);
+                    let boxed = Span::styled(
+                        if checked { " [x] " } else { " [ ] " },
+                        if checked {
+                            theme.fg(theme.palette.green())
+                        } else {
+                            theme.subtle()
+                        },
+                    );
+                    ListItem::new(match row {
+                        ScopeRow::All => {
+                            Line::from(vec![boxed, Span::raw("All groups (no limit)")])
+                        }
+                        ScopeRow::Manual(text_value) => Line::from(vec![
+                            boxed,
+                            Span::raw(format!(
+                                "+ use \"{}\" (and subgroups)",
+                                text::sanitize(text_value)
+                            )),
+                        ]),
+                        ScopeRow::Entry(entry) => Line::from(vec![
+                            boxed,
+                            Span::raw(format!("{} (and subgroups)", text::sanitize(entry))),
+                        ]),
+                        ScopeRow::Group(index) => {
+                            let summary = &groups[*index];
+                            Line::from(vec![
+                                boxed,
+                                Span::raw(pad_or_truncate(
+                                    &text::sanitize(&summary.group),
+                                    name_width,
+                                )),
+                                Span::styled(
+                                    format!("  {} types · {} XRs", summary.types, summary.xrs),
+                                    theme.subtle(),
+                                ),
+                            ])
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !loaded && *scroll == 0 {
+                items.insert(
+                    1.min(items.len()),
+                    ListItem::new(Line::styled("     Loading API groups...", theme.subtle())),
+                );
+            }
+            let mut state = ListState::default();
+            if !rows.is_empty() {
+                let offset = usize::from(!loaded && *scroll == 0 && *cursor >= 1);
+                state.select(Some(cursor.saturating_sub(*scroll) + offset));
+            }
+            frame.render_stateful_widget(
+                List::new(items).highlight_style(theme.selected_row()),
+                regions[1],
+                &mut state,
+            );
+            let (count, types) = selection.preview(groups);
+            frame.render_widget(
+                Paragraph::new(format!(" {count} groups selected · {types} XR types"))
+                    .style(theme.subtle()),
+                regions[2],
+            );
+            frame.render_widget(
+                Paragraph::new(hint_line(
+                    " type:filter  Space:toggle  Enter:apply  Esc:cancel",
+                    theme,
+                ))
+                .style(theme.subtle()),
+                regions[3],
+            );
         }
         Modal::ContextPicker {
             entries,

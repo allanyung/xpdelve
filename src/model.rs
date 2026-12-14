@@ -72,6 +72,13 @@ pub enum HealthFilter {
     Healthy,
 }
 
+/// Whether collapsed rows hide their children. A text, health, or upgradable filter keeps
+/// matches with their ancestors and ignores collapse state, so then it does not. The kind
+/// filter does not count.
+pub fn collapse_applies(text_filter: bool, health: HealthFilter, upgradable: bool) -> bool {
+    !text_filter && health == HealthFilter::All && !upgradable
+}
+
 impl HealthFilter {
     pub fn matches(self, health: Health) -> bool {
         match self {
@@ -320,7 +327,7 @@ impl Snapshot {
         // Like the health filter, an upgrade predicate keeps matching nodes and their
         // ancestors. `upgradable[index]` says whether node `index` is a direct match.
         let retaining = health_filtering || upgradable.is_some();
-        let filtering = query.is_some() || retaining;
+        let filtering = !collapse_applies(query.is_some(), health, upgradable.is_some());
         let kind_matches =
             |node: &ProjectedNode| kind.is_none_or(|kind| &node.resource_kind == kind);
 

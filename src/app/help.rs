@@ -155,6 +155,7 @@ const HELP: &[HelpEntry] = &[
     entry(ALL, "  :exclude          exclude resource kinds"),
     entry(ALL, "  :health           filter by resource health"),
     entry(OVERVIEW, "  :ctx              switch kube context"),
+    entry(OVERVIEW, "  :scope            change the API group scope"),
     entry(
         OVERVIEW | UPGRADE,
         "  :upgradable       toggle upgradable filter (v)",

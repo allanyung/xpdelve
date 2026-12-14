@@ -21,9 +21,13 @@ The canonical trace invocation is `xpdelve Kind/name`. `xpdelve Kind name` and
 no static stdin or file mode. Reserved commands are `version`, `info`, and
 `completion`.
 
-`--api-group` and `[overview] api_groups` limit the roots the overview shows. The
-flag is an error together with a resource or a reserved command. Entries are
-validated at startup, not when the overview first loads.
+`--scope` and `[overview] scope` limit the roots the overview shows to the given API
+groups and their subgroups: every entry is a suffix match on a dot boundary. The flag is
+an error together with a resource or a reserved command. `Scope::parse` in
+`src/overview.rs` is the one place that validates and lowercases entries for both, at
+startup, not when the overview first loads. A single `*` means no limit. `:scope` changes the session scope from a picker built from
+`GroupSummary` rows (every XR group with its type and XR counts) that each load stores;
+applying it cancels the running load and bumps the generation, as a context switch does.
 
 The default source is `crossplane resource trace -o json`. A legacy `--cmd`
 string is parsed as shell words but never run through a shell. Structured
@@ -304,7 +308,9 @@ through it and listed the same way, filtered by the label
 `crossplane.io/composite`. On the cluster used to design this, the selected lists
 held exactly the objects that XRs reference, with about 70% of the objects, and a full
 refresh took about two seconds and about 45 MB more resident memory. A referenced
-kind missing from the catalog, such as a core group kind, is skipped. Discovery
+kind missing from the catalog is skipped and reported. Core group kinds such as `Secret`
+are never listed, on purpose, since that would pull every Secret into memory, and they are
+not reported as skipped. Discovery
 and listing are read-only, so they run under `--readonly`.
 
 Kube-rs discovery resolves dynamic resources. Native APIs provide live YAML,

@@ -254,6 +254,7 @@ impl App {
             PaletteAction::OpenHealthPicker,
         );
         maybe_add_command(&mut entries, query, "ctx", PaletteAction::SwitchContext);
+        maybe_add_command(&mut entries, query, "scope", PaletteAction::ChangeScope);
         maybe_add_command(
             &mut entries,
             query,
@@ -331,6 +332,43 @@ impl App {
                 .then_with(|| left.group.to_lowercase().cmp(&right.group.to_lowercase()))
         });
         kinds
+    }
+
+    /// Opens the scope picker on the overview. It starts from the session's current scope
+    /// and shows `Loading API groups...` until the first load has delivered the groups.
+    pub(super) fn open_scope_picker(&mut self) {
+        if self.screen != Screen::Overview {
+            self.status = "Change the scope from the overview".into();
+            return;
+        }
+        let Some(overview) = &self.overview else {
+            return;
+        };
+        self.modal = Some(Modal::ScopePicker {
+            groups: overview.groups.clone(),
+            loaded: overview.groups_loaded,
+            selection: scope_picker::ScopeSelection::from_scope(&overview.scope),
+            filter: String::new(),
+            cursor: 0,
+            scroll: 0,
+        });
+    }
+
+    /// Makes `scope` the session's scope and starts a load for it. The load running for the
+    /// old scope is cancelled and its result goes stale, so the next load uses the new one.
+    /// The previous snapshot stays on screen until that load lands, and nothing is saved.
+    pub(super) fn apply_scope(&mut self, scope: crate::overview::Scope) -> UiAction {
+        let Some(overview) = self.overview.as_mut() else {
+            return UiAction::None;
+        };
+        let text = if scope.is_unlimited() {
+            "all groups".to_owned()
+        } else {
+            scope.groups.join(", ")
+        };
+        overview.restart_for_scope(scope);
+        self.status = text::sanitize(&format!("Scope: {text}"));
+        UiAction::Refresh
     }
 
     /// Opens the context picker on the overview, or says why it cannot open.
@@ -423,6 +461,11 @@ impl App {
                     .position(|filter| *filter == self.health_filter)
                     .unwrap_or_default();
                 self.modal = Some(Modal::HealthPicker { selected });
+                return UiAction::None;
+            }
+            PaletteAction::ChangeScope => {
+                self.leave_prompt();
+                self.open_scope_picker();
                 return UiAction::None;
             }
             PaletteAction::SwitchContext => {
@@ -1074,7 +1117,18 @@ impl App {
         }
     }
 
+    /// Whether collapsed rows hide their children right now, by the same rule as
+    /// `visible_shared`.
+    pub(super) fn collapse_applies(&self) -> bool {
+        crate::model::collapse_applies(
+            !self.filter.trim().is_empty(),
+            self.health_filter,
+            self.upgradable_only,
+        )
+    }
+
     pub(super) fn expand_or_child(&mut self) {
+        let applies = self.collapse_applies();
         let visible = self.visible_shared();
         let Some(snapshot) = &self.snapshot else {
             return;
@@ -1086,7 +1140,7 @@ impl App {
         if node.child_count == 0 {
             return;
         }
-        if self.collapsed.remove(&node.identity) {
+        if applies && self.collapsed.remove(&node.identity) {
             return;
         }
         if let Some(position) = visible
@@ -1097,7 +1151,10 @@ impl App {
         }
     }
 
+    /// While a filter ignores collapse state a row cannot be collapsed, so Left only moves to
+    /// the parent and Right only to the first visible child, leaving hidden state alone.
     pub(super) fn collapse_or_parent(&mut self) {
+        let applies = self.collapse_applies();
         let Some(snapshot) = &self.snapshot else {
             return;
         };
@@ -1106,7 +1163,7 @@ impl App {
             return;
         };
         let node = &snapshot.nodes[index];
-        if node.child_count > 0 && !self.collapsed.contains(&node.identity) {
+        if applies && node.child_count > 0 && !self.collapsed.contains(&node.identity) {
             self.collapsed.insert(node.identity.clone());
             return;
         }

@@ -113,6 +113,7 @@ Write actions are hidden by `--readonly`.
 | `:health` | Filter by health |
 | `:upgradable` | Overview: toggle the upgrades-available-only filter |
 | `:ctx` | Overview: switch kube context |
+| `:scope` | Overview: change the API group scope |
 | `:composition` | Inspect the Composition |
 | `:xrd` | Inspect the XRD |
 | `:upgrade` | Open the revision upgrade view (trace only) |
@@ -160,6 +161,11 @@ In the overview, `[` and `]` step through [expansion levels](#expansion-levels) 
 keep the highlighted resource, or its nearest visible parent. In a trace `[` selects
 the first row and `]` expands everything. With a text, health, or upgradable filter
 active, collapse state is ignored, so matches stay visible.
+
+While a text, health, or upgradable filter is active, collapse state is ignored, so a
+row whose children are shown reads as expanded (`▾`), and Left and Right only move to
+the parent or the first visible child without changing which rows are collapsed. The
+kind filter keeps collapse state.
 
 Enter and Space never expand or collapse a row. Use Left/Right or `[`/`]` to
 control expansion. Space toggles a bulk-action mark on the main screen; Enter and
@@ -466,8 +472,8 @@ The overview then refreshes once.
 
 ### Refresh
 
-The overview reads `[overview] api_groups` and `--api-group` once at startup, so `:reload`
-does not change the scope of a running overview.
+The overview reads `[overview] scope` and `--scope` once at startup, so `:reload`
+does not re-read the scope.
 
 The overview refreshes every 30 seconds, one load at a time. If a load fails, the
 previous list stays on screen and the status line shows the error. A load gives up after 25 seconds,
@@ -489,7 +495,8 @@ Crossplane puts on composed resources. Each refresh therefore reads every
 referenced managed resource kind. On a large cluster that is a few seconds of
 list calls and tens of megabytes. A kind that cannot be listed, for example because
 RBAC denies it, is skipped, and so is a referenced kind the cluster does not
-serve or a core group kind such as `Secret`. The status line reports
+serve. Core group kinds such as `Secret` are deliberately never listed and are not
+reported. The status line reports
 `N of M types skipped` with the first reason.
 
 ### Overview footer
@@ -506,6 +513,35 @@ the dim `│` and the first is `Enter:details`. It is active when the highlighte
 has problem details and dimmed on a header or a row without them.
 `i/I:inspect` and `h/l:scroll` behave as in the [main view](#footer-hints), and
 the slots are dropped below 92 columns.
+
+### Changing the scope
+
+`:scope` opens a checklist of the API groups that have composite resources on the
+cluster, with the XR type and XR counts of each, whatever the current scope. It lists
+the groups from the last load, or says `Loading API groups...` until the first load
+lands. The first row, `All groups (no limit)`, is checked when the scope is unlimited.
+Otherwise the groups the current scope covers are checked. Every scope entry also
+covers its subgroups, so checking `databricks.azure.dai.nn.nl` includes
+`allan.databricks.azure.dai.nn.nl`.
+
+| Key | Action |
+| --- | --- |
+| Type | Filter the groups by a case-insensitive substring |
+| `Backspace` | Delete a filter character |
+| `Up`, `Down`, `Ctrl+K`, `Ctrl+J`, `PageUp`, `PageDown` | Move |
+| `Space` | Check or uncheck the highlighted row. Checking a group clears `All groups`, and `All groups` clears the others |
+| `Enter` | Apply. With nothing checked, the highlighted row alone |
+| `Esc` | Cancel |
+
+While the filter text is a valid scope entry that is not already a group, a row
+`+ use "<text>" (and subgroups)` appears so you can scope to a parent group that has no
+composites of its own. The footer previews `N groups selected · M XR types`.
+
+Applying keeps only the entries not covered by another, sets the scope for this session,
+and refreshes at once. The previous list stays on screen until the new one lands, and a
+load already running for the old scope is cancelled. Marks, filters, and expansion
+stay. Nothing is written to the configuration file, `:reload` does not re-read the
+scope, and `:ctx` keeps the session scope.
 
 ### Switching contexts
 
@@ -603,6 +639,7 @@ across trace refreshes.
 | `:health` | Show all resources, only healthy resources, or resources requiring attention |
 | `:upgradable` | Overview only: toggle the upgrades-available-only filter, like `v`. In a trace it reports that it is overview only |
 | `:ctx` | Overview only: open the [context picker](#switching-contexts) |
+| `:scope` | Overview only: open the [scope picker](#changing-the-scope) |
 | `:skin` | Open the built-in theme picker; applying a theme also saves it to the active configuration file |
 | `:reload` | Reload the active configuration file, preserving command-line overrides and session state |
 | `:quit` | Exit xpdelve through the normal shutdown path |

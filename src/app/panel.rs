@@ -37,21 +37,36 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
     };
     let wide = left_value_width.is_some();
     let sep = if app.config.ui.ascii { " | " } else { " · " };
-    let types = (overview.type_count > 0).then(|| format!("({} types)", overview.type_count));
-    let groups = if overview.scope.groups.is_empty() {
+    let loaded = overview.type_count > 0;
+    let unlimited = overview.scope.is_unlimited();
+    let no_match = loaded && !unlimited && overview.scope_types == 0;
+    let entries = if unlimited {
         "all groups".to_owned()
     } else {
         text::sanitize(&overview.scope.groups.join(", "))
     };
-    let groups = match (&types, left_value_width) {
-        (Some(types), Some(width)) => {
-            truncate_end(&groups, width.saturating_sub(types.width() + 1))
-        }
-        _ => groups,
+    let tail = match (loaded, unlimited) {
+        (false, true) => String::new(),
+        (false, false) => " (+ subgroups)".to_owned(),
+        (true, true) => format!("{sep}{} types", overview.type_count),
+        (true, false) if no_match => format!(" (+ subgroups){sep}no API groups match"),
+        (true, false) => format!(
+            " (+ subgroups){sep}{} of {} types",
+            overview.scope_types, overview.type_count
+        ),
     };
-    let mut scope = vec![(groups, Tone::Group)];
-    if let Some(types) = types {
-        scope.push((format!(" {types}"), Tone::Subtle));
+    let entries = match left_value_width {
+        Some(width) => truncate_end(&entries, width.saturating_sub(tail.width())),
+        None => entries,
+    };
+    let (entries_tone, tail_tone) = if no_match {
+        (Tone::Lag, Tone::Lag)
+    } else {
+        (Tone::Group, Tone::Subtle)
+    };
+    let mut scope = vec![(entries, entries_tone)];
+    if !tail.is_empty() {
+        scope.push((tail, tail_tone));
     }
     let scope = HeaderRow {
         label: "Scope",

@@ -9767,6 +9767,8 @@ fn overview_load(names: &[(&str, &str, &str)]) -> OverviewLoad {
         snapshot: Snapshot::project_forest(roots).unwrap(),
         type_count: 2,
         listed: 2,
+        scope_types: 2,
+        groups: Vec::new(),
         total: names.len(),
         skipped: Vec::new(),
     }
@@ -10481,6 +10483,8 @@ fn nested_overview_app() -> App {
             snapshot: Snapshot::project_forest(roots).unwrap(),
             type_count: 2,
             listed: 2,
+            scope_types: 2,
+            groups: Vec::new(),
             total: 4,
             skipped: Vec::new(),
         }),
@@ -10818,6 +10822,8 @@ fn branch_groups_overview_app() -> App {
             snapshot: Snapshot::project_forest(roots).unwrap(),
             type_count: 4,
             listed: 4,
+            scope_types: 4,
+            groups: Vec::new(),
             total: 4,
             skipped: Vec::new(),
         }),
@@ -10922,6 +10928,8 @@ fn managed_load(extra_nested: bool) -> OverviewLoad {
         snapshot: Snapshot::project_forest(roots).unwrap(),
         type_count: 2,
         listed: 4,
+        scope_types: 4,
+        groups: Vec::new(),
         total: 3,
         skipped: Vec::new(),
     }
@@ -11029,6 +11037,8 @@ fn managed_resources_without_conditions_do_not_need_attention_or_colour_the_grou
             snapshot: Snapshot::project_forest(vec![serde_json::from_value(top).unwrap()]).unwrap(),
             type_count: 1,
             listed: 1,
+            scope_types: 1,
+            groups: Vec::new(),
             total: 1,
             skipped: Vec::new(),
         }
@@ -11499,6 +11509,393 @@ fn content_results_from_before_a_switch_are_dropped_but_mutations_still_report()
     );
 }
 
+const AUTO_SPEC: &str =
+    r#"{"compositionRef":{"name":"db"},"compositionRevisionRef":{"name":"db-1"}}"#;
+
+/// Root `top` > `branch` (collapsed) > `leaf` (not ready, and upgradable).
+fn collapsed_branch_app() -> App {
+    let trace = format!(
+        r#"{},"children":[{},"children":[{}}}]}}]}}"#,
+        xr("top", "XDb", AUTO_SPEC),
+        xr("branch", "XDb", AUTO_SPEC),
+        xr("leaf", "XDb", &manual_ref("db-1")),
+    )
+    .replace(
+        r#""name":"leaf","uid":"leaf-uid"}"#,
+        r#""name":"leaf","uid":"leaf-uid"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"Waiting"}]}"#,
+    );
+    let mut app = app();
+    app.apply_snapshot(Snapshot::parse(trace.as_bytes()).unwrap());
+    with_full_revisions(&mut app);
+    let branch = app.snapshot.as_ref().unwrap().nodes[1].identity.clone();
+    app.collapsed.insert(branch);
+    app
+}
+
+fn branch_row(app: &App) -> Option<String> {
+    rendered_tree(app, Rect::new(0, 0, 100, 20))
+        .unwrap()
+        .lines
+        .into_iter()
+        .find(|line| line.contains("XDb/branch"))
+}
+
+#[test]
+fn the_disclosure_marker_follows_collapse_state_only_while_it_applies() {
+    let mut app = collapsed_branch_app();
+    assert!(branch_row(&app).unwrap().contains("▸ XDb/branch"));
+    assert!(!visible_names(&app).contains(&"leaf".to_owned()));
+    assert!(app.collapse_applies());
+    app.kind_filter = Some(resource_kind("example.io", "XDb"));
+    assert!(
+        app.collapse_applies(),
+        "the kind filter keeps collapse state"
+    );
+    app.kind_filter = None;
+
+    app.filter = "leaf".into();
+    assert!(!app.collapse_applies());
+    assert!(
+        branch_row(&app).unwrap().contains("▾ XDb/branch"),
+        "text filter"
+    );
+    app.filter.clear();
+
+    app.health_filter = HealthFilter::Unhealthy;
+    assert!(
+        branch_row(&app).unwrap().contains("▾ XDb/branch"),
+        "health filter"
+    );
+    assert!(visible_names(&app).contains(&"leaf".to_owned()));
+    app.health_filter = HealthFilter::All;
+
+    open_upgrade(&mut app);
+    assert!(branch_row(&app).unwrap().contains("▸ XDb/branch"));
+    key(&mut app, KeyCode::Char('v'));
+    assert!(app.upgradable_only && !app.collapse_applies());
+    assert!(
+        branch_row(&app).unwrap().contains("▾ XDb/branch"),
+        "upgradable filter"
+    );
+    key(&mut app, KeyCode::Char('v'));
+    assert!(
+        branch_row(&app).unwrap().contains("▸ XDb/branch"),
+        "no filter again"
+    );
+}
+
+#[test]
+fn a_filtered_out_child_does_not_change_the_marker_rule() {
+    let mut app = collapsed_branch_app();
+    app.filter = "branch".into();
+    assert!(!visible_names(&app).contains(&"leaf".to_owned()));
+    assert!(
+        branch_row(&app).unwrap().contains("▸ XDb/branch"),
+        "no visible child: the marker follows collapsed as before"
+    );
+}
+
+#[test]
+fn left_and_right_only_navigate_while_a_filter_ignores_collapse_state() {
+    let mut app = collapsed_branch_app();
+    app.health_filter = HealthFilter::Unhealthy;
+    let hidden_before = app.collapsed.clone();
+    select_named(&mut app, "branch");
+    key(&mut app, KeyCode::Right);
+    assert_eq!(app.selected_node().unwrap().identity.name, "leaf");
+    assert_eq!(
+        app.collapsed, hidden_before,
+        "Right did not open hidden state"
+    );
+    key(&mut app, KeyCode::Left);
+    assert_eq!(app.selected_node().unwrap().identity.name, "branch");
+    key(&mut app, KeyCode::Left);
+    assert_eq!(app.selected_node().unwrap().identity.name, "top");
+    assert_eq!(
+        app.collapsed, hidden_before,
+        "Left did not collapse hidden state"
+    );
+
+    app.health_filter = HealthFilter::All;
+    select_named(&mut app, "branch");
+    key(&mut app, KeyCode::Right);
+    assert!(
+        app.collapsed.is_empty(),
+        "without a filter Right still expands"
+    );
+    key(&mut app, KeyCode::Left);
+    assert_eq!(app.collapsed.len(), 1, "and Left still collapses");
+}
+
+fn scope_groups() -> Vec<crate::overview::GroupSummary> {
+    [
+        ("allan.databricks.azure.dai.nn.nl", 3, 10),
+        ("cpt.nn.nl", 2, 40),
+        ("databricks.azure.nn.nl", 1, 2),
+        ("pieter.databricks.azure.dai.nn.nl", 3, 12),
+    ]
+    .iter()
+    .map(|(group, types, xrs)| crate::overview::GroupSummary {
+        group: (*group).into(),
+        types: *types,
+        xrs: *xrs,
+    })
+    .collect()
+}
+
+fn scope_app() -> App {
+    let mut app = overview_app();
+    let overview = app.overview.as_mut().unwrap();
+    overview.groups = scope_groups();
+    overview.groups_loaded = true;
+    app
+}
+
+fn open_scope(app: &mut App) {
+    app.execute_palette_action(PaletteAction::ChangeScope);
+}
+
+fn scope_modal(app: &App) -> (&scope_picker::ScopeSelection, &str, usize) {
+    let Some(Modal::ScopePicker {
+        selection,
+        filter,
+        cursor,
+        ..
+    }) = &app.modal
+    else {
+        panic!("expected the scope picker");
+    };
+    (selection, filter, *cursor)
+}
+
+#[test]
+fn scope_is_a_palette_command_and_opens_from_the_overview_only() {
+    let mut scoped = scope_app();
+    scoped.open_palette();
+    scoped.input = "scope".into();
+    assert!(
+        scoped
+            .palette_entries()
+            .iter()
+            .any(|entry| entry.action == PaletteAction::ChangeScope && entry.label == "scope")
+    );
+    open_scope(&mut scoped);
+    assert!(matches!(scoped.modal, Some(Modal::ScopePicker { .. })));
+
+    let mut trace = app();
+    open_scope(&mut trace);
+    assert!(trace.modal.is_none());
+    assert_eq!(trace.status, "Change the scope from the overview");
+}
+
+#[test]
+fn the_picker_starts_from_the_current_scope() {
+    let mut app = scope_app();
+    open_scope(&mut app);
+    let (selection, _, _) = scope_modal(&app);
+    assert!(selection.all && selection.entries.is_empty());
+
+    app.modal = None;
+    app.overview.as_mut().unwrap().scope =
+        crate::overview::Scope::parse(&["databricks.azure.dai.nn.nl".into()]).unwrap();
+    open_scope(&mut app);
+    let rendered = render_to_string(&app, 150, 40);
+    let line = |needle: &str| {
+        rendered
+            .lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("{needle}: {rendered}"))
+            .to_owned()
+    };
+    assert!(line("All groups (no limit)").contains("[ ]"));
+    assert!(line("allan.databricks.azure.dai.nn.nl").contains("[x]"));
+    assert!(line("pieter.databricks.azure.dai.nn.nl").contains("[x]"));
+    assert!(line("cpt.nn.nl").contains("[ ]"));
+    assert!(
+        line("databricks.azure.nn.nl  ").contains("[ ]"),
+        "a sibling name is not covered"
+    );
+    assert!(line("allan.databricks.azure.dai.nn.nl").contains("3 types · 10 XRs"));
+    assert!(rendered.contains("2 groups selected · 6 XR types"));
+}
+
+#[test]
+fn the_picker_says_loading_until_a_load_delivers_the_groups() {
+    let mut app = overview_app();
+    {
+        let overview = app.overview.as_mut().unwrap();
+        overview.groups.clear();
+        overview.groups_loaded = false;
+    }
+    open_scope(&mut app);
+    let rendered = render_to_string(&app, 120, 30);
+    assert!(rendered.contains("Loading API groups..."), "{rendered}");
+    let generation = app.overview.as_ref().unwrap().generation;
+    let mut load = overview_load(&[("old", "XDb", "db-1")]);
+    load.groups = scope_groups();
+    app.apply_overview(generation, Ok(load));
+    let rendered = render_to_string(&app, 120, 30);
+    assert!(!rendered.contains("Loading API groups..."));
+    assert!(rendered.contains("cpt.nn.nl"), "{rendered}");
+}
+
+#[test]
+fn typing_filters_space_toggles_and_all_groups_is_exclusive() {
+    let mut app = scope_app();
+    open_scope(&mut app);
+    type_text(&mut app, "DATABRICKS");
+    let rendered = render_to_string(&app, 120, 30);
+    assert!(
+        rendered.contains("+ use \"databricks\" (and subgroups)"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("cpt.nn.nl"));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char(' '));
+    let (selection, filter, _) = scope_modal(&app);
+    assert_eq!(filter, "DATABRICKS");
+    assert!(!selection.all);
+    assert_eq!(selection.entries.len(), 1);
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Char(' '));
+    let (selection, _, _) = scope_modal(&app);
+    assert!(selection.all && selection.entries.is_empty());
+    for _ in 0..10 {
+        key(&mut app, KeyCode::Backspace);
+    }
+    assert_eq!(scope_modal(&app).1, "");
+    key(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    assert!(app.overview.as_ref().unwrap().scope.is_unlimited());
+}
+
+#[tokio::test]
+async fn applying_the_scope_minimises_it_restarts_the_load_and_keeps_the_view() {
+    let mut app = scope_app();
+    let load = tokio::spawn(std::future::pending::<()>());
+    let before_generation = {
+        let overview = app.overview.as_mut().unwrap();
+        overview.load = Some(screen::RunningLoad {
+            generation: overview.generation,
+            task: Some(load.abort_handle()),
+        });
+        overview.generation
+    };
+    app.filter = "keep".into();
+    open_scope(&mut app);
+    type_text(&mut app, "allan.dat");
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char(' '));
+    for _ in 0..9 {
+        key(&mut app, KeyCode::Backspace);
+    }
+    type_text(&mut app, "databricks.azure.dai.nn.nl");
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char(' '));
+    assert_eq!(scope_modal(&app).0.entries.len(), 2);
+    let snapshot_before = app.snapshot.clone().unwrap();
+    assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::Refresh));
+
+    assert!(load.await.unwrap_err().is_cancelled());
+    let overview = app.overview.as_ref().unwrap();
+    assert_eq!(overview.scope.groups, ["databricks.azure.dai.nn.nl"]);
+    assert!(overview.generation > before_generation);
+    assert!(!overview.in_flight() && !overview.pending);
+    assert_eq!(app.status, "Scope: databricks.azure.dai.nn.nl");
+    assert!(Arc::ptr_eq(
+        app.snapshot.as_ref().unwrap(),
+        &snapshot_before
+    ));
+    assert_eq!(app.filter, "keep");
+    assert!(app.modal.is_none());
+    app.apply_overview(
+        before_generation,
+        Ok(overview_load(&[("zzz", "XDb", "db-1")])),
+    );
+    assert!(Arc::ptr_eq(
+        app.snapshot.as_ref().unwrap(),
+        &snapshot_before
+    ));
+}
+
+#[test]
+fn enter_with_nothing_checked_applies_the_highlighted_row_alone() {
+    let mut app = scope_app();
+    app.overview.as_mut().unwrap().scope =
+        crate::overview::Scope::parse(&["cpt.nn.nl".into()]).unwrap();
+    open_scope(&mut app);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char(' '));
+    assert!(scope_modal(&app).0.entries.is_empty() && !scope_modal(&app).0.all);
+    key(&mut app, KeyCode::Down);
+    assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::Refresh));
+    let scope = &app.overview.as_ref().unwrap().scope;
+    assert_eq!(scope.groups, ["databricks.azure.nn.nl"]);
+}
+
+#[test]
+fn choosing_all_groups_clears_the_scope_and_the_manual_row_needs_a_valid_new_entry() {
+    let mut app = scope_app();
+    app.overview.as_mut().unwrap().scope =
+        crate::overview::Scope::parse(&["cpt.nn.nl".into()]).unwrap();
+    open_scope(&mut app);
+    key(&mut app, KeyCode::Char(' '));
+    assert!(matches!(key(&mut app, KeyCode::Enter), UiAction::Refresh));
+    assert!(app.overview.as_ref().unwrap().scope.is_unlimited());
+    assert_eq!(app.status, "Scope: all groups");
+
+    open_scope(&mut app);
+    for text in ["cpt.nn.nl", "a/b", "*.x.io"] {
+        type_text(&mut app, text);
+        assert!(!render_to_string(&app, 120, 30).contains("+ use"), "{text}");
+        for _ in 0..text.len() {
+            key(&mut app, KeyCode::Backspace);
+        }
+    }
+    type_text(&mut app, "brand.new");
+    assert!(render_to_string(&app, 120, 30).contains("+ use \"brand.new\" (and subgroups)"));
+}
+
+#[test]
+fn a_context_switch_keeps_the_session_scope_but_forgets_the_groups() {
+    let mut app = scope_app();
+    app.connection.initial_done = true;
+    app.overview.as_mut().unwrap().scope =
+        crate::overview::Scope::parse(&["cpt.nn.nl".into()]).unwrap();
+    app.connection.begin_switch("dev".into());
+    app.commit_context_switch();
+    let overview = app.overview.as_ref().unwrap();
+    assert_eq!(overview.scope.groups, ["cpt.nn.nl"]);
+    assert!(overview.groups.is_empty() && !overview.groups_loaded);
+}
+
+#[test]
+fn the_scope_picker_renders_at_100_and_150_columns() {
+    for width in [100u16, 150] {
+        let mut app = scope_app();
+        open_scope(&mut app);
+        let rendered = render_to_string(&app, width, 36);
+        for needle in [
+            "Scope",
+            "filter:",
+            "[x] All groups (no limit)",
+            "allan.databricks.azure.dai.nn.nl",
+            "4 groups selected · 9 XR types",
+            "Space:toggle",
+        ] {
+            if needle == "[x] All groups (no limit)" {
+                assert!(rendered.contains("[x] All groups"), "{width}: {rendered}");
+            } else {
+                assert!(rendered.contains(needle), "{width} {needle}: {rendered}");
+            }
+        }
+    }
+}
+
 #[test]
 fn overview_p_toggles_pause_on_marked_rows_and_read_only_blocks_it() {
     let mut app = overview_app();
@@ -11776,6 +12173,8 @@ fn overview_cells_show_namespace_composition_and_cap_long_composition_names() {
             .unwrap(),
             type_count: 1,
             listed: 1,
+            scope_types: 1,
+            groups: Vec::new(),
             total: 2,
             skipped: Vec::new(),
         }),
@@ -11898,7 +12297,7 @@ fn panel_rows_once_loaded_report_resources_health_upgrades_and_the_selection() {
         rows,
         [
             (
-                "Scope all groups (2 types)".to_owned(),
+                "Scope all groups · 2 types".to_owned(),
                 Some("Resources 3 XRs · 3 roots · 2 kinds".to_owned())
             ),
             (
@@ -11988,17 +12387,48 @@ fn panel_upgrades_row_reports_checking_unavailable_and_marks() {
 }
 
 #[test]
-fn panel_scope_lists_configured_groups_and_keeps_the_type_count_when_truncating() {
+fn panel_scope_row_reads_unlimited_limited_and_no_match() {
+    use inspector::Tone;
     let mut app = overview_app();
-    app.overview.as_mut().unwrap().scope.groups =
-        vec!["a.example.io".into(), "*.b.example.io".into()];
-    let wide = panel_lines(&app, Some(60));
-    assert_eq!(wide[0].0, "Scope a.example.io, *.b.example.io (2 types)");
-    let tight = panel_lines(&app, Some(24));
+    assert_eq!(
+        panel_lines(&app, Some(60))[0].0,
+        "Scope all groups · 2 types"
+    );
+    {
+        let overview = app.overview.as_mut().unwrap();
+        overview.scope =
+            crate::overview::Scope::parse(&["a.example.io".into(), "b.example.io".into()]).unwrap();
+        overview.scope_types = 1;
+    }
+    let limited = panel_lines(&app, Some(80));
+    assert_eq!(
+        limited[0].0,
+        "Scope a.example.io, b.example.io (+ subgroups) · 1 of 2 types"
+    );
+    let tight = panel_lines(&app, Some(40));
     let scope = tight[0].0.as_str();
     assert!(
-        scope.contains('…') && scope.ends_with("(2 types)"),
+        scope.contains('…') && scope.ends_with("(+ subgroups) · 1 of 2 types"),
         "{scope}"
+    );
+
+    app.overview.as_mut().unwrap().scope_types = 0;
+    let rows = panel::overview_panel_rows(&app, Some(80));
+    assert_eq!(
+        panel_text(&rows[0]).0,
+        "Scope a.example.io, b.example.io (+ subgroups) · no API groups match"
+    );
+    assert!(
+        panel_tones(&rows[0].left)
+            .iter()
+            .all(|tone| *tone == Tone::Lag)
+    );
+    assert!(app.scope_matches_nothing());
+    app.filter = "zzz".into();
+    let rendered = render_to_string(&app, 150, 30);
+    assert!(
+        rendered.contains("No API groups match the scope; use :scope to change it"),
+        "{rendered}"
     );
 }
 
@@ -12015,6 +12445,8 @@ fn panel_health_and_paused_use_warning_tones_only_when_they_apply() {
                 .unwrap(),
             type_count: 1,
             listed: 1,
+            scope_types: 1,
+            groups: Vec::new(),
             total: 1,
             skipped: Vec::new(),
         }),
@@ -12032,12 +12464,14 @@ fn panel_health_and_paused_use_warning_tones_only_when_they_apply() {
                 .unwrap(),
             type_count: 1,
             listed: 1,
+            scope_types: 1,
+            groups: Vec::new(),
             total: 3,
             skipped: Vec::new(),
         }),
     );
     let rows = panel::overview_panel_rows(&app, Some(40));
-    assert_eq!(panel_text(&rows[0]).0, "Scope all groups (1 types)");
+    assert_eq!(panel_text(&rows[0]).0, "Scope all groups · 1 types");
     assert_eq!(
         panel_text(&rows[0]).1.unwrap(),
         "Resources 1 of 3 XRs · 1 roots · 1 kinds"
@@ -12610,6 +13044,8 @@ fn overview_decision_columns_stay_visible_when_objects_and_namespaces_are_long()
                 .unwrap(),
             type_count: 1,
             listed: 1,
+            scope_types: 1,
+            groups: Vec::new(),
             total: 1,
             skipped: Vec::new(),
         }),

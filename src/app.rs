@@ -251,6 +251,7 @@ enum PaletteAction {
     OpenExcludePicker,
     OpenHealthPicker,
     SwitchContext,
+    ChangeScope,
     ToggleUpgradable,
     OpenSkinPicker,
     OpenUpgradeView,
@@ -447,6 +448,17 @@ enum Modal {
     ExcludePicker {
         kinds: Vec<ResourceKind>,
         excluded: HashSet<ResourceKind>,
+        cursor: usize,
+        scroll: usize,
+    },
+    /// Checklist of API groups for the overview scope. Plain characters edit `filter`, and
+    /// Space toggles the highlighted row.
+    ScopePicker {
+        groups: Vec<crate::overview::GroupSummary>,
+        /// A load has delivered `groups`; before that the picker says it is loading.
+        loaded: bool,
+        selection: scope_picker::ScopeSelection,
+        filter: String,
         cursor: usize,
         scroll: usize,
     },
@@ -695,6 +707,7 @@ mod nav;
 mod panel;
 mod render;
 mod runtime;
+mod scope_picker;
 mod screen;
 mod selection;
 mod state;

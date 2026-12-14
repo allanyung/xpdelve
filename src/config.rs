@@ -54,7 +54,8 @@ pub struct TraceConfig {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OverviewConfig {
-    pub api_groups: Vec<String>,
+    /// API groups, and their subgroups, whose roots the overview shows.
+    pub scope: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -169,11 +170,10 @@ impl Config {
         self.trace.timeout_seconds.map(Duration::from_secs)
     }
 
-    /// The API groups the overview is limited to, after CLI overrides.
+    /// The scope the overview starts with, after CLI overrides. `validate` has already
+    /// accepted the entries.
     pub fn overview_scope(&self) -> Scope {
-        Scope {
-            groups: self.overview.api_groups.clone(),
-        }
+        Scope::parse(&self.overview.scope).unwrap_or_default()
     }
 
     fn apply_cli(&mut self, cli: &Cli) -> Result<()> {
@@ -197,8 +197,8 @@ impl Config {
         if let Some(interval) = cli.watch_interval {
             self.trace.interval_seconds = interval.as_secs();
         }
-        if !cli.api_group.is_empty() {
-            self.overview.api_groups = cli.api_group.clone();
+        if !cli.scope.is_empty() {
+            self.overview.scope = cli.scope.clone();
         }
         Ok(())
     }
@@ -225,26 +225,11 @@ impl Config {
         validate_placeholder(&self.trace.resource_args, "{resource}", true)?;
         validate_placeholder(&self.trace.context_args, "{context}", false)?;
         validate_placeholder(&self.trace.namespace_args, "{namespace}", false)?;
-        for entry in &self.overview.api_groups {
-            validate_api_group(entry)?;
-        }
+        Scope::parse(&self.overview.scope).context("invalid [overview] scope")?;
         crate::theme::validate_skin(&self.skin)?;
         crate::columns::validate(&self.extra_columns)?;
         Ok(())
     }
-}
-
-fn validate_api_group(entry: &str) -> Result<()> {
-    if entry.is_empty() {
-        bail!("overview API group cannot be empty");
-    }
-    if entry.contains('/') || entry.chars().any(char::is_whitespace) {
-        bail!("overview API group {entry:?} cannot contain whitespace or '/'");
-    }
-    if entry.starts_with('*') && entry.strip_prefix("*.").is_none_or(str::is_empty) {
-        bail!("overview API group {entry:?} must look like *.suffix");
-    }
-    Ok(())
 }
 
 fn validate_placeholder(args: &[String], placeholder: &str, required: bool) -> Result<()> {
@@ -401,44 +386,54 @@ mod tests {
     }
 
     #[test]
-    fn overview_groups_default_empty_and_load_from_toml() {
-        assert!(Config::default().overview_scope().groups.is_empty());
-        let config: Config = toml::from_str("[overview]\napi_groups = ['a.io', '*.b.io']").unwrap();
+    fn overview_scope_defaults_to_unlimited_and_loads_from_toml() {
+        assert!(Config::default().overview_scope().is_unlimited());
+        let config: Config =
+            toml::from_str("[overview]\nscope = ['a.io', 'B.example.org']").unwrap();
         config.validate().unwrap();
-        assert_eq!(config.overview_scope().groups, ["a.io", "*.b.io"]);
+        assert_eq!(config.overview_scope().groups, ["a.io", "b.example.org"]);
         assert!(toml::from_str::<Config>("[overview]\nunknown = 1").is_err());
     }
 
     #[test]
-    fn cli_api_groups_replace_configured_groups() {
+    fn the_cli_scope_replaces_the_configured_one_and_star_clears_it() {
         use clap::Parser;
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
-        fs::write(&path, "[overview]\napi_groups = ['a.io']\n").unwrap();
+        fs::write(&path, "[overview]\nscope = ['a.io']\n").unwrap();
         let config_arg = path.to_str().unwrap();
-        let plain = Cli::parse_from(["xpdelve", "--config", config_arg]);
-        assert_eq!(
-            Config::load(&plain).unwrap().overview_scope().groups,
-            ["a.io"]
-        );
-        let overridden =
-            Cli::parse_from(["xpdelve", "--config", config_arg, "--api-group", "b.io"]);
-        assert_eq!(
-            Config::load(&overridden).unwrap().overview_scope().groups,
-            ["b.io"]
-        );
+        let load = |extra: &[&str]| {
+            let mut args = vec!["xpdelve", "--config", config_arg];
+            args.extend(extra);
+            Config::load(&Cli::parse_from(args))
+                .unwrap()
+                .overview_scope()
+        };
+        assert_eq!(load(&[]).groups, ["a.io"]);
+        assert_eq!(load(&["--scope", "b.io"]).groups, ["b.io"]);
+        assert!(load(&["--scope", "*"]).is_unlimited());
+        assert!(load(&["--scope="]).is_unlimited());
+        let bad = Cli::parse_from(["xpdelve", "--config", config_arg, "--scope", "*.b.io"]);
+        assert!(Config::load(&bad).is_err());
     }
 
     #[test]
-    fn rejects_invalid_overview_api_groups() {
-        for bad in ["", "a b", "a/b", " ", "*", "*.", "*io", "**.io"] {
+    fn rejects_invalid_overview_scope_entries() {
+        for bad in [
+            vec!["a b"],
+            vec!["a/b"],
+            vec!["*.example.org"],
+            vec!["*io"],
+            vec!["*", "a.io"],
+            vec!["a.io", ""],
+        ] {
             let mut config = Config::default();
-            config.overview.api_groups = vec![bad.to_owned()];
+            config.overview.scope = bad.iter().map(|entry| (*entry).to_owned()).collect();
             assert!(config.validate().is_err(), "{bad:?} should be rejected");
         }
         let mut config = Config::default();
-        config.overview.api_groups = vec!["*.example.org".into(), "example.org".into()];
+        config.overview.scope = vec!["example.org".into(), "other.org".into()];
         config.validate().unwrap();
     }
 

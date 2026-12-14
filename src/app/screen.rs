@@ -1,7 +1,7 @@
 use super::runtime::ensure_trace_executable;
 use super::*;
 use crate::model::Health;
-use crate::overview::{Scope, SkippedType};
+use crate::overview::{GroupSummary, Scope, SkippedType};
 
 pub(super) const OVERVIEW_ONLY: &str = "Only available in the overview and the upgrade view";
 
@@ -73,6 +73,10 @@ impl Expansion {
 pub(super) struct OverviewLoad {
     pub(super) snapshot: Snapshot,
     pub(super) type_count: usize,
+    /// XR types whose group the scope includes.
+    pub(super) scope_types: usize,
+    /// Every XR group on the cluster, whatever the scope.
+    pub(super) groups: Vec<GroupSummary>,
     /// Kinds the load tried to list, composite types and managed kinds together.
     pub(super) listed: usize,
     pub(super) total: usize,
@@ -128,6 +132,10 @@ pub(super) struct OverviewSession {
     pub(super) stash: Option<ViewStash>,
     pub(super) skipped: Vec<SkippedType>,
     pub(super) type_count: usize,
+    pub(super) scope_types: usize,
+    /// Every XR group on the cluster, whatever the scope, once a load has delivered them.
+    pub(super) groups: Vec<GroupSummary>,
+    pub(super) groups_loaded: bool,
     pub(super) listed: usize,
     /// Distinct XRs in the cluster before the scope filtered them.
     pub(super) total: usize,
@@ -142,6 +150,21 @@ pub(super) struct OverviewSession {
 }
 
 impl OverviewSession {
+    /// Switches to `scope` and cancels the load running for the old one, as a context switch
+    /// does, so the generation moves on and the next load is the first for the new scope.
+    pub(super) fn restart_for_scope(&mut self, scope: Scope) {
+        if let Some(RunningLoad {
+            task: Some(task), ..
+        }) = self.load.take()
+        {
+            task.abort();
+        }
+        self.scope = scope;
+        self.pending = false;
+        self.generation = self.generation.wrapping_add(1);
+        self.settle_epoch = self.settle_epoch.wrapping_add(1);
+    }
+
     pub(super) fn in_flight(&self) -> bool {
         self.load.is_some()
     }
@@ -167,6 +190,9 @@ impl OverviewSession {
             stash,
             skipped,
             type_count,
+            scope_types,
+            groups,
+            groups_loaded,
             listed,
             total,
             counts,
@@ -186,6 +212,9 @@ impl OverviewSession {
         *stash = None;
         skipped.clear();
         *type_count = 0;
+        *scope_types = 0;
+        groups.clear();
+        *groups_loaded = false;
         *listed = 0;
         *total = 0;
         *counts = OverviewCounts::default();
@@ -202,6 +231,9 @@ impl OverviewSession {
             stash: None,
             skipped: Vec::new(),
             type_count: 0,
+            scope_types: 0,
+            groups: Vec::new(),
+            groups_loaded: false,
             listed: 0,
             total: 0,
             counts: OverviewCounts::default(),
@@ -486,6 +518,13 @@ impl App {
         }
     }
 
+    /// The scope is limited and none of the cluster's XR types falls inside it.
+    pub(super) fn scope_matches_nothing(&self) -> bool {
+        self.overview.as_ref().is_some_and(|overview| {
+            overview.type_count > 0 && !overview.scope.is_unlimited() && overview.scope_types == 0
+        })
+    }
+
     pub(super) fn overview_auto_refresh_enabled(&self) -> bool {
         self.screen == Screen::Overview && !self.loading && !self.paused && !self.cli.no_watch
     }
@@ -564,6 +603,13 @@ impl App {
             Ok(load) => {
                 let was_failed = self.trace_failed;
                 overview.type_count = load.type_count;
+                overview.scope_types = load.scope_types;
+                overview.groups_loaded = true;
+                if let Some(Modal::ScopePicker { groups, loaded, .. }) = &mut self.modal {
+                    groups.clone_from(&load.groups);
+                    *loaded = true;
+                }
+                overview.groups = load.groups;
                 overview.listed = load.listed;
                 overview.total = load.total;
                 overview.counts = overview_counts(&load.snapshot);

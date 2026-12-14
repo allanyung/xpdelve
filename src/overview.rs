@@ -122,7 +122,8 @@ fn api_group(api_version: &str) -> &str {
 /// The distinct kinds referenced from the composites' `spec.crossplane.resourceRefs` that
 /// are worth listing, resolved through `catalog`. `Usage` and `ClusterUsage` and the
 /// composite types themselves are left out, and a kind the cluster does not serve is
-/// reported as skipped. Both lists are sorted by kind, then group.
+/// reported as skipped. Core group kinds such as `Secret` are never listed, on purpose, and
+/// are not reported either: they are no anomaly. Both lists are sorted by kind, then group.
 pub fn managed_kinds(
     xrs: &[Value],
     xr_types: &[XrType],
@@ -150,6 +151,9 @@ pub fn managed_kinds(
                 continue;
             }
             let group = api_group(api_version);
+            if group.is_empty() {
+                continue;
+            }
             if !composite.contains(&(group, kind)) {
                 referenced.insert((kind.to_owned(), group.to_owned()));
             }
@@ -160,18 +164,11 @@ pub fn managed_kinds(
     for (kind, group) in referenced {
         match catalog.get(&group, &kind) {
             Some(found) => kinds.push(found.clone()),
-            None => {
-                let reason = if group.is_empty() {
-                    "core group kinds are not listed"
-                } else {
-                    "kind not served"
-                };
-                skipped.push(SkippedType {
-                    kind,
-                    group,
-                    reason: reason.into(),
-                });
-            }
+            None => skipped.push(SkippedType {
+                kind,
+                group,
+                reason: "kind not served".into(),
+            }),
         }
     }
     (kinds, skipped)
@@ -370,24 +367,105 @@ pub fn parse_aggregated_discovery(list: &Value) -> Vec<DiscoveredResource> {
     resources
 }
 
-/// API groups whose roots are shown. Empty means every group.
+/// The API groups whose roots the overview shows. Empty means every group. Entries are
+/// lowercase, and each also matches every subgroup of itself.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Scope {
     pub groups: Vec<String>,
 }
 
 impl Scope {
-    /// An entry `*.suffix` matches groups ending in `.suffix`, not `suffix` itself.
-    pub fn includes(&self, group: &str) -> bool {
-        self.groups.is_empty()
-            || self
-                .groups
-                .iter()
-                .any(|entry| match entry.strip_prefix('*') {
-                    Some(suffix) if suffix.starts_with('.') => group.ends_with(suffix),
-                    _ => entry == group,
-                })
+    /// Builds a scope from raw entries, the one place that validates them for the command
+    /// line and the configuration alike. A single `*`, or a single empty entry such as
+    /// `--scope=`, means no limit.
+    pub fn parse(entries: &[String]) -> anyhow::Result<Self> {
+        let trimmed: Vec<&str> = entries.iter().map(|entry| entry.trim()).collect();
+        if matches!(trimmed.as_slice(), [] | [""] | ["*"]) {
+            return Ok(Self::default());
+        }
+        let mut groups: Vec<String> = Vec::new();
+        for entry in trimmed {
+            if entry.is_empty() {
+                anyhow::bail!("scope entry cannot be empty");
+            }
+            if entry.contains('/') || entry.chars().any(char::is_whitespace) {
+                anyhow::bail!("scope entry {entry:?} cannot contain whitespace or '/'");
+            }
+            if entry == "*" {
+                anyhow::bail!("\"*\" means no limit and cannot be combined with other entries");
+            }
+            if entry.starts_with("*.") {
+                anyhow::bail!(
+                    "scope entry {entry:?}: entries already match subgroups; drop the \"*.\""
+                );
+            }
+            if entry.contains('*') {
+                anyhow::bail!(
+                    "scope entry {entry:?}: wildcards are not supported; use \"*\" alone for no limit"
+                );
+            }
+            let entry = entry.to_lowercase();
+            if !groups.contains(&entry) {
+                groups.push(entry);
+            }
+        }
+        Ok(Self { groups })
     }
+
+    pub fn is_unlimited(&self) -> bool {
+        self.groups.is_empty()
+    }
+
+    /// An entry matches the group itself and any group that ends in `.` and the entry.
+    pub fn includes(&self, group: &str) -> bool {
+        self.groups.is_empty() || self.groups.iter().any(|entry| covers(entry, group))
+    }
+}
+
+/// Whether the lowercase scope `entry` covers `group`: the group itself, or a subgroup on a
+/// dot boundary. Case-insensitive in `group`.
+pub fn covers(entry: &str, group: &str) -> bool {
+    let group = group.to_lowercase();
+    group == entry
+        || group
+            .strip_suffix(entry)
+            .is_some_and(|rest| rest.ends_with('.'))
+}
+
+/// One API group that has composite resource types, whatever the current scope.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GroupSummary {
+    pub group: String,
+    /// XR types in the group.
+    pub types: usize,
+    /// XR objects of those types.
+    pub xrs: usize,
+}
+
+/// Every XR group on the cluster with its type and XR counts, sorted by group name. XR
+/// objects are counted before any scope filter.
+pub fn group_summaries(types: &[XrType], xrs: &[Value]) -> Vec<GroupSummary> {
+    let mut groups: BTreeMap<String, GroupSummary> = BTreeMap::new();
+    for ty in types {
+        groups
+            .entry(ty.group.clone())
+            .or_insert_with(|| GroupSummary {
+                group: ty.group.clone(),
+                types: 0,
+                xrs: 0,
+            })
+            .types += 1;
+    }
+    for object in xrs {
+        let group = object
+            .get("apiVersion")
+            .and_then(Value::as_str)
+            .map_or("", api_group);
+        if let Some(summary) = groups.get_mut(group) {
+            summary.xrs += 1;
+        }
+    }
+    groups.into_values().collect()
 }
 
 pub struct Forest {
@@ -659,20 +737,61 @@ mod tests {
         assert_eq!(got, [("a.io", "Alpha", "v2"), ("z.io", "Zed", "v1")]);
     }
 
+    fn scope(entries: &[&str]) -> Scope {
+        Scope::parse(
+            &entries
+                .iter()
+                .map(|entry| (*entry).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn scope_matching() {
+    fn every_scope_entry_matches_itself_and_its_subgroups_on_a_dot_boundary() {
         assert!(Scope::default().includes("anything.io"));
-        let exact = Scope {
-            groups: vec!["a.io".into()],
+        let one = scope(&["databricks.azure.dai.nn.nl"]);
+        for (group, expected) in [
+            ("databricks.azure.dai.nn.nl", true),
+            ("allan.databricks.azure.dai.nn.nl", true),
+            ("x.y.databricks.azure.dai.nn.nl", true),
+            ("notdatabricks.azure.dai.nn.nl", false),
+            ("azure.dai.nn.nl", false),
+            ("DATABRICKS.Azure.dai.nn.nl", true),
+            ("databricks.azure.dai.nn.nl.evil", false),
+        ] {
+            assert_eq!(one.includes(group), expected, "{group}");
+        }
+        let several = scope(&["a.io", "B.example.org"]);
+        assert!(several.includes("x.a.io") && several.includes("b.example.org"));
+        assert!(several.includes("deep.b.example.org") && !several.includes("c.example.org"));
+        assert_eq!(
+            several.groups,
+            ["a.io", "b.example.org"],
+            "entries are lowercased"
+        );
+    }
+
+    #[test]
+    fn parse_accepts_no_limit_and_rejects_bad_entries() {
+        let parse = |entries: &[&str]| {
+            Scope::parse(&entries.iter().map(|e| (*e).to_owned()).collect::<Vec<_>>())
         };
-        assert!(exact.includes("a.io"));
-        assert!(!exact.includes("b.a.io"));
-        let wild = Scope {
-            groups: vec!["*.a.io".into()],
-        };
-        assert!(wild.includes("b.a.io"));
-        assert!(!wild.includes("a.io"));
-        assert!(!wild.includes("xa.io"));
+        for unlimited in [vec![], vec!["*"], vec![""], vec![" * "]] {
+            assert!(parse(&unlimited).unwrap().is_unlimited(), "{unlimited:?}");
+        }
+        assert_eq!(
+            parse(&["a.io", "a.io", " b.io "]).unwrap().groups,
+            ["a.io", "b.io"]
+        );
+        let message = |entries: &[&str]| parse(entries).unwrap_err().to_string();
+        assert!(message(&["*.x.io"]).contains("drop the \"*.\""));
+        assert!(message(&["a*"]).contains("wildcards are not supported"));
+        assert!(message(&["*io"]).contains("wildcards are not supported"));
+        assert!(message(&["*", "a.io"]).contains("cannot be combined"));
+        assert!(message(&["a.io", ""]).contains("cannot be empty"));
+        assert!(message(&["a b"]).contains("whitespace"));
+        assert!(message(&["a/b"]).contains("whitespace or '/'"));
     }
 
     #[test]
@@ -813,9 +932,7 @@ mod tests {
                 ),
                 xr("drop.io", "Nested", None, "dn", &[]),
             ],
-            &Scope {
-                groups: vec!["keep.io".into()],
-            },
+            &scope(&["keep.io"]),
         );
         assert_eq!(forest.total, 4);
         assert_eq!(names(&forest.roots), ["k"]);
@@ -1042,13 +1159,37 @@ mod tests {
             .iter()
             .map(|s| (s.kind.as_str(), s.group.as_str(), s.reason.as_str()))
             .collect();
-        assert_eq!(
-            skipped,
-            [
-                ("Secret", "", "core group kinds are not listed"),
-                ("Vanished", "gone.io", "kind not served"),
-            ]
-        );
+        assert_eq!(skipped, [("Vanished", "gone.io", "kind not served"),]);
+    }
+
+    #[test]
+    fn core_group_kinds_are_neither_listed_nor_reported_as_skipped() {
+        let xrs = vec![xr(
+            "a.io",
+            "Root",
+            None,
+            "r",
+            &[
+                reference("", "Secret", None, "s"),
+                json!({"apiVersion": "v1", "kind": "ServiceAccount", "name": "sa"}),
+            ],
+        )];
+        let (kinds, skipped) = managed_kinds(&xrs, &[], &Catalog::default());
+        assert!(kinds.is_empty() && skipped.is_empty());
+
+        let mixed = vec![xr(
+            "a.io",
+            "Root",
+            None,
+            "r",
+            &[
+                reference("", "Secret", None, "s"),
+                reference("gone.io", "Vanished", None, "v"),
+            ],
+        )];
+        let (_, skipped) = managed_kinds(&mixed, &[], &Catalog::default());
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].reason, "kind not served");
     }
 
     #[test]
@@ -1176,9 +1317,7 @@ mod tests {
                 mr("mr.io", "Bucket", None, "kb"),
                 mr("mr.io", "Bucket", None, "db"),
             ],
-            &Scope {
-                groups: vec!["keep.io".into()],
-            },
+            &scope(&["keep.io"]),
         );
         assert_eq!((forest.total, forest.managed), (2, 2));
         assert_eq!(names(&forest.roots), ["k"]);
@@ -1191,6 +1330,28 @@ mod tests {
 
     fn object_named(name: &str) -> Value {
         json!({ "metadata": { "name": name } })
+    }
+
+    #[test]
+    fn group_summaries_count_types_and_xrs_per_group_whatever_the_scope() {
+        let types = [
+            xr_type("b.io", "Two"),
+            xr_type("a.io", "One"),
+            xr_type("a.io", "Uno"),
+        ];
+        let xrs = vec![
+            xr("a.io", "One", None, "x", &[]),
+            xr("a.io", "Uno", None, "y", &[]),
+            xr("b.io", "Two", Some("ns"), "z", &[]),
+            xr("other.io", "Unknown", None, "w", &[]),
+        ];
+        let summaries = group_summaries(&types, &xrs);
+        let got: Vec<_> = summaries
+            .iter()
+            .map(|s| (s.group.as_str(), s.types, s.xrs))
+            .collect();
+        assert_eq!(got, [("a.io", 2, 2), ("b.io", 1, 1)]);
+        assert!(group_summaries(&[], &xrs).is_empty());
     }
 
     #[test]
