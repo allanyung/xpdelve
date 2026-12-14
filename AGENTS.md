@@ -32,5 +32,5 @@
 
 - `task install` downloads the latest published release; it does **not** install the local build. `task package` builds the local release binary.
 - Live demo setup is separate from tests: `task demo:setup` creates a disposable vind cluster using Docker/vcluster/Helm. Keep explicit `target/demo/kubeconfig` arguments in demo scripts so they never target the active context. `task demo:record` resets the root resource and overwrites `docs/assets/xpdelve.gif`; prerequisites are in `demo/README.md`.
-- `task release VERSION=x.y.z` requires clean `main`, updates manifest/lockfile, runs CI, and **creates a commit and annotated tag**; it does not push. Pushing `v*` tags triggers release publication, with tag/package version matching enforced.
+- `task release VERSION=x.y.z` (or `x.y.z-rc1` for a prerelease) requires clean `main`, updates manifest/lockfile, runs CI, and **creates a commit and annotated tag**; it does not push. Pushing `v*` tags triggers release publication, with tag/package version matching enforced; tags with a `-suffix` are published as GitHub prereleases.
 - Adapted xpdig/Sofka code carries source attribution comments and entries in `NOTICE`; preserve these and record materially adapted code there. Architecture rationale is in `docs/design.md`.
