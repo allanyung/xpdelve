@@ -10,6 +10,7 @@ use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 
 mod actions_tests;
+mod below_tests;
 mod config_tests;
 mod content_tests;
 mod context_rows_tests;
