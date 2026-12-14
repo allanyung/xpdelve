@@ -421,59 +421,11 @@ pub(super) fn render_tree(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App)
         };
         lines.push(Line::styled(message, app.theme.subtle()));
     }
-    let heading = if app.upgrade_view {
-        "Upgrade revisions"
-    } else {
-        "Resources"
-    };
-    let count = format!("[{}/{}]", visible.len(), snapshot.nodes.len());
-    let mut suffix = if app.upgrade_view {
-        let note = if app.revisions.is_refreshing() && app.revisions.has_cache() {
-            " · refreshing"
-        } else if app.revisions.error().is_some() && app.revisions.has_cache() {
-            " · cached, refresh failed"
-        } else {
-            ""
-        };
-        format!(" · {} available{note} ", app.upgrade_available_count())
-    } else {
-        " ".to_owned()
-    };
-    if !app.active_marks().is_empty() {
-        let hidden = app.hidden_marked_count(&visible);
-        suffix = format!(
-            "{} · {} marked{} ",
-            suffix.trim_end(),
-            app.active_marks().len(),
-            if hidden > 0 {
-                format!(" ({hidden} hidden)")
-            } else {
-                String::new()
-            }
-        );
-    }
-    let mut title_spans = vec![
-        Span::raw(format!(" {heading} ")),
-        Span::styled(count, app.theme.counter()),
-    ];
-    if !app.filter.is_empty() {
-        title_spans.push(Span::styled(
-            format!(" /{}", text::sanitize(&app.filter)),
-            app.theme
-                .fg(app.theme.palette.teal())
-                .remove_modifier(Modifier::BOLD),
-        ));
-    }
-    if app.upgradable_only {
-        title_spans.push(Span::styled(
-            " upgradable",
-            app.theme
-                .fg(app.theme.palette.peach())
-                .remove_modifier(Modifier::BOLD),
-        ));
-    }
-    title_spans.push(Span::raw(suffix));
-    let title = Line::from(title_spans);
+    let parts = title_parts(app, &visible, snapshot.nodes.len());
+    let title = Line::from(title_spans(
+        &fit_title(&parts, usize::from(area.width.saturating_sub(2))),
+        &app.theme,
+    ));
     let block = if app.upgrade_view {
         bordered_block(title, &app.theme).border_style(app.theme.upgrade_border())
     } else {
@@ -2002,6 +1954,248 @@ pub(super) fn tree_prefix(snapshot: &Snapshot, node: &ProjectedNode, ascii: bool
     prefix
 }
 
+/// How a title part is drawn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TitleStyle {
+    Plain,
+    Counter,
+    Filter,
+    Upgradable,
+}
+
+/// One piece of a table title. `lead` is the separator before it and `rank` says when it
+/// gives way on a narrow table: parts with a lower rank are dropped first, and `None` is
+/// never dropped.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct TitlePart {
+    pub(super) lead: &'static str,
+    pub(super) text: String,
+    pub(super) style: TitleStyle,
+    pub(super) rank: Option<u8>,
+}
+
+const TITLE_SEPARATOR: &str = " · ";
+const TITLE_ELLIPSIS: &str = "…";
+
+impl TitlePart {
+    fn new(
+        lead: &'static str,
+        text: impl Into<String>,
+        style: TitleStyle,
+        rank: Option<u8>,
+    ) -> Self {
+        Self {
+            lead,
+            text: text.into(),
+            style,
+            rank,
+        }
+    }
+
+    fn width(&self) -> usize {
+        self.lead.width() + self.text.width()
+    }
+}
+
+/// The parts that fit `width` columns, the trailing space of the title included. Parts with
+/// the lowest rank go first, and an ellipsis marks that something was dropped. When even the
+/// parts that never drop are too wide, they are cut with an ellipsis.
+pub(super) fn fit_title(parts: &[TitlePart], width: usize) -> Vec<TitlePart> {
+    let mut kept: Vec<TitlePart> = parts.to_vec();
+    let mut dropped = false;
+    let total = |kept: &[TitlePart], dropped: bool| {
+        kept.iter().map(TitlePart::width).sum::<usize>()
+            + if dropped {
+                TITLE_SEPARATOR.width() + TITLE_ELLIPSIS.width()
+            } else {
+                0
+            }
+            + 1
+    };
+    while total(&kept, dropped) > width {
+        let Some(victim) = kept
+            .iter()
+            .enumerate()
+            .filter_map(|(index, part)| part.rank.map(|rank| (rank, index)))
+            .min()
+            .map(|(_, index)| index)
+        else {
+            break;
+        };
+        kept.remove(victim);
+        dropped = true;
+    }
+    if dropped {
+        kept.push(TitlePart::new(
+            TITLE_SEPARATOR,
+            TITLE_ELLIPSIS,
+            TitleStyle::Plain,
+            None,
+        ));
+    }
+    if total(&kept, false) > width {
+        let joined: String = kept
+            .iter()
+            .map(|part| format!("{}{}", part.lead, part.text))
+            .collect();
+        let budget = width.saturating_sub(1);
+        let text = if budget == 0 {
+            String::new()
+        } else {
+            truncate_end(&joined, budget)
+        };
+        return vec![TitlePart::new("", text, TitleStyle::Plain, None)];
+    }
+    kept
+}
+
+/// The title as plain text, for tests and width checks.
+#[cfg(test)]
+pub(super) fn table_title(parts: &[TitlePart], width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let mut title: String = fit_title(parts, width)
+        .iter()
+        .map(|part| format!("{}{}", part.lead, part.text))
+        .collect();
+    title.push(' ');
+    title
+}
+
+fn title_spans(parts: &[TitlePart], theme: &Theme) -> Vec<Span<'static>> {
+    let styled = |style: TitleStyle| match style {
+        TitleStyle::Plain => Style::default(),
+        TitleStyle::Counter => theme.counter(),
+        TitleStyle::Filter => theme
+            .fg(theme.palette.teal())
+            .remove_modifier(Modifier::BOLD),
+        TitleStyle::Upgradable => theme
+            .fg(theme.palette.peach())
+            .remove_modifier(Modifier::BOLD),
+    };
+    let mut spans: Vec<Span<'static>> = parts
+        .iter()
+        .flat_map(|part| {
+            [
+                Span::raw(part.lead.to_owned()),
+                Span::styled(part.text.clone(), styled(part.style)),
+            ]
+        })
+        .collect();
+    spans.push(Span::raw(" "));
+    spans
+}
+
+/// Everything the table title can say, in display order. Active filters show here, so the
+/// footer can always show the key hints. Ranks give the order parts drop on a narrow table:
+/// excluded kinds, find, kind, health, the `/` text, upgradable, then the upgrade view's
+/// count, and the marked count last.
+fn title_parts(app: &App, visible: &[usize], node_count: usize) -> Vec<TitlePart> {
+    let heading = if app.upgrade_view {
+        "Upgrade revisions"
+    } else {
+        "Resources"
+    };
+    let mut parts = vec![
+        TitlePart::new(" ", heading, TitleStyle::Plain, None),
+        TitlePart::new(
+            " ",
+            format!("[{}/{node_count}]", visible.len()),
+            TitleStyle::Counter,
+            None,
+        ),
+    ];
+    if !app.filter.is_empty() {
+        parts.push(TitlePart::new(
+            TITLE_SEPARATOR,
+            format!("/{}", text::sanitize(&app.filter)),
+            TitleStyle::Filter,
+            Some(5),
+        ));
+    }
+    if let Some(kind) = &app.kind_filter {
+        parts.push(TitlePart::new(
+            TITLE_SEPARATOR,
+            format!("Kind: {}", text::sanitize(&app.kind_filter_label(kind))),
+            TitleStyle::Filter,
+            Some(3),
+        ));
+    }
+    if app.health_filter != HealthFilter::All {
+        parts.push(TitlePart::new(
+            TITLE_SEPARATOR,
+            format!("Health: {}", health_filter_label(app.health_filter)),
+            TitleStyle::Filter,
+            Some(4),
+        ));
+    }
+    if app.upgradable_only {
+        parts.push(TitlePart::new(
+            TITLE_SEPARATOR,
+            "Upgradable",
+            TitleStyle::Upgradable,
+            Some(6),
+        ));
+    }
+    if !app.excluded_kinds.is_empty() {
+        let mut excluded: Vec<String> =
+            app.excluded_kinds.iter().map(ToString::to_string).collect();
+        excluded.sort_by_key(|kind| kind.to_lowercase());
+        parts.push(TitlePart::new(
+            TITLE_SEPARATOR,
+            text::sanitize(&if excluded.len() <= 2 {
+                format!("Excluded: {}", excluded.join(", "))
+            } else {
+                format!("Excluded kinds: {}", excluded.len())
+            }),
+            TitleStyle::Filter,
+            Some(1),
+        ));
+    }
+    if !app.find.is_empty() {
+        parts.push(TitlePart::new(
+            TITLE_SEPARATOR,
+            format!("Find: {}", text::sanitize(&app.find)),
+            TitleStyle::Filter,
+            Some(2),
+        ));
+    }
+    if app.upgrade_view {
+        let note = if app.revisions.is_refreshing() && app.revisions.has_cache() {
+            " · refreshing"
+        } else if app.revisions.error().is_some() && app.revisions.has_cache() {
+            " · cached, refresh failed"
+        } else {
+            ""
+        };
+        parts.push(TitlePart::new(
+            TITLE_SEPARATOR,
+            format!("{} available{note}", app.upgrade_available_count()),
+            TitleStyle::Plain,
+            Some(7),
+        ));
+    }
+    if !app.active_marks().is_empty() {
+        let hidden = app.hidden_marked_count(visible);
+        parts.push(TitlePart::new(
+            TITLE_SEPARATOR,
+            format!(
+                "{} marked{}",
+                app.active_marks().len(),
+                if hidden > 0 {
+                    format!(" ({hidden} hidden)")
+                } else {
+                    String::new()
+                }
+            ),
+            TitleStyle::Plain,
+            Some(8),
+        ));
+    }
+    parts
+}
+
 pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
     let slots_apply = !app.resource_missing
         && !app.upgrade_view
@@ -2018,44 +2212,6 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
             InputMode::Filter => prompt_line(&app.theme, "/", app.theme.palette.teal(), &app.input),
             InputMode::Find => {
                 prompt_line(&app.theme, " Find:", app.theme.palette.teal(), &app.input)
-            }
-            InputMode::Normal | InputMode::Help
-                if app.kind_filter.is_some()
-                    || app.health_filter != HealthFilter::All
-                    || app.upgradable_only
-                    || !app.excluded_kinds.is_empty()
-                    || !app.find.is_empty() =>
-            {
-                let mut active = Vec::new();
-                if let Some(kind) = &app.kind_filter {
-                    active.push(format!("Kind: {}", app.kind_filter_label(kind)));
-                }
-                if app.health_filter != HealthFilter::All {
-                    active.push(format!(
-                        "Health: {}",
-                        health_filter_label(app.health_filter)
-                    ));
-                }
-                if app.upgradable_only {
-                    active.push("Upgradable".to_owned());
-                }
-                if !app.excluded_kinds.is_empty() {
-                    let mut excluded = app
-                        .excluded_kinds
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>();
-                    excluded.sort_by_key(|kind| kind.to_lowercase());
-                    active.push(if excluded.len() <= 2 {
-                        format!("Excluded: {}", excluded.join(", "))
-                    } else {
-                        format!("Excluded kinds: {}", excluded.len())
-                    });
-                }
-                if !app.find.is_empty() {
-                    active.push(format!("Find: {}", app.find));
-                }
-                Line::from(format!(" {}", active.join("  |  ")))
             }
             InputMode::Normal | InputMode::Help if app.upgrade_view => {
                 hint_line(&fit_hints(&upgrade_footer_groups(), hint_width), &app.theme)
@@ -2959,7 +3115,12 @@ pub(super) fn render_modal(
             let mut summary = Vec::new();
             if *skipped > 0 {
                 summary.push(Line::styled(
-                    format!("{skipped} selected without an available upgrade are skipped."),
+                    format!(
+                        "{} selected {} no available upgrade and {} skipped.",
+                        skipped,
+                        if *skipped == 1 { "has" } else { "have" },
+                        if *skipped == 1 { "is" } else { "are" }
+                    ),
                     theme.warning(),
                 ));
             }
@@ -3092,10 +3253,7 @@ pub(super) fn render_modal(
                 ];
                 if targets.len() > 1 {
                     spans.push(Span::styled(
-                        format!(
-                            "  ({count} {})",
-                            if *count == 1 { "resource" } else { "resources" }
-                        ),
+                        format!("  ({})", crate::text::counted(*count, "resource")),
                         subtle_style,
                     ));
                 }
@@ -3306,7 +3464,11 @@ pub(super) fn render_modal(
                                     name_width,
                                 )),
                                 Span::styled(
-                                    format!("  {} types · {} XRs", summary.types, summary.xrs),
+                                    format!(
+                                        "  {} · {}",
+                                        crate::text::counted(summary.types, "type"),
+                                        crate::text::counted(summary.xrs, "XR")
+                                    ),
                                     theme.subtle(),
                                 ),
                             ])
@@ -3332,8 +3494,12 @@ pub(super) fn render_modal(
             );
             let (count, types) = selection.preview(groups);
             frame.render_widget(
-                Paragraph::new(format!(" {count} groups selected · {types} XR types"))
-                    .style(theme.subtle()),
+                Paragraph::new(format!(
+                    " {} selected · {}",
+                    crate::text::counted(count, "group"),
+                    crate::text::counted(types, "XR type")
+                ))
+                .style(theme.subtle()),
                 regions[2],
             );
             frame.render_widget(

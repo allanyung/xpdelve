@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
+use super::state::Change;
 use super::*;
 use crate::inspect::{spec_field, spec_name};
 use crate::kubernetes::CompositionRevisionInfo;
@@ -440,8 +441,8 @@ impl App {
         match error {
             None if self.upgrade_view => {
                 self.status = format!(
-                    "{} revision upgrades available",
-                    self.upgrade_available_count()
+                    "{} available",
+                    crate::text::counted(self.upgrade_available_count(), "revision upgrade")
                 );
             }
             None => {}
@@ -476,7 +477,10 @@ impl App {
                 added += 1;
             }
         }
-        self.status = format!("Marked {added} visible upgrade(s)");
+        self.status = format!(
+            "Marked {added} visible {}",
+            crate::text::plural(added, "upgrade")
+        );
     }
 
     fn upgrade_plan_for(&self, target: &Target) -> Option<UpgradePlan> {
@@ -523,7 +527,7 @@ impl App {
     }
 
     fn review_upgrades(&mut self, indices: Vec<usize>, none_available: &str) {
-        if !self.ensure_writable("Upgrades") {
+        if !self.ensure_writable(Change::Upgrade) {
             return;
         }
         let selected = indices.len();

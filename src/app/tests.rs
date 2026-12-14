@@ -4076,33 +4076,225 @@ fn read_only_footer_moves_the_slots_with_its_shorter_left_side() {
     }
 }
 
-#[test]
-fn active_filter_summary_keeps_the_left_and_the_slots_follow_it() {
-    let mut app = app();
-    app.health_filter = HealthFilter::Unhealthy;
-    for width in [100, 160] {
-        let footer = footer_text(&app, width, 20);
-        let summary = " Health: Unhealthy";
-        assert!(footer.starts_with(summary), "{footer:?}");
-        assert_eq!(
-            column_of(&footer, SLOT_SEPARATOR),
-            Some(summary.len() as u16 + SEPARATOR_OFFSET),
-            "{width}"
-        );
-        assert_eq!(
-            column_of(&footer, DETAILS_SLOT),
-            Some(summary.len() as u16 + FIRST_SLOT_OFFSET),
-            "{width}"
-        );
+fn title_row(app: &App, width: u16) -> String {
+    render_to_string(app, width, 36)
+        .lines()
+        .find(|line| line.contains("Resources [") || line.contains("Upgrade revisions ["))
+        .unwrap_or_else(|| panic!("no title at {width}"))
+        .to_owned()
+}
+
+fn apply_filter(app: &mut App, filter: &str) {
+    match filter {
+        "kind" => app.kind_filter = Some(resource_kind("example.io", "XDb")),
+        "health" => app.health_filter = HealthFilter::Unhealthy,
+        "upgradable" => app.upgradable_only = true,
+        "excluded" => {
+            app.excluded_kinds
+                .insert(resource_kind("example.io", "XApp"));
+        }
+        "find" => app.find = "zz".into(),
+        "text" => app.filter = "old".into(),
+        other => panic!("{other}"),
     }
-    app.find = "x".repeat(200);
-    let width = 120;
-    let footer = footer_text(&app, width, 20);
-    assert_eq!(
-        column_of(&footer, DETAILS_SLOT),
-        Some(width - SLOT_REGION_WIDTH + FIRST_SLOT_OFFSET)
+}
+
+const FILTER_TITLES: [(&str, &str); 6] = [
+    ("kind", "Kind: XDb"),
+    ("health", "Health: Unhealthy"),
+    ("upgradable", "Upgradable"),
+    ("excluded", "Excluded: XApp.example.io"),
+    ("find", "Find: zz"),
+    ("text", "/old"),
+];
+
+#[test]
+fn every_filter_shows_in_the_title_and_leaves_the_footer_hints_alone() {
+    for (filter, title) in FILTER_TITLES {
+        let mut overview = overview_app();
+        apply_filter(&mut overview, filter);
+        let footer = footer_text(&overview, 150, 30);
+        for hint in ["?:help", "::command", "Space:mark", "p:pause", "u:upgrade"] {
+            assert!(footer.contains(hint), "{filter}: {hint} in {footer:?}");
+        }
+        assert!(footer.contains(DETAILS_SLOT), "{filter}: {footer:?}");
+        assert!(
+            title_row(&overview, 150).contains(title),
+            "{filter}: {}",
+            title_row(&overview, 150)
+        );
+
+        let mut trace = app();
+        apply_filter(&mut trace, filter);
+        let footer = footer_text(&trace, 150, 30);
+        for hint in ["?:help", "::command", "/:filter", "d:describe"] {
+            assert!(footer.contains(hint), "{filter}: {hint} in {footer:?}");
+        }
+        if filter != "upgradable" {
+            assert!(title_row(&trace, 150).contains(title), "{filter}");
+        }
+    }
+}
+
+#[test]
+fn combined_filters_all_show_in_a_wide_title_and_the_footer_is_unchanged() {
+    let mut app = overview_app();
+    let baseline = footer_text(&app, 150, 30);
+    for (filter, _) in FILTER_TITLES {
+        apply_filter(&mut app, filter);
+    }
+    assert_eq!(footer_text(&app, 150, 30), baseline);
+    let title = title_row(&app, 200);
+    for (_, part) in FILTER_TITLES {
+        assert!(title.contains(part), "{part}: {title}");
+    }
+    assert!(!title.contains('…'), "{title}");
+}
+
+#[test]
+fn narrow_titles_drop_filter_parts_in_the_documented_order() {
+    let mut app = overview_app();
+    for (filter, _) in FILTER_TITLES {
+        apply_filter(&mut app, filter);
+    }
+    app.marked.insert(
+        app.snapshot.as_ref().unwrap().nodes[1].identity.clone(),
+        None,
     );
-    assert!(footer.trim_end().ends_with(SCROLL_SLOT), "{footer:?}");
+    let order = [
+        "Excluded",
+        "Find: zz",
+        "Kind: XDb",
+        "Health: Unhealthy",
+        "/old",
+        "Upgradable",
+        "1 marked",
+    ];
+    let area_title = |width: u16| title_row(&app, width);
+    let mut previous_missing = 0;
+    for width in (40..=200).rev() {
+        let title = area_title(width);
+        assert!(title.contains("Resources ["), "{width}: {title}");
+        let missing = order
+            .iter()
+            .take_while(|part| !title.contains(**part))
+            .count();
+        // Dropped parts always form a prefix of the order.
+        for (index, part) in order.iter().enumerate() {
+            assert_eq!(
+                title.contains(part),
+                index >= missing,
+                "{width} {part}: {title}"
+            );
+        }
+        assert!(missing >= previous_missing, "{width}");
+        if missing > 0 {
+            assert!(title.contains('…'), "{width}: {title}");
+        }
+        previous_missing = missing;
+    }
+    for width in [100, 90] {
+        let title = area_title(width);
+        assert!(title.contains("Resources [") && title.contains('…') || !title.contains('…'));
+    }
+}
+
+fn part(lead: &'static str, text: &str, rank: Option<u8>) -> TitlePart {
+    TitlePart {
+        lead,
+        text: text.into(),
+        style: TitleStyle::Plain,
+        rank,
+    }
+}
+
+fn sample_parts() -> Vec<TitlePart> {
+    vec![
+        part(" ", "Resources", None),
+        part(" ", "[3/8]", None),
+        part(" · ", "/query", Some(5)),
+        part(" · ", "Kind: XDb", Some(3)),
+        part(" · ", "Health: Unhealthy", Some(4)),
+        part(" · ", "Upgradable", Some(6)),
+        part(" · ", "Excluded: a", Some(1)),
+        part(" · ", "Find: x", Some(2)),
+        part(" · ", "2 marked", Some(8)),
+    ]
+}
+
+#[test]
+fn table_title_fits_drops_in_rank_order_and_marks_the_drop() {
+    let parts = sample_parts();
+    let full = " Resources [3/8] · /query · Kind: XDb · Health: Unhealthy · Upgradable · Excluded: a · Find: x · 2 marked ";
+    assert_eq!(table_title(&parts, full.width()), full);
+    let expected = [(
+        full.width() - 1,
+        " Resources [3/8] · /query · Kind: XDb · Health: Unhealthy · Upgradable · Find: x · 2 marked … ",
+    )];
+    for (width, text) in expected {
+        let title = table_title(&parts, width);
+        assert!(title.width() <= width, "{title:?}");
+        assert!(title.starts_with(" Resources [3/8]"), "{title:?}");
+        assert!(title.ends_with("… ") || title == text, "{title:?}");
+    }
+    let mut drops = Vec::new();
+    let mut last = String::new();
+    for width in (1..=full.width()).rev() {
+        let title = table_title(&parts, width);
+        assert!(title.width() <= width, "{width}: {title:?}");
+        if title != last {
+            drops.push(title.clone());
+            last = title;
+        }
+    }
+    let after_first = &drops[1];
+    assert!(!after_first.contains("Excluded") && after_first.contains("Find: x"));
+    let after_second = &drops[2];
+    assert!(!after_second.contains("Find: x") && after_second.contains("Kind: XDb"));
+    let essential = table_title(&parts, " Resources [3/8] … ".width());
+    assert_eq!(essential, " Resources [3/8] … ");
+}
+
+#[test]
+fn table_title_never_panics_or_overflows_at_tiny_or_wide_widths() {
+    let parts = sample_parts();
+    for width in 0..40 {
+        let title = table_title(&parts, width);
+        assert!(title.width() <= width, "{width}: {title:?}");
+    }
+    let wide = vec![
+        part(" ", "界界界界", None),
+        part(" ", "[1/1]", None),
+        part(" · ", "/日本語のフィルタ", Some(5)),
+        part(" · ", "Find: 検索", Some(2)),
+    ];
+    for width in 0..40 {
+        let title = table_title(&wide, width);
+        assert!(title.width() <= width, "{width}: {title:?}");
+    }
+    assert_eq!(
+        table_title(&wide, 100),
+        " 界界界界 [1/1] · /日本語のフィルタ · Find: 検索 "
+    );
+}
+
+#[test]
+fn the_upgrade_view_keeps_its_footer_with_the_upgradable_filter_active() {
+    let mut app = app_for_upgrades();
+    open_upgrade(&mut app);
+    with_full_revisions(&mut app);
+    let baseline = footer_text(&app, 150, 30);
+    key(&mut app, KeyCode::Char('v'));
+    assert!(app.upgradable_only);
+    assert_eq!(footer_text(&app, 150, 30), baseline);
+    for hint in ["Space:mark", "u:review", "?:help", "::command"] {
+        assert!(baseline.contains(hint), "{hint}: {baseline:?}");
+    }
+    let title = title_row(&app, 150);
+    assert!(
+        title.contains("Upgradable") && title.contains("available"),
+        "{title}"
+    );
 }
 
 #[test]
@@ -5521,9 +5713,9 @@ fn context_menu_lists_inspection_before_actions_with_a_state_aware_pause_label()
 fn context_menu_mutations_respect_read_only() {
     let area = Rect::new(0, 0, 80, 14);
     for (item, message) in [
-        (4, "Edit is disabled"),
-        (5, "Pause is disabled"),
-        (6, "Reconcile is disabled"),
+        (4, "Editing is disabled in read-only mode"),
+        (5, "Pausing is disabled in read-only mode"),
+        (6, "Requesting a reconcile is disabled in read-only mode"),
     ] {
         let mut app = app();
         app.config.read_only = true;
@@ -7467,13 +7659,17 @@ fn the_upgrade_footer_offers_u_and_v_and_drops_v_first() {
 }
 
 #[test]
-fn upgrade_command_inside_the_view_keeps_marks_and_does_not_rediscover() {
+fn executing_upgrade_inside_the_view_changes_nothing_and_u_still_reviews() {
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
     with_full_revisions(&mut app);
     key(&mut app, KeyCode::Char(' '));
     assert_eq!(app.upgrade_marked.len(), 1);
-    assert!(matches!(open_upgrade(&mut app), UiAction::None));
+    // The command is not offered inside the view, so a stray execution changes nothing.
+    assert!(matches!(
+        app.execute_palette_action(PaletteAction::OpenUpgradeView),
+        UiAction::None
+    ));
     assert!(app.upgrade_view);
     assert_eq!(app.upgrade_marked.len(), 1);
     // `u` reviews the marks like Enter, and Esc still goes back (marks first).
@@ -8769,15 +8965,28 @@ mod inspector_tests {
         let buffer = title_buffer(&app, 120);
         assert_eq!(fg_of(&buffer, "Root/root"), palette.peach());
         assert_eq!(fg_of(&buffer, "example.org"), palette.sapphire());
-        assert_eq!(
-            cell_at(&buffer, row_of(&buffer, "Kind        "), "Thing").fg,
-            palette.maroon()
-        );
-        assert_eq!(
-            cell_at(&buffer, row_of(&buffer, "Claim kind"), "Thing").fg,
-            palette.mauve()
+        let kind = cell_at(&buffer, row_of(&buffer, "Kind        "), "Thing");
+        assert_eq!(kind.fg, palette.mauve());
+        assert!(kind.modifier.contains(Modifier::BOLD));
+        assert_eq!(kind.style().fg, app.theme.group_row().fg);
+        let claim = cell_at(&buffer, row_of(&buffer, "Claim kind"), "Thing");
+        assert_eq!(claim.fg, palette.mauve());
+        assert!(
+            !claim.modifier.contains(Modifier::BOLD),
+            "Claim kind is plain mauve, XRD Kind is bold mauve"
         );
         assert_eq!(fg_of(&buffer, "Claim kind"), palette.overlay1());
+    }
+
+    #[test]
+    fn the_xrd_kind_uses_the_group_colour_in_every_skin() {
+        for name in crate::theme::BUILTIN_NAMES {
+            let theme = app_with_theme(name, crate::config::ColorMode::Always).theme;
+            let kind = Tone::GroupRow.style(&theme);
+            assert_eq!(kind, theme.group_row(), "{name}");
+            assert_ne!(kind.fg, Some(theme.palette.red()), "{name}");
+            assert_ne!(kind.fg, theme.health(Health::Unhealthy).fg, "{name}");
+        }
     }
 
     #[test]
@@ -8786,12 +8995,15 @@ mod inspector_tests {
             let theme = app_with_theme(name, crate::config::ColorMode::Always).theme;
             let fg = |tone: Tone| tone.style(&theme).fg;
             let composition = [Tone::Name, Tone::Mode, Tone::Function, Tone::Resource];
-            let definition = [Tone::Resource, Tone::Group, Tone::Kind, Tone::ClaimKind];
+            let definition = [Tone::Resource, Tone::Group, Tone::GroupRow, Tone::ClaimKind];
+            // Compared by full style: the group colour and `Claim kind` share mauve and
+            // differ by bold.
+            let style = |tone: Tone| tone.style(&theme);
             for roles in [&composition[..], &definition[..]] {
                 for (index, left) in roles.iter().enumerate() {
                     assert!(fg(*left).is_some(), "{name} {left:?}");
                     for right in &roles[index + 1..] {
-                        assert_ne!(fg(*left), fg(*right), "{name}: {left:?} vs {right:?}");
+                        assert_ne!(style(*left), style(*right), "{name}: {left:?} vs {right:?}");
                     }
                 }
             }
@@ -10147,7 +10359,10 @@ fn overview_upgrade_review_skips_rows_without_an_upgrade() {
     };
     assert_eq!((plans.len(), *skipped), (1, 1));
     assert!(!app.upgrade_view);
-    assert!(render_to_string(&app, 120, 24).contains("1 selected without an available upgrade"));
+    assert!(
+        render_to_string(&app, 120, 24)
+            .contains("1 selected has no available upgrade and is skipped.")
+    );
     assert!(matches!(
         key(&mut app, KeyCode::Enter),
         UiAction::UpgradeRevisions(_)
@@ -10237,7 +10452,7 @@ fn overview_v_shows_upgradable_rows_with_their_ancestors_and_hides_siblings() {
     key(&mut app, KeyCode::Char('v'));
     assert!(app.upgradable_only);
     assert_eq!(visible_names(&app), ["[XApp]", "other", "[XDb]", "old"]);
-    assert!(rendered_overview_table(&app).contains(" upgradable"));
+    assert!(rendered_overview_table(&app).contains("Upgradable"));
     key(&mut app, KeyCode::Char('v'));
     assert!(!app.upgradable_only);
     assert_eq!(visible_names(&app).len(), 5);
@@ -10359,16 +10574,209 @@ fn toggling_upgradable_keeps_a_surviving_selection_else_selects_the_first_row() 
 }
 
 #[test]
-fn upgradable_is_overview_only() {
+fn upgradable_is_not_offered_on_the_trace_and_a_hidden_execution_does_nothing() {
     let mut trace = app();
     assert!(matches!(
         key(&mut trace, KeyCode::Char('v')),
         UiAction::None
     ));
     assert!(!trace.upgradable_only);
-    trace.execute_palette_action(PaletteAction::ToggleUpgradable);
-    assert!(!trace.upgradable_only);
-    assert_eq!(trace.status, screen::OVERVIEW_ONLY);
+    assert!(matches!(
+        trace.execute_palette_action(PaletteAction::ToggleUpgradable),
+        UiAction::None
+    ));
+    assert!(!trace.upgradable_only && trace.status.is_empty());
+}
+
+fn palette_screen_app(screen: HelpScreen) -> App {
+    match screen {
+        HelpScreen::Trace => app(),
+        HelpScreen::Overview => overview_app(),
+        HelpScreen::UpgradeView => {
+            let mut app = app_for_upgrades();
+            app.upgrade_view = true;
+            app
+        }
+    }
+}
+
+/// The command labels (kind filters left out) the palette offers for `query`.
+fn palette_commands(screen: HelpScreen, query: &str) -> Vec<String> {
+    let mut app = palette_screen_app(screen);
+    app.open_palette();
+    app.input = query.into();
+    let mut labels: Vec<_> = app
+        .palette_entries()
+        .into_iter()
+        .filter(|entry| !matches!(entry.action, PaletteAction::FilterKind(_)))
+        .map(|entry| entry.label)
+        .collect();
+    labels.sort();
+    labels
+}
+
+const EVERYWHERE: [&str; 8] = [
+    "clear",
+    "composition",
+    "exclude",
+    "health",
+    "quit",
+    "reload",
+    "skin",
+    "xrd",
+];
+
+fn commands_with(extra: &[&str]) -> Vec<String> {
+    let mut labels: Vec<String> = EVERYWHERE
+        .iter()
+        .chain(extra)
+        .map(ToString::to_string)
+        .collect();
+    labels.sort();
+    labels
+}
+
+/// Every command some single-letter query finds, since commands only show once you type.
+fn all_palette_commands(screen: HelpScreen) -> Vec<String> {
+    let mut labels: Vec<String> = ('a'..='z')
+        .flat_map(|letter| palette_commands(screen, &letter.to_string()))
+        .collect();
+    labels.sort();
+    labels.dedup();
+    labels
+}
+
+#[test]
+fn each_screen_offers_exactly_its_palette_commands() {
+    for screen in [
+        HelpScreen::Trace,
+        HelpScreen::Overview,
+        HelpScreen::UpgradeView,
+    ] {
+        assert!(
+            palette_commands(screen, "").is_empty(),
+            "commands wait for typing"
+        );
+    }
+    assert_eq!(
+        all_palette_commands(HelpScreen::Trace),
+        commands_with(&["upgrade"])
+    );
+    assert_eq!(
+        all_palette_commands(HelpScreen::Overview),
+        commands_with(&["ctx", "scope", "upgradable"])
+    );
+    assert_eq!(
+        all_palette_commands(HelpScreen::UpgradeView),
+        commands_with(&["upgradable"])
+    );
+}
+
+#[test]
+fn typing_a_command_name_offers_it_only_where_it_applies() {
+    let screens = [
+        HelpScreen::Trace,
+        HelpScreen::Overview,
+        HelpScreen::UpgradeView,
+    ];
+    let offered = |screen, query: &str| palette_commands(screen, query);
+    assert_eq!(offered(HelpScreen::Trace, "upgrad"), ["upgrade"]);
+    assert_eq!(offered(HelpScreen::UpgradeView, "upgrad"), ["upgradable"]);
+    assert_eq!(offered(HelpScreen::Overview, "upgrad"), ["upgradable"]);
+    for (query, expected) in [("ctx", "ctx"), ("scope", "scope")] {
+        assert_eq!(offered(HelpScreen::Overview, query), [expected]);
+        assert!(offered(HelpScreen::Trace, query).is_empty(), "{query}");
+        assert!(
+            offered(HelpScreen::UpgradeView, query).is_empty(),
+            "{query}"
+        );
+    }
+    for screen in screens {
+        for query in EVERYWHERE {
+            assert!(
+                offered(screen, query).iter().any(|label| label == query),
+                "{screen:?} {query}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_palette_action_declares_its_screens() {
+    // Exhaustive on purpose: a new `PaletteAction` fails to compile here until its
+    // availability is decided. Order: trace, overview, upgrade view.
+    fn expected(action: &PaletteAction) -> [bool; 3] {
+        match action {
+            PaletteAction::FilterKind(_)
+            | PaletteAction::ClearKindFilter
+            | PaletteAction::OpenExcludePicker
+            | PaletteAction::OpenHealthPicker
+            | PaletteAction::OpenSkinPicker
+            | PaletteAction::OpenComposition
+            | PaletteAction::OpenXrd
+            | PaletteAction::ReloadConfig
+            | PaletteAction::Quit => [true, true, true],
+            PaletteAction::SwitchContext | PaletteAction::ChangeScope => [false, true, false],
+            PaletteAction::ToggleUpgradable => [false, true, true],
+            PaletteAction::OpenUpgradeView => [true, false, false],
+        }
+    }
+    let actions = [
+        PaletteAction::FilterKind(resource_kind("example.io", "XDb")),
+        PaletteAction::ClearKindFilter,
+        PaletteAction::OpenExcludePicker,
+        PaletteAction::OpenHealthPicker,
+        PaletteAction::SwitchContext,
+        PaletteAction::ChangeScope,
+        PaletteAction::ToggleUpgradable,
+        PaletteAction::OpenSkinPicker,
+        PaletteAction::OpenUpgradeView,
+        PaletteAction::OpenComposition,
+        PaletteAction::OpenXrd,
+        PaletteAction::ReloadConfig,
+        PaletteAction::Quit,
+    ];
+    let screens = [
+        HelpScreen::Trace,
+        HelpScreen::Overview,
+        HelpScreen::UpgradeView,
+    ];
+    for action in &actions {
+        for (index, screen) in screens.iter().enumerate() {
+            assert_eq!(
+                action.available_on(*screen),
+                expected(action)[index],
+                "{action:?} on {screen:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn executing_a_hidden_command_never_panics_or_changes_state() {
+    for screen in [
+        HelpScreen::Trace,
+        HelpScreen::Overview,
+        HelpScreen::UpgradeView,
+    ] {
+        for action in [
+            PaletteAction::SwitchContext,
+            PaletteAction::ChangeScope,
+            PaletteAction::ToggleUpgradable,
+            PaletteAction::OpenUpgradeView,
+        ] {
+            if action.available_on(screen) {
+                continue;
+            }
+            let mut app = palette_screen_app(screen);
+            app.open_palette();
+            let upgrade_view = app.upgrade_view;
+            assert!(matches!(app.execute_palette_action(action), UiAction::None));
+            assert!(app.modal.is_none() && !app.upgradable_only);
+            assert_eq!(app.upgrade_view, upgrade_view);
+            assert_eq!(app.mode, InputMode::Normal);
+        }
+    }
 }
 
 #[test]
@@ -10432,6 +10840,7 @@ fn overview_footer_keeps_mark_and_pause_before_the_upgrade_hints() {
         "p:pause",
         "u:upgrade",
         "a:mark upgradable",
+        "f:reconcile",
         "s:status",
         "Left/Right",
         "t:trace",
@@ -10446,6 +10855,42 @@ fn overview_footer_keeps_mark_and_pause_before_the_upgrade_hints() {
         assert!(line.width() <= previous_width);
         previous_width = line.width();
     }
+}
+
+#[test]
+fn overview_footer_drops_reconcile_after_the_display_hints_and_before_the_upgrade_hints() {
+    let groups = overview_footer_groups(false);
+    let full = fit_hints(&groups, 400);
+    assert!(full.ends_with("p:pause  f:reconcile"));
+    assert!(!fit_hints(&overview_footer_groups(true), 400).contains("f:reconcile"));
+    let footer = |width| fit_hints(&groups, width);
+    for width in (30..=200).rev() {
+        let line = footer(width);
+        if line.contains("a:mark upgradable") {
+            assert!(
+                line.contains("f:reconcile") || !line.contains("s:status"),
+                "{width}: {line}"
+            );
+        }
+        if line.contains("f:reconcile") {
+            assert!(
+                line.contains("a:mark upgradable") && line.contains("Space:mark"),
+                "{width}: {line}"
+            );
+        }
+    }
+    assert_eq!(
+        footer(150),
+        " Space:mark  ::command  /:filter  ?:help  d:describe  y:YAML  s:status  E:events  a:mark upgradable  u:upgrade  p:pause  f:reconcile"
+    );
+    assert_eq!(
+        footer(120),
+        " Space:mark  ::command  /:filter  ?:help  d:describe  y:YAML  a:mark upgradable  u:upgrade  p:pause  f:reconcile"
+    );
+    assert_eq!(
+        footer(100),
+        " Space:mark  ::command  /:filter  ?:help  d:describe  y:YAML  a:mark upgradable  u:upgrade  p:pause"
+    );
 }
 
 #[test]
@@ -11223,16 +11668,14 @@ fn enter_switches_to_the_highlighted_context_and_the_current_one_does_nothing() 
 }
 
 #[test]
-fn context_switching_is_refused_off_the_overview_during_changes_and_before_connecting() {
+fn context_switching_is_refused_during_changes_and_before_connecting() {
     let mut trace = app();
     trace.connection.initial_done = true;
-    trace.execute_palette_action(PaletteAction::SwitchContext);
-    assert!(trace.modal.is_none());
-    assert_eq!(trace.status, "Switch context from the overview");
     assert!(matches!(
-        trace.begin_context_switch("dev", None),
+        trace.execute_palette_action(PaletteAction::SwitchContext),
         UiAction::None
     ));
+    assert!(trace.modal.is_none() && trace.status.is_empty());
 
     let mut busy = connected_overview_app();
     busy.active_mutations
@@ -11683,9 +12126,11 @@ fn scope_is_a_palette_command_and_opens_from_the_overview_only() {
     assert!(matches!(scoped.modal, Some(Modal::ScopePicker { .. })));
 
     let mut trace = app();
-    open_scope(&mut trace);
-    assert!(trace.modal.is_none());
-    assert_eq!(trace.status, "Change the scope from the overview");
+    assert!(matches!(
+        trace.execute_palette_action(PaletteAction::ChangeScope),
+        UiAction::None
+    ));
+    assert!(trace.modal.is_none() && trace.status.is_empty());
 }
 
 #[test]
@@ -11894,6 +12339,229 @@ fn the_scope_picker_renders_at_100_and_150_columns() {
             }
         }
     }
+}
+
+#[test]
+fn every_read_only_refusal_reads_as_a_sentence() {
+    let press = |app: &mut App, code: KeyCode, modifiers: KeyModifiers| {
+        press_with(app, code, modifiers);
+    };
+    let cases = [
+        (KeyCode::Char('d'), KeyModifiers::CONTROL, "Deleting"),
+        (
+            KeyCode::Char('x'),
+            KeyModifiers::CONTROL,
+            "Removing finalizers",
+        ),
+        (
+            KeyCode::Char('f'),
+            KeyModifiers::NONE,
+            "Requesting a reconcile",
+        ),
+        (KeyCode::Char('p'), KeyModifiers::NONE, "Pausing"),
+        (KeyCode::Char('e'), KeyModifiers::NONE, "Editing"),
+    ];
+    for (code, modifiers, phrase) in cases {
+        let mut app = app();
+        app.config.read_only = true;
+        press(&mut app, code, modifiers);
+        assert_eq!(
+            app.status,
+            format!("{phrase} is disabled in read-only mode")
+        );
+    }
+    let mut overview = overview_app();
+    overview.config.read_only = true;
+    key(&mut overview, KeyCode::Char('u'));
+    assert_eq!(overview.status, "Upgrading is disabled in read-only mode");
+    for change in [
+        state::Change::Delete,
+        state::Change::Edit,
+        state::Change::Pause,
+        state::Change::Reconcile,
+        state::Change::RemoveFinalizers,
+        state::Change::Upgrade,
+    ] {
+        assert!(change.phrase().chars().next().unwrap().is_uppercase());
+    }
+}
+
+fn counts_app(xrs: usize, managed: usize, roots: usize, kinds: usize) -> App {
+    let mut app = overview_app();
+    let overview = app.overview.as_mut().unwrap();
+    overview.counts = screen::OverviewCounts {
+        xrs,
+        managed,
+        roots,
+        kinds,
+        need_attention: 0,
+        paused: 0,
+    };
+    overview.total = xrs;
+    app
+}
+
+#[test]
+fn panel_counts_use_the_singular_for_exactly_one() {
+    for (n, xrs, roots, kinds) in [
+        (0, "0 XRs", "0 roots", "0 kinds"),
+        (1, "1 XR", "1 root", "1 kind"),
+        (2, "2 XRs", "2 roots", "2 kinds"),
+    ] {
+        let app = counts_app(n, 0, n, n);
+        let text = panel_lines(&app, Some(80))[0].1.clone().unwrap();
+        assert_eq!(text, format!("Resources {xrs} · {roots} · {kinds}"));
+    }
+    let app = counts_app(1, 1, 1, 1);
+    assert_eq!(
+        panel_lines(&app, Some(80))[0].1.as_deref(),
+        Some("Resources 1 XR · 1 managed · 1 root · 1 kind")
+    );
+    let mut some_hidden = counts_app(1, 0, 1, 1);
+    some_hidden.overview.as_mut().unwrap().total = 3;
+    assert!(
+        panel_lines(&some_hidden, Some(80))[0]
+            .1
+            .as_deref()
+            .unwrap()
+            .starts_with("Resources 1 of 3 XRs")
+    );
+    some_hidden.overview.as_mut().unwrap().counts.xrs = 0;
+    some_hidden.overview.as_mut().unwrap().total = 1;
+    assert!(
+        panel_lines(&some_hidden, Some(80))[0]
+            .1
+            .as_deref()
+            .unwrap()
+            .starts_with("Resources 0 of 1 XR ·")
+    );
+}
+
+#[test]
+fn the_scope_row_counts_types_in_the_right_number() {
+    for (types, scoped, expected) in [
+        (0, 0, "Scope all groups"),
+        (1, 1, "Scope all groups · 1 type"),
+        (2, 2, "Scope all groups · 2 types"),
+    ] {
+        let mut app = overview_app();
+        let overview = app.overview.as_mut().unwrap();
+        overview.type_count = types;
+        overview.scope_types = scoped;
+        assert_eq!(panel_lines(&app, Some(80))[0].0, expected);
+    }
+    let mut limited = overview_app();
+    let overview = limited.overview.as_mut().unwrap();
+    overview.scope = crate::overview::Scope::parse(&["a.io".into()]).unwrap();
+    overview.type_count = 1;
+    overview.scope_types = 1;
+    assert_eq!(
+        panel_lines(&limited, Some(80))[0].0,
+        "Scope a.io (+ subgroups) · 1 of 1 type"
+    );
+    limited.overview.as_mut().unwrap().type_count = 80;
+    assert_eq!(
+        panel_lines(&limited, Some(80))[0].0,
+        "Scope a.io (+ subgroups) · 1 of 80 types"
+    );
+}
+
+#[test]
+fn the_scope_picker_counts_use_the_singular_for_exactly_one() {
+    let mut app = scope_app();
+    app.overview.as_mut().unwrap().groups = vec![
+        crate::overview::GroupSummary {
+            group: "one.io".into(),
+            types: 1,
+            xrs: 1,
+        },
+        crate::overview::GroupSummary {
+            group: "two.io".into(),
+            types: 2,
+            xrs: 0,
+        },
+    ];
+    app.overview.as_mut().unwrap().scope =
+        crate::overview::Scope::parse(&["one.io".into()]).unwrap();
+    open_scope(&mut app);
+    let rendered = render_to_string(&app, 120, 30);
+    assert!(rendered.contains("1 type · 1 XR"), "{rendered}");
+    assert!(rendered.contains("2 types · 0 XRs"), "{rendered}");
+    assert!(
+        rendered.contains("1 group selected · 1 XR type"),
+        "{rendered}"
+    );
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char(' '));
+    assert!(render_to_string(&app, 120, 30).contains("2 groups selected · 3 XR types"));
+}
+
+#[test]
+fn the_skipped_summary_counts_in_the_right_number() {
+    let skipped = |count: usize| {
+        (0..count)
+            .map(|index| crate::overview::SkippedType {
+                kind: format!("K{index}"),
+                group: "g.io".into(),
+                reason: "forbidden".into(),
+            })
+            .collect::<Vec<_>>()
+    };
+    for (skipped_count, listed, expected) in [
+        (1, 1, "1 of 1 type skipped: forbidden"),
+        (1, 2, "1 of 2 types skipped: forbidden"),
+        (2, 132, "2 of 132 types skipped: forbidden"),
+    ] {
+        let mut app = overview_app();
+        let generation = app.overview.as_ref().unwrap().generation;
+        let mut load = overview_load(&[("old", "XDb", "db-1")]);
+        load.skipped = skipped(skipped_count);
+        load.listed = listed;
+        app.apply_overview(generation, Ok(load));
+        assert_eq!(app.status, expected);
+    }
+}
+
+#[test]
+fn marking_and_discovery_statuses_use_the_right_number() {
+    let mut app = overview_app();
+    key(&mut app, KeyCode::Char('a'));
+    assert_eq!(app.status, "Marked 2 visible upgrades");
+    key(&mut app, KeyCode::Char('a'));
+    assert_eq!(app.status, "Marked 0 visible upgrades");
+    app.marked.clear();
+    app.filter = "old".into();
+    key(&mut app, KeyCode::Char('a'));
+    assert_eq!(app.status, "Marked 1 visible upgrade");
+
+    let mut view = app_for_upgrades();
+    open_upgrade(&mut view);
+    let generation = view.revisions.begin_refresh();
+    view.apply_revisions(generation, Ok(Vec::new()));
+    assert_eq!(view.status, "0 revision upgrades available");
+}
+
+#[test]
+fn exclusion_and_finalizer_counts_use_the_right_number() {
+    let mut app = app();
+    app.open_exclude_picker();
+    key(&mut app, KeyCode::Char(' '));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.status, "1 resource kind excluded");
+    app.open_exclude_picker();
+    key(&mut app, KeyCode::Char('x'));
+    key(&mut app, KeyCode::Enter);
+    assert!(
+        app.status.ends_with("resource kinds excluded"),
+        "{}",
+        app.status
+    );
+    app.open_exclude_picker();
+    key(&mut app, KeyCode::Char('a'));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.status, "All resource kinds shown");
 }
 
 #[test]
@@ -12319,6 +12987,37 @@ fn panel_rows_once_loaded_report_resources_health_upgrades_and_the_selection() {
 }
 
 #[test]
+fn the_selected_row_names_a_group_header_in_the_group_row_style_in_every_theme() {
+    use inspector::Tone;
+    for name in crate::theme::BUILTIN_NAMES {
+        let mut app = overview_app();
+        app.theme = app_with_theme(name, crate::config::ColorMode::Always).theme;
+        app.set_selection(0);
+        assert_eq!(app.selected_node().unwrap().role, NodeRole::Header);
+        let row = panel::overview_panel_rows(&app, None).pop().unwrap().left;
+        assert_eq!(row.label, "Selected");
+        let (text, tone) = &row.spans[0];
+        assert!(text.contains("example.io"), "{name}: {text}");
+        assert_eq!(*tone, Tone::GroupRow, "{name}");
+        let style = tone.style(&app.theme);
+        assert_eq!(style, app.theme.group_row(), "{name}");
+        assert_ne!(style.fg, app.theme.health(Health::Unhealthy).fg, "{name}");
+        assert_ne!(style.fg, Some(app.theme.palette.red()), "{name}");
+        assert_ne!(style.fg, Some(app.theme.palette.maroon()), "{name}");
+        assert_eq!(style.fg, Some(app.theme.palette.mauve()), "{name}");
+    }
+}
+
+#[test]
+fn the_selected_group_header_is_bold_only_without_colours() {
+    let mut app = overview_app();
+    app.theme = app_with_theme("catppuccin-mocha", crate::config::ColorMode::Never).theme;
+    let style = inspector::Tone::GroupRow.style(&app.theme);
+    assert_eq!(style.fg, None);
+    assert!(style.add_modifier.contains(Modifier::BOLD));
+}
+
+#[test]
 fn panel_selected_row_words_lag_like_the_composition_inspector() {
     use inspector::Tone;
     let mut app = overview_app();
@@ -12471,10 +13170,10 @@ fn panel_health_and_paused_use_warning_tones_only_when_they_apply() {
         }),
     );
     let rows = panel::overview_panel_rows(&app, Some(40));
-    assert_eq!(panel_text(&rows[0]).0, "Scope all groups · 1 types");
+    assert_eq!(panel_text(&rows[0]).0, "Scope all groups · 1 type");
     assert_eq!(
         panel_text(&rows[0]).1.unwrap(),
-        "Resources 1 of 3 XRs · 1 roots · 1 kinds"
+        "Resources 1 of 3 XRs · 1 root · 1 kind"
     );
     assert_eq!(
         panel_text(&rows[1]).1.unwrap(),
@@ -12755,14 +13454,14 @@ fn overview_footer_left_hints_follow_the_decided_groups_and_ignore_the_selection
     let full = fit_hints(&overview_footer_groups(false), 400);
     assert_eq!(
         full,
-        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  s:status  E:events  a:mark upgradable  u:upgrade  p:pause"
+        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  s:status  E:events  a:mark upgradable  u:upgrade  p:pause  f:reconcile"
     );
     let read_only = fit_hints(&overview_footer_groups(true), 400);
     assert_eq!(
         read_only,
         " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  s:status  E:events"
     );
-    for dropped in [" :upgrade", "f:reconcile", "ctrl-d", "e:edit"] {
+    for dropped in [" :upgrade", "ctrl-d", "e:edit"] {
         assert!(!full.contains(dropped), "{dropped}");
     }
     let mut app = overview_app();

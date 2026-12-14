@@ -288,9 +288,15 @@ side never moves with the selection. Selection-dependent hints (`Enter:details`,
 left hints, behind a dim `│` separator. The width reserved for the separator and
 slots depends only on the terminal width (`slot_region_width`) and the left hints
 depend only on that width and `--readonly`, so the slots keep their columns while
-the selection changes. With an active filter summary on the left, the slots start
-after the summary, or at the start of the reserved region when the summary is
-longer. Inapplicable slots are dimmed, and narrow terminals drop the region. The `?` help lists every key regardless.
+the selection changes. Active filters never touch the footer: they show in the table
+title (see below). Inapplicable slots are dimmed, and narrow terminals drop the region. The `?` help lists every key regardless.
+
+The table title carries every active filter: `/query`, `Kind: …`, `Health: …`,
+`Upgradable`, `Excluded: …` (or `Excluded kinds: N`), and `Find: …`, joined by ` · ` after
+`Resources [n/m]`, followed by the upgrade view's available count and the marked count.
+`fit_title` fits it to the table width by dropping parts in a fixed order (excluded kinds,
+find, kind, health, `/query`, upgradable, the available count, then the marked count),
+ending with `…` when it dropped something. `Resources [n/m]` never drops.
 
 ## Kubernetes operations
 

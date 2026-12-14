@@ -3,8 +3,6 @@ use super::*;
 use crate::model::Health;
 use crate::overview::{GroupSummary, Scope, SkippedType};
 
-pub(super) const OVERVIEW_ONLY: &str = "Only available in the overview and the upgrade view";
-
 pub(super) const UNKNOWN_CONTEXT: &str = "current context";
 
 pub(super) const OVERVIEW_TRACE_HINT: &str = "Open the trace from an XR row";
@@ -672,9 +670,9 @@ fn settle_allowed(
 fn skipped_summary(skipped: &[SkippedType], type_count: usize) -> Option<String> {
     let first = skipped.first()?;
     Some(text::sanitize(&format!(
-        "{} of {} types skipped: {}",
+        "{} of {} skipped: {}",
         skipped.len(),
-        type_count,
+        crate::text::counted(type_count, "type"),
         first.reason
     )))
 }

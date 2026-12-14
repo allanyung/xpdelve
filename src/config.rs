@@ -156,6 +156,8 @@ impl Config {
             Self::default()
         };
 
+        Scope::parse(&config.overview.scope)
+            .with_context(|| format!("invalid [overview] scope in {}", path.display()))?;
         config.validate()?;
         config.apply_cli(cli)?;
         config.validate()?;
@@ -198,6 +200,7 @@ impl Config {
             self.trace.interval_seconds = interval.as_secs();
         }
         if !cli.scope.is_empty() {
+            Scope::parse(&cli.scope).context("invalid --scope")?;
             self.overview.scope = cli.scope.clone();
         }
         Ok(())
@@ -416,6 +419,45 @@ mod tests {
         assert!(load(&["--scope="]).is_unlimited());
         let bad = Cli::parse_from(["xpdelve", "--config", config_arg, "--scope", "*.b.io"]);
         assert!(Config::load(&bad).is_err());
+    }
+
+    #[test]
+    fn scope_errors_name_where_the_value_came_from() {
+        use clap::Parser;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[overview]\nscope = ['*.from.file']\n").unwrap();
+        let config_arg = path.to_str().unwrap();
+        let from_file =
+            Config::load(&Cli::parse_from(["xpdelve", "--config", config_arg])).unwrap_err();
+        assert_eq!(
+            format!("{from_file:#}"),
+            format!(
+                "invalid [overview] scope in {}: entry \"*.from.file\" already matches subgroups; drop the \"*.\"",
+                path.display()
+            )
+        );
+        let good = directory.path().join("good.toml");
+        fs::write(&good, "[overview]\nscope = ['a.io']\n").unwrap();
+        let from_flag = Config::load(&Cli::parse_from([
+            "xpdelve",
+            "--config",
+            good.to_str().unwrap(),
+            "--scope",
+            "*.x",
+        ]))
+        .unwrap_err();
+        assert_eq!(
+            format!("{from_flag:#}"),
+            "invalid --scope: entry \"*.x\" already matches subgroups; drop the \"*.\""
+        );
+        let combined =
+            Config::load(&Cli::parse_from(["xpdelve", "--scope", "*,a.io"])).unwrap_err();
+        assert_eq!(
+            format!("{combined:#}"),
+            "invalid --scope: \"*\" means no limit and cannot be combined with other entries"
+        );
     }
 
     #[test]

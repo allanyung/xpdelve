@@ -1,6 +1,5 @@
 use super::cache::FrameCache;
 use super::render::{fuzzy_score, resource_kind_label};
-use super::screen::{OVERVIEW_ONLY, OVERVIEW_UNAVAILABLE};
 use super::*;
 
 pub(super) const ACTION_IN_PROGRESS: &str = "Kubernetes operation in progress...";
@@ -31,6 +30,31 @@ impl ProjectedNode {
             identity: self.identity.clone(),
             expected_uid: self.uid.clone(),
         })
+    }
+}
+
+/// A change xpdelve can make, named for the read-only refusal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Change {
+    Delete,
+    Edit,
+    Pause,
+    Reconcile,
+    RemoveFinalizers,
+    Upgrade,
+}
+
+impl Change {
+    /// A noun phrase that reads right before `is disabled in read-only mode`.
+    pub(super) const fn phrase(self) -> &'static str {
+        match self {
+            Self::Delete => "Deleting",
+            Self::Edit => "Editing",
+            Self::Pause => "Pausing",
+            Self::Reconcile => "Requesting a reconcile",
+            Self::RemoveFinalizers => "Removing finalizers",
+            Self::Upgrade => "Upgrading",
+        }
     }
 }
 
@@ -277,6 +301,8 @@ impl App {
         maybe_add_command(&mut entries, query, "xrd", PaletteAction::OpenXrd);
         maybe_add_command(&mut entries, query, "reload", PaletteAction::ReloadConfig);
         maybe_add_command(&mut entries, query, "quit", PaletteAction::Quit);
+        let screen = self.help_screen();
+        entries.retain(|(_, entry)| entry.action.available_on(screen));
         entries.sort_by(|(left_score, left), (right_score, right)| {
             right_score
                 .cmp(left_score)
@@ -337,10 +363,6 @@ impl App {
     /// Opens the scope picker on the overview. It starts from the session's current scope
     /// and shows `Loading API groups...` until the first load has delivered the groups.
     pub(super) fn open_scope_picker(&mut self) {
-        if self.screen != Screen::Overview {
-            self.status = "Change the scope from the overview".into();
-            return;
-        }
         let Some(overview) = &self.overview else {
             return;
         };
@@ -408,7 +430,6 @@ impl App {
 
     fn context_switch_refusal(&self) -> Option<&'static str> {
         contexts::switch_refusal(
-            self.screen == Screen::Overview,
             !self.active_mutations.is_empty(),
             self.connection.initial_done,
         )
@@ -447,6 +468,10 @@ impl App {
     }
 
     pub(super) fn execute_palette_action(&mut self, action: PaletteAction) -> UiAction {
+        if !action.available_on(self.help_screen()) {
+            self.leave_prompt();
+            return UiAction::None;
+        }
         match action {
             PaletteAction::FilterKind(kind) => self.kind_filter = Some(kind),
             PaletteAction::ClearKindFilter => self.kind_filter = None,
@@ -497,16 +522,7 @@ impl App {
             }
             PaletteAction::OpenUpgradeView => {
                 self.leave_prompt();
-                if self.screen == Screen::Overview {
-                    self.status = OVERVIEW_UNAVAILABLE.into();
-                    return UiAction::None;
-                }
-                // Opens the view; running it while already there leaves it untouched.
-                return if self.upgrade_view {
-                    UiAction::None
-                } else {
-                    self.enter_upgrade_view()
-                };
+                return self.enter_upgrade_view();
             }
             PaletteAction::OpenComposition => {
                 self.leave_prompt();
@@ -697,15 +713,15 @@ impl App {
             .collect()
     }
 
-    pub(super) fn ensure_writable(&mut self, action: &str) -> bool {
+    pub(super) fn ensure_writable(&mut self, change: Change) -> bool {
         if self.config.read_only {
-            self.status = format!("{action} is disabled in read-only mode");
+            self.status = format!("{} is disabled in read-only mode", change.phrase());
         }
         !self.config.read_only
     }
 
     pub(super) fn request_finalizers(&mut self) {
-        if !self.ensure_writable("Finalizer removal") {
+        if !self.ensure_writable(Change::RemoveFinalizers) {
             return;
         }
         let targets: Vec<FinalizerTarget> = self
@@ -750,7 +766,7 @@ impl App {
     }
 
     pub(super) fn request_delete(&mut self) {
-        if !self.ensure_writable("Delete") {
+        if !self.ensure_writable(Change::Delete) {
             return;
         }
         let targets: Vec<_> = self
@@ -767,7 +783,7 @@ impl App {
     }
 
     pub(super) fn request_reconcile(&mut self) -> UiAction {
-        if !self.ensure_writable("Reconcile") {
+        if !self.ensure_writable(Change::Reconcile) {
             return UiAction::None;
         }
         let targets: Vec<_> = self
@@ -783,7 +799,7 @@ impl App {
     }
 
     pub(super) fn request_pause_toggle(&mut self) -> UiAction {
-        if !self.ensure_writable("Pause") {
+        if !self.ensure_writable(Change::Pause) {
             return UiAction::None;
         }
         let entries = self.action_targets();
@@ -1256,10 +1272,6 @@ impl App {
     /// Toggles the overview's upgrades-available-only filter, keeping the selection when it
     /// survives.
     pub(super) fn toggle_upgradable_only(&mut self) {
-        if self.screen != Screen::Overview && !self.upgrade_view {
-            self.status = OVERVIEW_ONLY.into();
-            return;
-        }
         self.upgradable_only = !self.upgradable_only;
         self.status = if self.upgradable_only {
             "Showing only resources with upgrades available".into()

@@ -2,6 +2,7 @@ use super::inspector::{HeaderRow, Tone};
 use super::render::{HEADER_LABEL_WIDTH, bordered_block, header_lines, truncate_end};
 use super::upgrade::UpgradeInfo;
 use super::*;
+use crate::text::{counted, plural};
 
 /// Terminals narrower than this drop `Scope` and show one label/value pair per row.
 const TWO_PAIR_MIN_WIDTH: u16 = 100;
@@ -48,11 +49,12 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
     let tail = match (loaded, unlimited) {
         (false, true) => String::new(),
         (false, false) => " (+ subgroups)".to_owned(),
-        (true, true) => format!("{sep}{} types", overview.type_count),
+        (true, true) => format!("{sep}{}", counted(overview.type_count, "type")),
         (true, false) if no_match => format!(" (+ subgroups){sep}no API groups match"),
         (true, false) => format!(
-            " (+ subgroups){sep}{} of {} types",
-            overview.scope_types, overview.type_count
+            " (+ subgroups){sep}{} of {}",
+            overview.scope_types,
+            counted(overview.type_count, "type")
         ),
     };
     let entries = match left_value_width {
@@ -84,10 +86,15 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
         }];
     };
     let counts = overview.counts;
-    let of_total = if overview.total > counts.xrs {
-        format!("{} of {}", counts.xrs, overview.total)
+    let xrs = if overview.total > counts.xrs {
+        format!(
+            "{} of {} {}",
+            counts.xrs,
+            overview.total,
+            plural(overview.total, "XR")
+        )
     } else {
-        counts.xrs.to_string()
+        counted(counts.xrs, "XR")
     };
     let managed = if counts.managed > 0 {
         format!("{sep}{} managed", counts.managed)
@@ -97,8 +104,9 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
     let resources = HeaderRow::new(
         "Resources",
         format!(
-            "{of_total} XRs{managed}{sep}{} roots{sep}{} kinds",
-            counts.roots, counts.kinds
+            "{xrs}{managed}{sep}{}{sep}{}",
+            counted(counts.roots, "root"),
+            counted(counts.kinds, "kind")
         ),
         Tone::Revision,
     );
@@ -175,14 +183,15 @@ fn selected_summary(app: &App, snapshot: &Snapshot) -> Vec<(String, Tone)> {
     };
     let node = &snapshot.nodes[index];
     if node.role == NodeRole::Header {
-        let noun = if node.child_count == 1 {
-            "resource"
-        } else {
-            "resources"
-        };
         return vec![
-            (text::sanitize(&node.resource_kind.to_string()), Tone::Kind),
-            (format!("  {} {noun}", node.child_count), Tone::Revision),
+            (
+                text::sanitize(&node.resource_kind.to_string()),
+                Tone::GroupRow,
+            ),
+            (
+                format!("  {}", counted(node.child_count, "resource")),
+                Tone::Revision,
+            ),
         ];
     }
     let composition = crate::inspect::spec_name(&node.object, "compositionRef")

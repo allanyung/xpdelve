@@ -29,9 +29,33 @@ fn is_bidi_control(character: char) -> bool {
     )
 }
 
+/// `noun` with an `s` unless `count` is exactly one. Regular nouns only.
+pub fn plural(count: usize, noun: &str) -> String {
+    if count == 1 {
+        noun.to_owned()
+    } else {
+        format!("{noun}s")
+    }
+}
+
+/// `count` followed by `noun` in the right number: `1 type`, `2 types`, `0 types`.
+pub fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {}", plural(count, noun))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nouns_take_an_s_unless_there_is_exactly_one() {
+        assert_eq!(plural(0, "type"), "types");
+        assert_eq!(plural(1, "type"), "type");
+        assert_eq!(plural(2, "type"), "types");
+        assert_eq!(counted(0, "XR"), "0 XRs");
+        assert_eq!(counted(1, "XR"), "1 XR");
+        assert_eq!(counted(2, "resource kind"), "2 resource kinds");
+    }
 
     #[test]
     fn encodes_terminal_and_bidi_controls_but_keeps_layout() {

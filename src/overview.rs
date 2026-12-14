@@ -367,6 +367,21 @@ pub fn parse_aggregated_discovery(list: &Value) -> Vec<DiscoveredResource> {
     resources
 }
 
+/// Why a list of scope entries was rejected.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ScopeError {
+    #[error("entry cannot be empty")]
+    Empty,
+    #[error("entry {0:?} cannot contain whitespace or '/'")]
+    BadCharacter(String),
+    #[error("\"*\" means no limit and cannot be combined with other entries")]
+    StarWithOthers,
+    #[error("entry {0:?} already matches subgroups; drop the \"*.\"")]
+    RedundantStar(String),
+    #[error("entry {0:?} uses a wildcard; use \"*\" alone for no limit")]
+    Wildcard(String),
+}
+
 /// The API groups whose roots the overview shows. Empty means every group. Entries are
 /// lowercase, and each also matches every subgroup of itself.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -377,8 +392,8 @@ pub struct Scope {
 impl Scope {
     /// Builds a scope from raw entries, the one place that validates them for the command
     /// line and the configuration alike. A single `*`, or a single empty entry such as
-    /// `--scope=`, means no limit.
-    pub fn parse(entries: &[String]) -> anyhow::Result<Self> {
+    /// `--scope=`, means no limit. Callers add where the entries came from.
+    pub fn parse(entries: &[String]) -> Result<Self, ScopeError> {
         let trimmed: Vec<&str> = entries.iter().map(|entry| entry.trim()).collect();
         if matches!(trimmed.as_slice(), [] | [""] | ["*"]) {
             return Ok(Self::default());
@@ -386,23 +401,19 @@ impl Scope {
         let mut groups: Vec<String> = Vec::new();
         for entry in trimmed {
             if entry.is_empty() {
-                anyhow::bail!("scope entry cannot be empty");
+                return Err(ScopeError::Empty);
             }
             if entry.contains('/') || entry.chars().any(char::is_whitespace) {
-                anyhow::bail!("scope entry {entry:?} cannot contain whitespace or '/'");
+                return Err(ScopeError::BadCharacter(entry.to_owned()));
             }
             if entry == "*" {
-                anyhow::bail!("\"*\" means no limit and cannot be combined with other entries");
+                return Err(ScopeError::StarWithOthers);
             }
             if entry.starts_with("*.") {
-                anyhow::bail!(
-                    "scope entry {entry:?}: entries already match subgroups; drop the \"*.\""
-                );
+                return Err(ScopeError::RedundantStar(entry.to_owned()));
             }
             if entry.contains('*') {
-                anyhow::bail!(
-                    "scope entry {entry:?}: wildcards are not supported; use \"*\" alone for no limit"
-                );
+                return Err(ScopeError::Wildcard(entry.to_owned()));
             }
             let entry = entry.to_lowercase();
             if !groups.contains(&entry) {
@@ -785,13 +796,29 @@ mod tests {
             ["a.io", "b.io"]
         );
         let message = |entries: &[&str]| parse(entries).unwrap_err().to_string();
-        assert!(message(&["*.x.io"]).contains("drop the \"*.\""));
-        assert!(message(&["a*"]).contains("wildcards are not supported"));
-        assert!(message(&["*io"]).contains("wildcards are not supported"));
-        assert!(message(&["*", "a.io"]).contains("cannot be combined"));
-        assert!(message(&["a.io", ""]).contains("cannot be empty"));
-        assert!(message(&["a b"]).contains("whitespace"));
+        assert_eq!(
+            message(&["*.x.io"]),
+            "entry \"*.x.io\" already matches subgroups; drop the \"*.\""
+        );
+        assert_eq!(
+            message(&["a*"]),
+            "entry \"a*\" uses a wildcard; use \"*\" alone for no limit"
+        );
+        assert!(message(&["*io"]).contains("uses a wildcard"));
+        assert_eq!(
+            message(&["*", "a.io"]),
+            "\"*\" means no limit and cannot be combined with other entries"
+        );
+        assert_eq!(message(&["a.io", ""]), "entry cannot be empty");
+        assert_eq!(
+            message(&["a b"]),
+            "entry \"a b\" cannot contain whitespace or '/'"
+        );
         assert!(message(&["a/b"]).contains("whitespace or '/'"));
+        assert!(
+            !message(&["*.x.io"]).contains("scope"),
+            "the message does not repeat the word"
+        );
     }
 
     #[test]

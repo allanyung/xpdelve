@@ -261,6 +261,29 @@ enum PaletteAction {
     Quit,
 }
 
+impl PaletteAction {
+    /// The screens that offer this command. The match is exhaustive on purpose: a new
+    /// command cannot be added without deciding where it applies.
+    fn available_on(&self, screen: HelpScreen) -> bool {
+        match self {
+            Self::FilterKind(_)
+            | Self::ClearKindFilter
+            | Self::OpenExcludePicker
+            | Self::OpenHealthPicker
+            | Self::OpenSkinPicker
+            | Self::OpenComposition
+            | Self::OpenXrd
+            | Self::ReloadConfig
+            | Self::Quit => true,
+            Self::SwitchContext | Self::ChangeScope => screen == HelpScreen::Overview,
+            Self::ToggleUpgradable => {
+                matches!(screen, HelpScreen::Overview | HelpScreen::UpgradeView)
+            }
+            Self::OpenUpgradeView => screen == HelpScreen::Trace,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PaletteEntry {
     label: String,

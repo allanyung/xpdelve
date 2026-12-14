@@ -113,7 +113,7 @@ impl ScopeSelection {
         &self,
         highlighted: Option<&ScopeRow>,
         groups: &[GroupSummary],
-    ) -> anyhow::Result<Scope> {
+    ) -> Result<Scope, crate::overview::ScopeError> {
         if self.all {
             return Ok(Scope::default());
         }

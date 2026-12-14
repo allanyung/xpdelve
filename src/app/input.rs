@@ -2,7 +2,7 @@ use super::inspector::inspector_key_tab;
 use super::render::*;
 use super::screen::OVERVIEW_UNAVAILABLE;
 use super::selection::*;
-use super::state::{chosen_finalizers, finalizer_removals};
+use super::state::{Change, chosen_finalizers, finalizer_removals};
 use super::*;
 
 fn vertical_wheel_delta(mouse: MouseEvent, count: usize) -> Option<isize> {
@@ -310,9 +310,9 @@ impl App {
         );
         if changes_resource
             && !self.ensure_writable(match action {
-                ContextAction::Edit => "Edit",
-                ContextAction::Pause => "Pause",
-                _ => "Reconcile",
+                ContextAction::Edit => Change::Edit,
+                ContextAction::Pause => Change::Pause,
+                _ => Change::Reconcile,
             })
         {
             return None;
@@ -940,10 +940,10 @@ impl App {
                     ListPickerAction::Select(_) => {
                         self.excluded_kinds.clone_from(excluded);
                         let count = self.excluded_kinds.len();
-                        self.status = match count {
-                            0 => "All resource kinds shown".into(),
-                            1 => "1 resource kind excluded".into(),
-                            _ => format!("{count} resource kinds excluded"),
+                        self.status = if count == 0 {
+                            "All resource kinds shown".into()
+                        } else {
+                            format!("{} excluded", crate::text::counted(count, "resource kind"))
                         };
                         self.modal = None;
                         self.set_selection(self.selection.visible_index);
@@ -1180,7 +1180,7 @@ impl App {
                 }
             }
             (KeyCode::Char('e'), _) => {
-                if self.ensure_writable("Edit")
+                if self.ensure_writable(Change::Edit)
                     && let Some(target) = self.selected_target()
                 {
                     return UiAction::Edit(target);

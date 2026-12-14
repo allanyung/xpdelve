@@ -57,13 +57,10 @@ pub(super) fn matching(entries: &[ContextEntry], filter: &str) -> Vec<usize> {
 
 /// Why a context switch cannot start now, if it cannot.
 pub(super) fn switch_refusal(
-    on_overview: bool,
     mutations_in_flight: bool,
     initial_connect_done: bool,
 ) -> Option<&'static str> {
-    if !on_overview {
-        Some("Switch context from the overview")
-    } else if mutations_in_flight {
+    if mutations_in_flight {
         Some("Wait for running changes to finish before switching context")
     } else if !initial_connect_done {
         Some("Still connecting; try again in a moment")
@@ -188,21 +185,17 @@ contexts:
 
     #[test]
     fn refusals_follow_the_guards_in_order() {
-        assert_eq!(
-            switch_refusal(false, true, false),
-            Some("Switch context from the overview")
-        );
         assert!(
-            switch_refusal(true, true, true)
+            switch_refusal(true, true)
                 .unwrap()
                 .contains("running changes")
         );
         assert!(
-            switch_refusal(true, false, false)
+            switch_refusal(false, false)
                 .unwrap()
                 .contains("Still connecting")
         );
-        assert_eq!(switch_refusal(true, false, true), None);
+        assert_eq!(switch_refusal(false, true), None);
     }
 
     #[test]

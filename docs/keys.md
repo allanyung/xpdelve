@@ -38,9 +38,9 @@ listed here works the same on both screens.
 | `Esc` | Clear marks, then filters. In a trace opened from the overview, then go back. In the upgrade view: marks, then the filter, then leave the view | Clear marks, then filters |
 | `p`, `f` | Pause, reconcile (not in the upgrade view) | Pause, reconcile |
 | `Ctrl+D`, `Ctrl+X`, `e` | Delete, remove finalizers, edit | Not available |
-| `:upgrade` | Open the revision upgrade view | Not available |
-| `:upgradable` | Upgrade view only | Toggle the upgradable filter |
-| `:ctx` | Refused with a status message | Open the context picker |
+| `:upgrade` | Open the revision upgrade view | Not offered |
+| `:upgradable` | Offered in the upgrade view only | Toggle the upgradable filter |
+| `:ctx`, `:scope` | Not offered | Open the context or scope picker |
 
 ### Move and expand
 
@@ -277,6 +277,15 @@ view is open, even across refreshes. Esc or `q` closes it. The footer's
 `Enter:details` slot is active only when the selected resource has details
 available, not simply when it is unhealthy, and is dimmed otherwise. The `s` key continues to show the resource's raw status YAML.
 
+### Table title and active filters
+
+The table title shows every active filter, so the footer always keeps the key hints:
+`Resources [3/8] · /query · Kind: XDb · Health: Unhealthy · Upgradable · Excluded: a, b ·
+Find: text`, then the marked count. With more than two excluded kinds it reads
+`Excluded kinds: N`. On a narrow table xpdelve drops parts in this order: excluded kinds,
+find, kind, health, `/query`, upgradable, the upgrade view's available count, and the
+marked count, ending with `…`. `Resources [n/m]` always stays.
+
 ### Footer hints
 
 This section covers the trace footer. The [overview footer](#overview-footer) differs.
@@ -431,7 +440,7 @@ so the tree still reads correctly. Other siblings are hidden. The filter combine
 with the `/` text filter, the kind filter, the health filter, and `:exclude`: a
 resource must pass all of them to show, and only its ancestors are kept
 regardless. Like the text filter, it ignores collapsed rows while it is on. The
-table title shows `upgradable`, and the summary panel's Upgrades row does not
+table title shows `Upgradable`, and the summary panel's Upgrades row does not
 change.
 
 Toggling keeps the highlighted resource when it still shows, and otherwise
@@ -439,8 +448,8 @@ selects the first row. The filter survives refreshes and opening a trace, and
 `Esc` clears it with the other filters. While the revisions are loading the table
 says `Checking Composition revisions...`, if discovery failed it says `Revision
 discovery failed`, and if nothing has an upgrade it says `No resources with
-upgrades available`. `v` and `:upgradable` do nothing in a trace beyond a status
-message.
+upgrades available`. `v` does nothing in a plain trace, and `:upgradable` is not offered
+there.
 
 ### Marking and upgrades
 
@@ -497,18 +506,17 @@ list calls and tens of megabytes. A kind that cannot be listed, for example beca
 RBAC denies it, is skipped, and so is a referenced kind the cluster does not
 serve. Core group kinds such as `Secret` are deliberately never listed and are not
 reported. The status line reports
-`N of M types skipped` with the first reason.
+`N of M types skipped` with the first reason (`1 of 1 type skipped` when there is one).
 
 ### Overview footer
 
 The footer's left side holds `Left/Right:collapse/expand`, `Space:mark`,
 `::command`, `/:filter`, `v:upgradable`, `?:help`, `d:describe`, `y:YAML`,
 `s:status`, and `E:events`. Without `--readonly` it also holds `a:mark upgradable`, `u:upgrade`,
-and `p:pause`. As the line narrows, hints drop in this order: `v:upgradable`,
-`t:trace`, `Left/Right`, `E:events` and `s:status`, `a:mark upgradable`,
+`p:pause`, and `f:reconcile`. As the line narrows, hints drop in this order: `v:upgradable`,
+`t:trace`, `Left/Right`, `E:events` and `s:status`, `f:reconcile`, `a:mark upgradable`,
 `u:upgrade`, `p:pause`, and `Space:mark`. `::command`, `/:filter`, `d:describe`,
-`y:YAML`, and `?:help` stay. It has no
-`f:reconcile` hint, but `f` works and `?` lists it. The three fixed slots follow
+`y:YAML`, and `?:help` stay. The three fixed slots follow
 the dim `│` and the first is `Enter:details`. It is active when the highlighted row
 has problem details and dimmed on a header or a row without them.
 `i/I:inspect` and `h/l:scroll` behave as in the [main view](#footer-hints), and
@@ -552,9 +560,9 @@ name or cluster, so `q`, `j`, and `k` are typed text here, unlike in the other p
 Backspace deletes, Up and Down or Ctrl+K and Ctrl+J move, Enter switches, and Esc
 cancels. Choosing the context already in use only closes the picker.
 
-The switch is only available on the overview. In a trace `:ctx` sets the status
-`Switch context from the overview`. It is refused while a change such as a pause is
-still running, and before the first connection attempt has finished.
+The switch is only available on the overview, so `:ctx` is not offered in the palette
+anywhere else. It is refused while a change such as a pause is still running, and
+before the first connection attempt has finished.
 
 xpdelve keeps the current view and client usable while it connects, with the status
 `Connecting to <context>...`. On success it starts over on the new cluster: the
@@ -601,7 +609,7 @@ is a separate exact-match filter and does not retain non-matching ancestors.
 
 Typing in the `/` prompt (and in the `Ctrl+F` find prompt) applies immediately:
 rows filter and matching text is highlighted as you type, and the active filter
-appears in the table title (`Resources [3/8] /query`). Enter keeps the text and
+appears in the table title (`Resources [3/8] · /query`). Enter keeps the text and
 Esc restores whatever was active before the prompt opened. Matched characters in
 the table are bold yellow (bold and underlined on the selected row); a field
 filter such as `status:error` marks only that column. The `/` find inside the
@@ -624,7 +632,7 @@ whose kind exactly matches the selection. Non-matching resources, including
 ancestor rows, are hidden. If the same kind occurs in more than one API group,
 each entry is qualified as `Kind.group` and filters only that group.
 
-The selected kind is shown as `Kind: <name>` below the tree and remains active
+The selected kind is shown as `Kind: <name>` in the table title and remains active
 across trace refreshes.
 
 ### Palette commands
@@ -633,16 +641,20 @@ across trace refreshes.
 | --- | --- |
 | `:clear` | Remove the active kind filter; an independent `/` text filter remains active |
 | `:exclude` | Choose resource kinds to hide for the current session |
-| `:upgrade` | Open the [revision upgrade view](#revision-upgrade-view) |
+| `:upgrade` | Trace only: open the [revision upgrade view](#revision-upgrade-view) |
 | `:composition` | Open the inspector on the Composition tab for the selected composite or claim |
 | `:xrd` | Open the inspector on the XRD tab for the selected composite or claim |
 | `:health` | Show all resources, only healthy resources, or resources requiring attention |
-| `:upgradable` | Overview only: toggle the upgrades-available-only filter, like `v`. In a trace it reports that it is overview only |
+| `:upgradable` | Overview and upgrade view: toggle the upgrades-available-only filter, like `v` |
 | `:ctx` | Overview only: open the [context picker](#switching-contexts) |
 | `:scope` | Overview only: open the [scope picker](#changing-the-scope) |
 | `:skin` | Open the built-in theme picker; applying a theme also saves it to the active configuration file |
 | `:reload` | Reload the active configuration file, preserving command-line overrides and session state |
 | `:quit` | Exit xpdelve through the normal shutdown path |
+
+The palette offers only the commands that work on the current screen: `:upgrade` on a
+trace, `:upgradable` on the overview and in the upgrade view, `:ctx` and `:scope` on the
+overview, and every other command everywhere. Commands appear once you type.
 
 Esc while the palette is open closes it without changing the current kind.
 
@@ -719,10 +731,11 @@ carry the versions. Labels are dimmed and padded to a fixed column; long values,
 a long resource name, are cut with `…`.
 
 Values are coloured by field, from the active skin's palette (as in the Sofka header):
-`Resource` peach; Composition `Name` green; XRD `Kind` maroon; `Mode` and `Claim kind`
-mauve; XRD `Group` sapphire; function names sky; the revision number in the normal text
+`Resource` peach; Composition `Name` green; XRD `Kind` in the group colour (bold mauve,
+the same as the group rows in the overview); `Mode` and `Claim kind` plain mauve; XRD
+`Group` sapphire; function names sky; the revision number in the normal text
 colour, its lag in the warning (yellow) colour and `(current)` green. Without colours,
-`Resource`, `Name` and the lag marker are bold instead.
+`Resource`, `Name`, the XRD `Kind` and the lag marker are bold instead.
 
 The summary takes only the rows it needs, at most a third of the screen. Both panels are
 shown in every state from the first frame, so the layout does not change as data arrives:

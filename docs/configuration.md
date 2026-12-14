@@ -124,7 +124,9 @@ A single `*` means no limit. An empty list does too. xpdelve rejects an empty en
 an entry containing whitespace or `/`, an entry such as `*.example.org` (entries
 already match subgroups, so drop the `*.`), any other use of `*`, and `*` combined
 with other entries. It checks entries when it loads the configuration, so a mistake
-fails at startup.
+fails at startup, and the error says where the value came from, for example
+`invalid --scope: entry "*.x" already matches subgroups; drop the "*."` or
+`invalid [overview] scope in <path>: ...`.
 
 The `--scope API-GROUP` flag takes a group or a comma separated list, and you can
 repeat it. When you pass the flag at all, its list replaces `scope` from the file,
