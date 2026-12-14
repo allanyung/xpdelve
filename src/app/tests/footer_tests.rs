@@ -914,6 +914,7 @@ fn overview_footer_left_hints_follow_the_decided_groups_and_ignore_the_selection
 fn overview_footer_slots_read_enter_details_and_dim_without_details() {
     let mut app = managed_overview_app();
     key(&mut app, KeyCode::Char(']'));
+    key(&mut app, KeyCode::Char(']'));
     let width = 150;
     let footer_row = 28;
     let dim_of = |app: &App, text: &str| {

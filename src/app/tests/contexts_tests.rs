@@ -205,12 +205,12 @@ fn context_menu_pads_the_longest_label_on_both_sides() {
 #[test]
 fn a_context_switch_resets_the_level() {
     let mut app = connected_overview_app();
-    app.overview.as_mut().unwrap().expansion = screen::Expansion::Expanded;
+    app.overview.as_mut().unwrap().expansion = screen::Expansion::Everything;
     app.connection.begin_switch("dev".into());
     app.commit_context_switch();
     assert_eq!(
         app.overview.as_ref().unwrap().expansion,
-        screen::Expansion::Default
+        screen::Expansion::Roots
     );
 }
 
