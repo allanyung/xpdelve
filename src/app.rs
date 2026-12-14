@@ -735,6 +735,7 @@ mod help;
 mod input;
 mod inspector;
 mod nav;
+mod overview_render;
 mod panel;
 mod render;
 mod runtime;
@@ -822,5 +823,4 @@ impl Mode {
 }
 
 #[cfg(test)]
-#[path = "app/tests.rs"]
 mod tests;

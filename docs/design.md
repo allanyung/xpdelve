@@ -24,7 +24,7 @@ no static stdin or file mode. Reserved commands are `version`, `info`, and
 `--scope` and `[overview] scope` limit the roots the overview shows to the given API
 groups and their subgroups: every entry is a suffix match on a dot boundary. The flag is
 an error together with a resource or a reserved command. `Scope::parse` in
-`src/overview.rs` is the one place that validates and lowercases entries for both, at
+`src/overview/scope.rs` is the one place that validates and lowercases entries for both, at
 startup, not when the overview first loads. A single `*` means no limit. `:scope` changes the session scope from a picker built from
 `GroupSummary` rows (every XR group with its type count, and an XR count for the groups the
 load fetched) that each load stores; applying it cancels the running load and bumps the
@@ -79,9 +79,11 @@ Kubernetes::discover           one aggregated discovery request: XR types + kind
         AppEvent::OverviewLoaded  generation checked, then apply_overview
 ```
 
-The overview does not call the Crossplane CLI. `src/overview.rs` holds the pure parts
+The overview does not call the Crossplane CLI. `src/overview/` holds the pure parts
 (type selection, the discovery catalog, managed kind derivation, `Scope`, `build_forest`). The refresh logic
 and the per-screen view state live in `src/app/screen.rs`.
+Rendering that only the overview needs (the table title that carries the active filters, the
+context and scope pickers, and the hidden-marks confirmation) lives in `src/app/overview_render.rs`.
 
 The refresh contract matches the trace's. One load runs at a time, and a
 request made during a load sets a pending flag that starts one more load when

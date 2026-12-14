@@ -1,4 +1,5 @@
 use super::inspector::inspector_key_tab;
+use super::overview_render::{context_picker_viewport, scope_picker_viewport};
 use super::render::*;
 use super::screen::OVERVIEW_UNAVAILABLE;
 use super::selection::*;
