@@ -67,8 +67,8 @@ fn controller_owner(object: &Value) -> Option<Owner<'_>> {
 
 /// The parents that `children` name and that are not `known` yet, which are then marked
 /// known. An owner kind the catalog does not serve goes to `skipped`.
-fn wanted(
-    children: &[Value],
+fn wanted<'a>(
+    children: impl IntoIterator<Item = &'a Value>,
     catalog: &Catalog,
     known: &mut BTreeSet<Key>,
     skipped: &mut Vec<SkippedType>,
@@ -114,6 +114,46 @@ fn wanted(
     requests.into_values().collect()
 }
 
+/// The XRs in scope and the XRs they reference, directly or not. The closure fetch lists
+/// whole nested types, so other XRs of those types come along and must not get parents.
+fn reachable<'a>(xrs: &'a [Value], scope: &Scope) -> Vec<&'a Value> {
+    let keys: Vec<Option<Key>> = xrs.iter().map(object_key).collect();
+    let index: BTreeMap<&Key, usize> = keys
+        .iter()
+        .enumerate()
+        .filter_map(|(position, key)| Some((key.as_ref()?, position)))
+        .collect();
+    let mut seen = vec![false; xrs.len()];
+    let mut queue: Vec<usize> = Vec::new();
+    for (position, key) in keys.iter().enumerate() {
+        if key.as_ref().is_some_and(|key| scope.includes(key.group())) {
+            seen[position] = true;
+            queue.push(position);
+        }
+    }
+    while let Some(position) = queue.pop() {
+        let namespace = keys[position].as_ref().and_then(Key::namespace);
+        for reference in xrs[position]
+            .pointer("/spec/crossplane/resourceRefs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let found = ref_keys(reference, namespace)
+                .iter()
+                .find_map(|key| index.get(key).copied());
+            if let Some(child) = found.filter(|&child| !seen[child]) {
+                seen[child] = true;
+                queue.push(child);
+            }
+        }
+    }
+    xrs.iter()
+        .zip(seen)
+        .filter_map(|(xr, seen)| seen.then_some(xr))
+        .collect()
+}
+
 /// Whether `parent` is the object `request` named and lists one of its children.
 fn accepts(request: &ParentRequest, parent: &Value) -> bool {
     let namespace = parent
@@ -153,12 +193,21 @@ where
     let mut known: BTreeSet<Key> = xrs.iter().filter_map(object_key).collect();
     let mut level_start = 0;
     for level in 0..=PARENT_CHAIN_MAX_LEVELS {
-        let children = if level == 0 {
-            xrs
+        let requests = if level == 0 {
+            wanted(
+                reachable(xrs, scope),
+                catalog,
+                &mut known,
+                &mut found.skipped,
+            )
         } else {
-            &found.objects[level_start..]
+            wanted(
+                &found.objects[level_start..],
+                catalog,
+                &mut known,
+                &mut found.skipped,
+            )
         };
-        let requests = wanted(children, catalog, &mut known, &mut found.skipped);
         if requests.is_empty() {
             break;
         }
@@ -427,6 +476,14 @@ mod tests {
         )
         .await;
         assert!(calls.is_empty() && parents.objects.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_xr_that_no_in_scope_xr_references_gets_no_parent() {
+        let stray = node("p.io", "XTop", "stray", Some(("XParent", "pa")), &[]);
+        let store = Store::from([("pa", Ok(parent_of_c()))]);
+        let (parents, calls) = run(&[stray], &scope(&["in.io"]), &store).await;
+        assert!(calls.is_empty() && parents.objects.is_empty() && parents.skipped.is_empty());
     }
 
     #[tokio::test]

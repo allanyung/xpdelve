@@ -22,6 +22,10 @@ pub(super) struct Key {
 }
 
 impl Key {
+    pub(super) fn group(&self) -> &str {
+        &self.group
+    }
+
     pub(super) fn namespace(&self) -> Option<&str> {
         self.namespace.as_deref()
     }
