@@ -7,7 +7,7 @@ use super::footer::{
     DETAILS_SLOT, INSPECT_SLOT, SCROLL_SLOT, SLOT_SEPARATOR, content_modal_footer, fit_hints,
     main_footer_groups, overview_footer_groups, slot_region_width, upgrade_footer_groups,
 };
-use super::inspector::{HeaderRow, InspectorHeader, inspector_header};
+use super::inspector::{HeaderRow, InspectorHeader, diff_title, inspector_header};
 use super::overview_render::*;
 use super::panel::{overview_panel_row_count, render_overview_panel};
 use super::selection::*;
@@ -1004,9 +1004,8 @@ fn build_rendered_tree(
                     && app.collapse_applies()
                     && app.collapsed.contains(&node.identity)
             })
-            .filter(|infos| infos.by_node[*index].state != UpgradeState::Available)
-            .map(|infos| infos.below[*index])
-            .filter(|count| *count > 0);
+            .filter(|infos| infos.below[*index] > 0)
+            .map(|infos| infos.below[*index] + usize::from(infos.by_node[*index].plan.is_some()));
         below.push(hidden);
         let row = plan.row(
             node,
@@ -2475,6 +2474,7 @@ enum TextViewTitle<'a> {
         identity: Option<&'a str>,
         active: InspectorTab,
         header: Option<&'a InspectorHeader>,
+        diff: bool,
     },
 }
 
@@ -2567,7 +2567,14 @@ fn render_text_view(
     let TextViewStyle { theme, ascii } = style;
     let (kind, summary) = match &title {
         TextViewTitle::Plain { kind, .. } => (*kind, None),
-        TextViewTitle::Tabs { header, .. } => (ContentKind::Inspector, *header),
+        TextViewTitle::Tabs { header, diff, .. } => (
+            if *diff {
+                ContentKind::Diff
+            } else {
+                ContentKind::Inspector
+            },
+            *header,
+        ),
     };
     let layout = ContentLayout::new(area, kind, summary.map_or(0, |summary| summary.rows.len()));
     let mut suffix = Vec::new();
@@ -2607,6 +2614,7 @@ fn render_text_view(
                 identity: None,
                 active,
                 header: None,
+                diff: false,
             };
             let panel = bordered_block(
                 strip.compose(
@@ -2716,12 +2724,16 @@ pub(super) fn render_modal(
             target,
             tab,
             load,
+            diff,
             content,
             state,
             selection,
         } => {
             let identity = target.identity.to_string();
-            let header = inspector_header(load, *tab, &identity);
+            let mut header = inspector_header(load, *tab, &identity);
+            if let Some(diff) = diff {
+                header.content_title = diff_title(diff);
+            }
             render_text_view(
                 frame,
                 area,
@@ -2729,6 +2741,7 @@ pub(super) fn render_modal(
                     identity: Some(&identity),
                     active: *tab,
                     header: Some(&header),
+                    diff: diff.is_some(),
                 },
                 content,
                 state,
@@ -3384,6 +3397,7 @@ pub(super) fn styled_content_line<'a>(
         ContentKind::Describe if line.ends_with(':') => theme.syntax_heading(),
         ContentKind::Yaml => return yaml_line(line, query, theme),
         ContentKind::Inspector => return inspector_line(line, query, theme),
+        ContentKind::Diff => return diff_line(line, query, theme),
         ContentKind::Describe
         | ContentKind::Events
         | ContentKind::Error
@@ -3394,6 +3408,16 @@ pub(super) fn styled_content_line<'a>(
 
 pub(super) fn yaml_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'a> {
     with_search_overlay(yaml_syntax_line(line, theme), line, query, theme)
+}
+
+pub(super) fn diff_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'a> {
+    let style = match line.chars().next() {
+        Some('+') => theme.diff_added(),
+        Some('-') => theme.diff_removed(),
+        Some('@') => theme.diff_hunk(),
+        _ => Style::default(),
+    };
+    highlighted_line(line, query, style, theme)
 }
 
 pub(super) fn inspector_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'a> {
@@ -3737,7 +3761,8 @@ pub(super) fn content_modal_area(area: Rect, kind: ContentKind) -> Rect {
         ContentKind::Describe
         | ContentKind::Yaml
         | ContentKind::Events
-        | ContentKind::Inspector => area,
+        | ContentKind::Inspector
+        | ContentKind::Diff => area,
         ContentKind::Error => centered(
             area,
             area.width.saturating_mul(90) / 100,

@@ -141,7 +141,7 @@ panel reports the scope, counts, available upgrades, health, and paused XRs, and
 the top line shows the kube context. The `NAMESPACE`, `UPGRADE`, `CURRENT`,
 `LATEST`, and `COMPOSITION` columns show which XRs have a newer Composition
 revision. A collapsed XR with upgradable XRs beneath it shows `N ↑`, coloured like `Available ↑`, in
-`UPGRADE` (`99+` above 99) unless it has an upgrade of its own.
+`UPGRADE` (`99+` above 99). `N` counts the XR itself when it has an upgrade of its own.
 
 xpdelve reads the overview through API discovery and refreshes it every 30
 seconds. Each refresh lists the XR types in the [scope](#overview-scope) and the
@@ -260,7 +260,7 @@ All three optional columns are hidden by default.
 | `y` | Show live YAML |
 | `s` | Show status |
 | `E` | Show events |
-| `i`, `I` | Open the read-only inspector for the selected composite or claim, on its Composition or XRD tab (`Tab`/`Shift+Tab` switch tabs, works with `--readonly`; see [docs/keys.md](docs/keys.md#inspector)) |
+| `i`, `I` | Open the read-only inspector for the selected composite or claim, on its Composition or XRD tab (`Tab`/`Shift+Tab` switch tabs, `d` diffs the pinned revision against the latest on the Composition tab, works with `--readonly`; see [docs/keys.md](docs/keys.md#inspector)) |
 | `c` | Copy the canonical resource identifier using OSC 52 |
 
 ### Mark and change

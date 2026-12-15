@@ -44,7 +44,7 @@ use crate::text;
 use crate::theme::Theme;
 use crate::trace::{self, TraceRequest};
 use help::HelpScreen;
-use inspector::{InspectorLoad, InspectorTab};
+use inspector::{DiffLoad, InspectorLoad, InspectorTab};
 use screen::{OverviewLoad, OverviewSession, Screen};
 use upgrade::{RevisionDiscovery, UpgradePlan};
 
@@ -227,6 +227,11 @@ enum AppEvent {
         content: contexts::ContentEpoch,
         result: Result<crate::inspect::Inspection, String>,
     },
+    RevisionDiffLoaded {
+        generation: u64,
+        content: contexts::ContentEpoch,
+        result: Result<crate::revision_diff::RevisionDiff, String>,
+    },
 }
 
 enum TraceResult {
@@ -370,7 +375,10 @@ impl TextModalState {
                 TextModalAction::None
             }
             (KeyCode::Char('w'), KeyModifiers::NONE)
-                if matches!(kind, ContentKind::Yaml | ContentKind::Inspector) =>
+                if matches!(
+                    kind,
+                    ContentKind::Yaml | ContentKind::Inspector | ContentKind::Diff
+                ) =>
             {
                 self.wrapped = !self.wrapped;
                 self.vertical_scroll = 0;
@@ -424,6 +432,8 @@ enum Modal {
         target: Target,
         tab: InspectorTab,
         load: InspectorLoad,
+        /// The pinned-to-latest revision diff replacing the Composition tab's YAML.
+        diff: Option<DiffLoad>,
         content: content::TextContent,
         state: TextModalState,
         selection: Option<TextSelection>,
@@ -527,7 +537,7 @@ impl Modal {
     fn content_kind(&self) -> Option<ContentKind> {
         match self {
             Self::Text { kind, .. } => Some(*kind),
-            Self::Inspector { .. } => Some(ContentKind::Inspector),
+            Self::Inspector { diff, .. } => Some(inspector::content_kind(diff.as_ref())),
             _ => None,
         }
     }
@@ -569,11 +579,17 @@ impl Modal {
                 ..
             } => Some((content, *kind, state, selection)),
             Self::Inspector {
+                diff,
                 content,
                 state,
                 selection,
                 ..
-            } => Some((content, ContentKind::Inspector, state, selection)),
+            } => Some((
+                content,
+                inspector::content_kind(diff.as_ref()),
+                state,
+                selection,
+            )),
             _ => None,
         }
     }
@@ -644,6 +660,7 @@ enum ContentKind {
     Yaml,
     Events,
     Inspector,
+    Diff,
     Error,
     SmallError,
 }
@@ -652,7 +669,7 @@ impl ContentKind {
     fn is_full_screen(self) -> bool {
         matches!(
             self,
-            Self::Describe | Self::Yaml | Self::Events | Self::Inspector
+            Self::Describe | Self::Yaml | Self::Events | Self::Inspector | Self::Diff
         )
     }
 
@@ -778,6 +795,7 @@ enum UiAction {
     DiscoverRevisions,
     UpgradeRevisions(Vec<UpgradePlan>),
     Inspect(Target),
+    DiffRevisions(crate::inspect::RevisionPair),
     LeaveTrace,
     /// Connect to `context` in the background. The result carries `epoch`.
     ConnectContext {

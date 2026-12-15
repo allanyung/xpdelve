@@ -628,6 +628,13 @@ impl App {
             self.switch_inspector_tab(next);
             return UiAction::None;
         }
+        if matches!(self.modal, Some(Modal::Inspector { .. }))
+            && key.code == KeyCode::Char('d')
+            && key.modifiers == KeyModifiers::NONE
+            && !matches!(&self.modal, Some(Modal::Inspector { state, .. }) if state.search_input.is_some())
+        {
+            return self.toggle_inspector_diff();
+        }
         let header_rows = self.modal.as_ref().map_or(0, Modal::header_rows);
         let Some((content, kind, state, _)) = self.modal.as_mut().and_then(Modal::text_view_mut)
         else {

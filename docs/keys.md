@@ -433,8 +433,11 @@ The overview table shows `OBJECT`, `NAMESPACE`, `UPGRADE`, `CURRENT`, `LATEST`,
 `UPGRADE`, `CURRENT`, and `LATEST` use the same values as the
 [revision upgrade view](#revision-upgrade-view). A collapsed XR with upgradable XRs
 beneath it shows `N ↑` in `UPGRADE` (`^` in ASCII mode, `99+` above 99), in
-the same colour as `Available ↑` unless the row is selected; an XR with an upgrade of its own shows
-`Available ↑` instead, and an expanded row shows no marker. A group header adds at most 64
+the same colour as `Available ↑` unless the row is selected. `N` counts every upgradable XR in
+the collapsed subtree, including the row itself when it has an upgrade of its own (one with
+six upgradable XRs beneath it and its own upgrade shows `7 ↑`; its own upgrade is still
+visible in `CURRENT` and `LATEST`). A collapsed XR with an upgrade of its own and nothing
+upgradable beneath it shows `Available ↑`, and an expanded row shows no marker. A group header adds at most 64
 cells to the width of `OBJECT`, and the usual `OBJECT` limit still applies. When a
 header does not fit, xpdelve shortens the kind from its end first and keeps
 `.group (N)` whole. If the group still does not fit, it keeps the group's first
@@ -804,11 +807,29 @@ copied. The search prompt replaces the footer row while it is active.
 | --- | --- |
 | `Tab`, `Shift+Tab` | Switch between the Composition and XRD tabs |
 | `i`, `I` | Jump to the Composition or XRD tab |
+| `d` | Composition tab: toggle the diff between the pinned revision and the latest revision; another `d` returns to the YAML |
 | `j`/`k`, Up/Down, PageUp/PageDown, `g`/`G` | Scroll |
 | `w` | Toggle wrapping; `h`/`l` scroll horizontally when unwrapped |
 | `/`, `n`, `N` | Search, next match, previous match |
 | `c` | Copy the whole content (YAML or field tree, not the summary) |
 | `Esc`, `q` | Close |
+
+### Revision diff
+
+When a Composition's pinned revision is behind the latest one (the `Pinned` row shows
+`N behind latest M`), `d` on the Composition tab replaces the YAML with a unified diff of
+the two CompositionRevisions. The diff compares `spec` only. Metadata, status, and
+`spec.revision` are left out, so it shows what the Composition author changed, usually
+pipeline steps and their `input`. It starts with `---` and `+++` lines naming each revision,
+then one `@@ -old,len +new,len @@` header per change with three lines of context. Added
+lines are green, removed lines red, and `@@` headers blue. The content title reads
+`Diff revision 4 -> 6 (+3 -1)`. If the specs are identical, the content says so.
+
+The summary panel, search, selection, wrapping, and `c` (copy) work as on the YAML. `d`
+again returns to the YAML, and switching tabs leaves the diff. Esc still closes the
+inspector. Both revisions are fetched with GET requests when `d` is pressed, so the diff
+works with `--readonly`. When there is nothing to compare (already on the latest revision,
+not pinned to a revision, or the XRD tab), `d` shows a short message instead.
 
 Switching tabs resets scroll and search and does not refetch. The inspector opens
 immediately while it loads, survives background refreshes, and works with `--readonly`:

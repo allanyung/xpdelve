@@ -28,12 +28,28 @@ pub struct RevisionPin {
     pub number: i64,
 }
 
+/// The newest CompositionRevision of a Composition.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LatestRevision {
+    pub number: i64,
+    pub name: String,
+}
+
+/// CompositionRevision names to compare, pinned first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevisionPair {
+    pub from: String,
+    pub to: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompositionView {
     pub name: String,
     pub mode: Option<String>,
     pub pinned: Option<RevisionPin>,
     pub latest_number: Option<i64>,
+    /// Set only when the pinned revision is behind the latest one.
+    pub upgrade: Option<RevisionPair>,
     pub pipeline: Vec<PipelineStep>,
     pub source_kind: String,
     pub source_yaml: String,
@@ -142,7 +158,7 @@ pub fn composition_view(
     name: &str,
     source: &Value,
     pinned_name: Option<&str>,
-    latest_number: Option<i64>,
+    latest: Option<LatestRevision>,
     health: impl Fn(&str) -> Section<FunctionHealth>,
 ) -> CompositionView {
     let pinned = pinned_name.and_then(|_| {
@@ -150,6 +166,13 @@ pub fn composition_view(
             number: source.pointer("/spec/revision")?.as_i64()?,
         })
     });
+    let upgrade = match (pinned_name, &pinned, &latest) {
+        (Some(from), Some(pin), Some(latest)) if latest.number > pin.number => Some(RevisionPair {
+            from: from.to_owned(),
+            to: latest.name.clone(),
+        }),
+        _ => None,
+    };
     let pipeline = pipeline_entries(source)
         .map(|step| {
             let function = step
@@ -169,7 +192,8 @@ pub fn composition_view(
             .and_then(Value::as_str)
             .map(sanitize),
         pinned,
-        latest_number,
+        latest_number: latest.map(|latest| latest.number),
+        upgrade,
         pipeline,
         source_kind: if pinned_name.is_some() {
             "CompositionRevision"
@@ -476,15 +500,28 @@ mod tests {
                 {"step": "ready", "functionRef": {"name": "fn-ready"}},
             ],
         }});
-        let view = composition_view("comp", &revision, Some("comp-abc"), Some(4), |name| {
-            if name == "fn-go" {
-                Section::Loaded(FunctionHealth {
-                    healthy: Some(true),
-                })
-            } else {
-                Section::Unavailable("not found".into())
-            }
-        });
+        let view = composition_view(
+            "comp",
+            &revision,
+            Some("comp-abc"),
+            Some(latest(4, "comp-def")),
+            |name| {
+                if name == "fn-go" {
+                    Section::Loaded(FunctionHealth {
+                        healthy: Some(true),
+                    })
+                } else {
+                    Section::Unavailable("not found".into())
+                }
+            },
+        );
+        assert_eq!(
+            view.upgrade,
+            Some(RevisionPair {
+                from: "comp-abc".into(),
+                to: "comp-def".into()
+            })
+        );
         assert_eq!(view.mode.as_deref(), Some("Pipeline"));
         assert_eq!(view.pinned, Some(RevisionPin { number: 3 }));
         assert_eq!(view.lag(), Some(1));
@@ -501,11 +538,36 @@ mod tests {
     #[test]
     fn unpinned_composition_has_no_pin() {
         let composition = json!({"spec": {"pipeline": []}});
-        let view = composition_view("comp", &composition, None, Some(2), |_| {
-            Section::Unavailable("x".into())
-        });
+        let view = composition_view(
+            "comp",
+            &composition,
+            None,
+            Some(latest(2, "comp-2")),
+            |_| Section::Unavailable("x".into()),
+        );
         assert_eq!(view.pinned, None);
         assert_eq!(view.lag(), None);
+        assert_eq!(view.upgrade, None);
+    }
+
+    fn latest(number: i64, name: &str) -> LatestRevision {
+        LatestRevision {
+            number,
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn a_pinned_composition_on_the_latest_revision_has_no_upgrade_pair() {
+        let revision = json!({"spec": {"revision": 4, "pipeline": []}});
+        let view = composition_view(
+            "comp",
+            &revision,
+            Some("comp-4"),
+            Some(latest(4, "comp-4")),
+            |_| Section::Unavailable("x".into()),
+        );
+        assert_eq!(view.upgrade, None);
     }
 
     #[test]
@@ -653,6 +715,7 @@ mod tests {
             mode: None,
             pinned: pinned.map(|number| RevisionPin { number }),
             latest_number: latest,
+            upgrade: None,
             pipeline: Vec::new(),
             source_kind: "Composition".into(),
             source_yaml: String::new(),

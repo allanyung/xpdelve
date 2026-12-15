@@ -187,6 +187,15 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
                             app.apply_inspection(generation, result);
                         }
                     }
+                    AppEvent::RevisionDiffLoaded {
+                        generation,
+                        content,
+                        result,
+                    } => {
+                        if content == app.connection.content {
+                            app.apply_revision_diff(generation, result);
+                        }
+                    }
                     AppEvent::ContextResolved { epoch, name } => {
                         app.apply_context_resolved(epoch, name);
                     }
@@ -320,6 +329,7 @@ async fn handle_ui_action(
             }
         }
         UiAction::Inspect(target) => start_inspection(app, target, sender),
+        UiAction::DiffRevisions(pair) => start_revision_diff(app, pair, sender),
         UiAction::ConnectContext { epoch, context } => connect_context(cli, epoch, context, sender),
         UiAction::Reconnect { epoch, context } => {
             let mut cli = cli.clone();
@@ -468,6 +478,34 @@ fn start_inspection(app: &mut App, target: Target, sender: &mpsc::Sender<AppEven
     });
 }
 
+fn start_revision_diff(
+    app: &mut App,
+    pair: crate::inspect::RevisionPair,
+    sender: &mpsc::Sender<AppEvent>,
+) {
+    let generation = app.inspector_generation;
+    let Some(kubernetes) = app.kubernetes.clone() else {
+        let status = app.kubernetes_status.clone();
+        app.apply_revision_diff(generation, Err(status));
+        return;
+    };
+    let sender = sender.clone();
+    let content = app.connection.content;
+    tokio::spawn(async move {
+        let result = kubernetes
+            .revision_diff(&pair.from, &pair.to)
+            .await
+            .map_err(|error| crate::kubernetes::format_error(&error));
+        let _ = sender
+            .send(AppEvent::RevisionDiffLoaded {
+                generation,
+                content,
+                result,
+            })
+            .await;
+    });
+}
+
 fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>, cli: &Cli) {
     if matches!(action, UiAction::DiscoverRevisions) {
         start_revision_discovery(app, sender);
@@ -592,6 +630,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
             | UiAction::Reconnect { .. }
             | UiAction::DiscoverRevisions
             | UiAction::Inspect(..)
+            | UiAction::DiffRevisions(..)
             | UiAction::Edit(_)
             | UiAction::CopyWithStatus(_)
             | UiAction::CopyWithToast(_) => return,

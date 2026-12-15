@@ -7,6 +7,7 @@ pub mod inspect;
 pub mod kubernetes;
 pub mod model;
 pub mod overview;
+pub mod revision_diff;
 #[cfg(test)]
 mod test_support;
 pub mod text;

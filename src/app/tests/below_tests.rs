@@ -31,7 +31,8 @@ fn manual_xr(
 }
 
 /// `top` is current with two upgradable XRs below (one nested); `own` is upgradable with an
-/// upgradable child; `quiet` and `halted` (paused) have nothing or one upgrade below.
+/// upgradable child; `loner` is upgradable with only a current child; `quiet` and `halted`
+/// (paused) have nothing or one upgrade below.
 fn below_app() -> App {
     let mut app = overview_app();
     let leaf = manual_xr("leaf", "db-1", false, &[]);
@@ -43,6 +44,12 @@ fn below_app() -> App {
         "db-1",
         false,
         &[manual_xr("kid", "db-1", false, &[])],
+    );
+    let loner = manual_xr(
+        "loner",
+        "db-1",
+        false,
+        &[manual_xr("current", "db-3", false, &[])],
     );
     let quiet = manual_xr(
         "quiet",
@@ -56,7 +63,7 @@ fn below_app() -> App {
         true,
         &[manual_xr("stale", "db-1", false, &[])],
     );
-    let roots = [top, own, quiet, halted]
+    let roots = [top, own, loner, quiet, halted]
         .into_iter()
         .map(|value| serde_json::from_value(value).unwrap())
         .collect();
@@ -135,9 +142,17 @@ fn collapsed_rows_count_every_upgradable_descendant_xr() {
 }
 
 #[test]
-fn own_available_state_wins_over_the_marker() {
+fn a_row_with_its_own_upgrade_counts_itself_with_those_below() {
     let app = below_app();
     let row = row_of(&app, "own");
+    assert!(row.contains("2 ↑"), "{row}");
+    assert!(!row.contains("Available"), "{row}");
+}
+
+#[test]
+fn a_row_with_its_own_upgrade_and_none_below_keeps_available() {
+    let app = below_app();
+    let row = row_of(&app, "loner");
     assert!(row.contains("Available ↑"), "{row}");
     assert!(marker_start(&row).is_none(), "{row}");
 }
@@ -156,7 +171,7 @@ fn expanding_a_row_removes_its_marker_and_collapsing_restores_it() {
     select_named(&mut app, "top");
     key(&mut app, KeyCode::Right);
     assert!(marker_start(&row_of(&app, "top")).is_none());
-    assert!(row_of(&app, "mid").contains("Available ↑"));
+    assert!(row_of(&app, "mid").contains("2 ↑"));
     key(&mut app, KeyCode::Left);
     assert!(row_of(&app, "top").contains("2 ↑"));
 }

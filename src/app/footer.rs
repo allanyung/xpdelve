@@ -180,11 +180,19 @@ pub(super) fn content_footer_groups(kind: ContentKind, wrapped: bool) -> HintGro
         ]];
     }
     let mut tabs = Vec::new();
-    if kind == ContentKind::Inspector {
+    if matches!(kind, ContentKind::Inspector | ContentKind::Diff) {
         tabs.extend([
             hint("Tab:switch", 9),
             hint("i:composition", 6),
             hint("I:xrd", 6),
+            hint(
+                if kind == ContentKind::Diff {
+                    "d:yaml"
+                } else {
+                    "d:diff"
+                },
+                7,
+            ),
         ]);
     }
     let mut view = vec![
@@ -195,9 +203,17 @@ pub(super) fn content_footer_groups(kind: ContentKind, wrapped: bool) -> HintGro
     if !wrapped {
         view.push(hint("h/l or ←/→:horizontal", 5));
     }
-    if wrapped && matches!(kind, ContentKind::Inspector | ContentKind::Yaml) {
+    if wrapped
+        && matches!(
+            kind,
+            ContentKind::Inspector | ContentKind::Diff | ContentKind::Yaml
+        )
+    {
         view.push(hint("w:unwrap", 5));
-    } else if matches!(kind, ContentKind::Inspector | ContentKind::Yaml) {
+    } else if matches!(
+        kind,
+        ContentKind::Inspector | ContentKind::Diff | ContentKind::Yaml
+    ) {
         view.push(hint("w:wrap", 5));
     }
     let search = vec![

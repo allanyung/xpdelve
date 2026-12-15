@@ -139,6 +139,18 @@ impl Theme {
         self.fg(self.palette.sky())
     }
 
+    pub fn diff_added(&self) -> Style {
+        self.fg(self.palette.green())
+    }
+
+    pub fn diff_removed(&self) -> Style {
+        self.fg(self.palette.red())
+    }
+
+    pub fn diff_hunk(&self) -> Style {
+        self.fg(self.palette.sapphire())
+    }
+
     pub fn syntax_heading(&self) -> Style {
         self.fg(self.palette.mauve()).bold()
     }
