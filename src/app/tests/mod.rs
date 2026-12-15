@@ -49,7 +49,7 @@ fn app_with_theme(name: &str, color: crate::config::ColorMode) -> App {
         &config.skin,
         color,
         false,
-        Some(terminal_colorsaurus::ThemeMode::Dark),
+        Some(crate::theme::TerminalColors::DARK),
     )
     .unwrap();
     let mut app = App::new(

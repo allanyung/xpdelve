@@ -1627,7 +1627,8 @@ fn d_requests_the_diff_of_the_pinned_and_latest_revisions() {
 fn a_loaded_diff_replaces_the_yaml_and_d_goes_back() {
     let mut app = diffed_app();
     let text = inspector_content(&app);
-    assert!(text.starts_with("--- comp-4 (revision 4)\n+++ comp-6 (revision 6)\n@@ "));
+    assert!(text.starts_with("@@ "), "{text}");
+    assert!(!text.contains("--- comp-4"), "{text}");
     assert!(text.contains("\n-    name: fn-old\n+    name: fn-new\n"));
 
     assert!(matches!(key(&mut app, KeyCode::Char('d')), UiAction::None));
@@ -1742,8 +1743,27 @@ fn d_while_typing_a_search_is_part_of_the_query() {
     assert_eq!(state.search_input.as_deref(), Some("d"));
 }
 
+fn diffed_app_with(mut app: App) -> App {
+    app.apply_snapshot(Snapshot::parse(COMPOSITE).unwrap());
+    open(&mut app, InspectorTab::Composition);
+    app.apply_inspection(app.inspector_generation, Ok(sample_inspection()));
+    key(&mut app, KeyCode::Char('d'));
+    app.apply_revision_diff(app.inspector_generation, Ok(sample_diff()));
+    app
+}
+
+fn cell_of(buffer: &Buffer, needle: &str, offset: u16) -> ratatui::buffer::Cell {
+    let y = (0..buffer.area.height)
+        .find(|row| row_text(buffer, *row).contains(needle))
+        .unwrap_or_else(|| panic!("no row with {needle}"));
+    buffer
+        .cell((column_of(buffer, y, needle) + offset, y))
+        .unwrap()
+        .clone()
+}
+
 #[test]
-fn the_diff_view_titles_counts_and_colors_changed_lines() {
+fn the_diff_view_titles_and_counts_the_changes() {
     let app = diffed_app();
     let rendered = render_to_string(&app, 120, 30);
     assert!(
@@ -1752,23 +1772,175 @@ fn the_diff_view_titles_counts_and_colors_changed_lines() {
     );
     assert!(rendered.contains("+    name: fn-new"));
     assert!(rendered.contains("d:yaml"));
+    assert!(!rendered.contains("--- comp-4"));
+}
 
-    let buffer = drawn_buffer(&app, Rect::new(0, 0, 120, 30));
-    let colour_of = |needle: &str| {
-        let y = (0..buffer.area.height)
-            .find(|row| row_text(&buffer, *row).contains(needle))
-            .unwrap_or_else(|| panic!("no row with {needle}"));
-        let x = column_of(&buffer, y, needle);
-        buffer.cell((x, y)).unwrap().fg
-    };
+#[test]
+fn changed_rows_get_a_faint_background_and_keep_their_syntax_colors() {
+    let app = diffed_app();
     let theme = &app.theme;
-    assert_eq!(
-        colour_of("+    name: fn-new"),
-        theme.diff_added().fg.unwrap()
+    let buffer = drawn_buffer(&app, Rect::new(0, 0, 120, 30));
+    let added = theme.diff_added_row().bg;
+    let removed = theme.diff_removed_row().bg;
+
+    let sign = cell_of(&buffer, "+    name: fn-new", 0);
+    assert_eq!(sign.fg, theme.diff_added_sign().fg.unwrap());
+    assert_eq!(sign.bg, added.unwrap());
+    let key = cell_of(&buffer, "+    name: fn-new", 5);
+    assert_eq!(key.fg, theme.syntax_key().fg.unwrap());
+    assert_eq!(key.bg, added.unwrap());
+    let removed_sign = cell_of(&buffer, "-    name: fn-old", 0);
+    assert_eq!(removed_sign.fg, theme.diff_removed_sign().fg.unwrap());
+    assert_eq!(removed_sign.bg, removed.unwrap());
+    assert_ne!(added, removed);
+
+    let hunk = cell_of(&buffer, "@@ -", 0);
+    assert_eq!(hunk.fg, theme.palette.sapphire());
+    assert_eq!(hunk.bg, Color::Reset);
+    let context = cell_of(&buffer, "pipeline:", 0);
+    assert_eq!(context.bg, Color::Reset);
+}
+
+#[test]
+fn the_row_background_reaches_the_right_edge_of_the_body() {
+    let app = diffed_app();
+    let area = Rect::new(0, 0, 120, 30);
+    let body = content_layout(area, ContentKind::Diff, 6).body;
+    let buffer = drawn_buffer(&app, area);
+    let y = (0..buffer.area.height)
+        .find(|row| row_text(&buffer, *row).contains("+    name: fn-new"))
+        .unwrap();
+    let last = buffer.cell((body.right() - 1, y)).unwrap();
+    assert_eq!(Some(last.bg), app.theme.diff_added_row().bg);
+}
+
+#[test]
+fn the_changed_words_get_a_stronger_background_than_the_rest_of_the_row() {
+    let app = diffed_app();
+    let theme = &app.theme;
+    let buffer = drawn_buffer(&app, Rect::new(0, 0, 120, 30));
+    let word = |needle, offset| cell_of(&buffer, needle, offset);
+    for offset in 14..17 {
+        assert_eq!(
+            Some(word("+    name: fn-new", offset).bg),
+            theme.diff_added_emphasis().bg,
+            "new[{offset}]"
+        );
+        assert_eq!(
+            Some(word("-    name: fn-old", offset).bg),
+            theme.diff_removed_emphasis().bg,
+            "old[{offset}]"
+        );
+    }
+    for offset in [0, 5, 11, 12, 13] {
+        assert_eq!(
+            Some(word("+    name: fn-new", offset).bg),
+            theme.diff_added_row().bg,
+            "row[{offset}]"
+        );
+    }
+    assert_ne!(theme.diff_added_emphasis().bg, theme.diff_added_row().bg);
+}
+
+#[test]
+fn wrapped_rows_keep_the_background_on_every_visual_row() {
+    let long = |word: &str| {
+        serde_json::json!({
+            "metadata": {"name": "r"},
+            "spec": {"note": format!("{} {word}", "alpha ".repeat(20))},
+        })
+    };
+    let mut app = diffed_app();
+    app.apply_revision_diff(
+        app.inspector_generation,
+        Ok(crate::revision_diff::revision_diff(
+            &long("one"),
+            &long("two"),
+        )),
     );
-    assert_eq!(
-        colour_of("-    name: fn-old"),
-        theme.diff_removed().fg.unwrap()
+    let area = Rect::new(0, 0, 60, 30);
+    let body = content_layout(area, ContentKind::Diff, 6).body;
+    let tint = app.theme.diff_added_row().bg.unwrap();
+    let tinted_rows = |app: &App| -> Vec<u16> {
+        let buffer = drawn_buffer(app, area);
+        (body.y..body.bottom())
+            .filter(|y| buffer.cell((body.right() - 1, *y)).unwrap().bg == tint)
+            .collect()
+    };
+
+    let wrapped = tinted_rows(&app);
+    assert!(
+        wrapped.len() >= 2,
+        "an added row wraps onto several rows: {wrapped:?}"
     );
-    assert_eq!(colour_of("@@ -"), theme.diff_hunk().fg.unwrap());
+    assert!(wrapped.windows(2).all(|pair| pair[1] == pair[0] + 1));
+
+    key(&mut app, KeyCode::Char('w'));
+    assert_eq!(tinted_rows(&app).len(), 1);
+}
+
+#[test]
+fn a_search_match_wins_over_the_row_and_emphasis_backgrounds() {
+    let mut app = diffed_app();
+    key(&mut app, KeyCode::Char('/'));
+    type_keys(&mut app, "fn-new", DEFAULT_AREA);
+    key(&mut app, KeyCode::Enter);
+    let buffer = drawn_buffer(&app, Rect::new(0, 0, 120, 30));
+    for offset in [11, 14] {
+        assert_eq!(
+            cell_of(&buffer, "+    name: fn-new", offset).bg,
+            app.theme.palette.yellow(),
+            "{offset}"
+        );
+    }
+    assert_eq!(
+        Some(cell_of(&buffer, "+    name: fn-new", 5).bg),
+        app.theme.diff_added_row().bg
+    );
+}
+
+#[test]
+fn without_colors_the_diff_has_no_backgrounds_and_underlines_the_changed_words() {
+    let app = diffed_app_with(app_with_theme(
+        "catppuccin-mocha",
+        crate::config::ColorMode::Never,
+    ));
+    let buffer = drawn_buffer(&app, Rect::new(0, 0, 120, 30));
+    let sign = cell_of(&buffer, "+    name: fn-new", 0);
+    assert_eq!(sign.bg, Color::Reset);
+    assert_eq!(sign.symbol(), "+");
+    let word = cell_of(&buffer, "+    name: fn-new", 14);
+    assert_eq!(word.bg, Color::Reset);
+    assert!(word.modifier.contains(Modifier::UNDERLINED));
+    let rest = cell_of(&buffer, "+    name: fn-new", 11);
+    assert!(!rest.modifier.contains(Modifier::UNDERLINED));
+}
+
+#[test]
+fn a_light_skin_on_a_dark_terminal_still_tints_the_diff_rows_dark() {
+    let mut app = diffed_app();
+    app.theme = crate::theme::Theme::resolve_for_mode(
+        &crate::config::SkinConfig {
+            name: Some("solarized-light".into()),
+            ..crate::config::SkinConfig::default()
+        },
+        crate::config::ColorMode::Always,
+        false,
+        Some(crate::theme::TerminalColors::DARK),
+    )
+    .unwrap();
+    let buffer = drawn_buffer(&app, Rect::new(0, 0, 120, 30));
+    for (needle, offset) in [
+        ("+    name: fn-new", 0),
+        ("+    name: fn-new", 14),
+        ("-    name: fn-old", 0),
+    ] {
+        let Color::Rgb(red, green, blue) = cell_of(&buffer, needle, offset).bg else {
+            panic!("a tinted background on {needle}");
+        };
+        assert!(
+            red < 100 && green < 100 && blue < 100,
+            "{needle}+{offset}: ({red}, {green}, {blue}) should be dark"
+        );
+    }
 }

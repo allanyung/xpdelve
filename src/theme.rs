@@ -4,10 +4,11 @@
 // See NOTICE for full provenance.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use anyhow::{Result, bail};
 use ratatui::style::{Color, Modifier, Style};
-use terminal_colorsaurus::{QueryOptions, ThemeMode};
+use terminal_colorsaurus::ThemeMode;
 
 use crate::config::{ColorMode, SkinConfig};
 use crate::model::Health;
@@ -31,6 +32,19 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "flexoki-dark",
     "flexoki-light",
 ];
+
+const DIFF_ROW_TINT: f32 = 0.15;
+const DIFF_EMPHASIS_TINT: f32 = 0.30;
+
+fn blend(foreground: Color, background: Color, alpha: f32) -> Color {
+    let (Color::Rgb(fr, fg, fb), Color::Rgb(br, bg, bb)) = (foreground, background) else {
+        unreachable!("skin and terminal colors are RGB");
+    };
+    let mix = |from: u8, to: u8| {
+        (f32::from(from) + (f32::from(to) - f32::from(from)) * alpha).round() as u8
+    };
+    Color::Rgb(mix(br, fr), mix(bg, fg), mix(bb, fb))
+}
 
 macro_rules! swatches {
     ($($name:ident),+ $(,)?) => {
@@ -77,6 +91,52 @@ fn swatch_index(name: &str) -> Option<usize> {
     SWATCH_NAMES.iter().position(|swatch| *swatch == name)
 }
 
+/// What the terminal reported about its own colours.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalColors {
+    pub mode: ThemeMode,
+    pub background: Color,
+}
+
+#[cfg(test)]
+impl TerminalColors {
+    pub(crate) const DARK: Self = Self {
+        mode: ThemeMode::Dark,
+        background: Color::Rgb(30, 30, 46),
+    };
+    pub(crate) const LIGHT: Self = Self {
+        mode: ThemeMode::Light,
+        background: Color::Rgb(239, 241, 245),
+    };
+}
+
+fn terminal_colors() -> Option<TerminalColors> {
+    static ANSWER: OnceLock<Option<TerminalColors>> = OnceLock::new();
+    *ANSWER.get_or_init(query_terminal)
+}
+
+#[cfg(not(test))]
+fn query_terminal() -> Option<TerminalColors> {
+    use std::time::Duration;
+
+    use terminal_colorsaurus::QueryOptions;
+
+    const TIMEOUT: Duration = Duration::from_millis(250);
+    let mut options = QueryOptions::default();
+    options.timeout = TIMEOUT;
+    let palette = terminal_colorsaurus::color_palette(options).ok()?;
+    let (red, green, blue) = palette.background.scale_to_8bit();
+    Some(TerminalColors {
+        mode: palette.theme_mode(),
+        background: Color::Rgb(red, green, blue),
+    })
+}
+
+#[cfg(test)]
+fn query_terminal() -> Option<TerminalColors> {
+    None
+}
+
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub palette: Palette,
@@ -84,40 +144,44 @@ pub struct Theme {
     pub colors_enabled: bool,
     /// Whether the main screen and full-screen views paint the skin background.
     pub background: bool,
+    /// The colour behind unpainted text, which diff tints blend into. It is the skin's base
+    /// colour when that is painted or the terminal did not report its own.
+    tint_base: Color,
 }
 
 impl Theme {
     pub fn resolve(skin: &SkinConfig, mode: ColorMode) -> Result<Self> {
-        let terminal_mode = match skin.name {
-            Some(_) => None,
-            None => terminal_colorsaurus::theme_mode(QueryOptions::default()).ok(),
-        };
-        Self::resolve_for_mode(
-            skin,
-            mode,
-            std::env::var_os("NO_COLOR").is_some(),
-            terminal_mode,
-        )
+        let no_color = std::env::var_os("NO_COLOR").is_some();
+        let tints = colors_enabled(mode, no_color) && !skin.background;
+        let terminal = (skin.name.is_none() || tints)
+            .then(terminal_colors)
+            .flatten();
+        Self::resolve_for_mode(skin, mode, no_color, terminal)
     }
 
     pub fn resolve_for_mode(
         skin: &SkinConfig,
         mode: ColorMode,
         no_color: bool,
-        terminal_mode: Option<ThemeMode>,
+        terminal: Option<TerminalColors>,
     ) -> Result<Self> {
         let resolved_name = match skin.name.as_deref() {
             Some(name) => canonical_name(name)?,
-            None => default_skin_name(terminal_mode),
+            None => default_skin_name(terminal.map(|terminal| terminal.mode)),
         };
         let mut palette = builtin(resolved_name)
             .ok_or_else(|| anyhow::anyhow!("unknown skin {resolved_name:?}"))?;
         apply_overrides(&mut palette, &skin.colors)?;
+        let tint_base = match terminal {
+            Some(terminal) if !skin.background => terminal.background,
+            _ => palette.base(),
+        };
         Ok(Self {
             palette,
             resolved_name: resolved_name.to_owned(),
             colors_enabled: colors_enabled(mode, no_color),
             background: skin.background,
+            tint_base,
         })
     }
 
@@ -139,12 +203,49 @@ impl Theme {
         self.fg(self.palette.sky())
     }
 
-    pub fn diff_added(&self) -> Style {
-        self.fg(self.palette.green())
+    /// The `+` in front of an added diff line.
+    pub fn diff_added_sign(&self) -> Style {
+        self.fg(self.palette.green()).bold()
     }
 
-    pub fn diff_removed(&self) -> Style {
-        self.fg(self.palette.red())
+    /// The `-` in front of a removed diff line.
+    pub fn diff_removed_sign(&self) -> Style {
+        self.fg(self.palette.red()).bold()
+    }
+
+    /// Row background of an added diff line, a faint green over the colour behind the text.
+    /// It sits behind the YAML syntax colours, which stay as they are.
+    pub fn diff_added_row(&self) -> Style {
+        self.diff_tint(self.palette.green(), DIFF_ROW_TINT)
+    }
+
+    pub fn diff_removed_row(&self) -> Style {
+        self.diff_tint(self.palette.red(), DIFF_ROW_TINT)
+    }
+
+    /// Background of the words that changed within an added line.
+    pub fn diff_added_emphasis(&self) -> Style {
+        self.diff_emphasis(self.palette.green())
+    }
+
+    pub fn diff_removed_emphasis(&self) -> Style {
+        self.diff_emphasis(self.palette.red())
+    }
+
+    fn diff_tint(&self, accent: Color, alpha: f32) -> Style {
+        if self.colors_enabled {
+            Style::default().bg(blend(accent, self.tint_base, alpha))
+        } else {
+            Style::default()
+        }
+    }
+
+    fn diff_emphasis(&self, accent: Color) -> Style {
+        if self.colors_enabled {
+            self.diff_tint(accent, DIFF_EMPHASIS_TINT)
+        } else {
+            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        }
     }
 
     pub fn diff_hunk(&self) -> Style {
@@ -513,9 +614,11 @@ mod tests {
     fn auto_mode_selects_light_or_dark_palette() {
         let skin = SkinConfig::default();
         let light =
-            Theme::resolve_for_mode(&skin, ColorMode::Auto, false, Some(ThemeMode::Light)).unwrap();
+            Theme::resolve_for_mode(&skin, ColorMode::Auto, false, Some(TerminalColors::LIGHT))
+                .unwrap();
         let dark =
-            Theme::resolve_for_mode(&skin, ColorMode::Auto, false, Some(ThemeMode::Dark)).unwrap();
+            Theme::resolve_for_mode(&skin, ColorMode::Auto, false, Some(TerminalColors::DARK))
+                .unwrap();
         assert_eq!(light.resolved_name, "catppuccin-latte");
         assert_eq!(dark.resolved_name, "catppuccin-mocha");
     }
@@ -700,5 +803,220 @@ mod tests {
         }
         assert!(builtin("nope").is_none());
         assert!(canonical_name("nope").is_err());
+    }
+
+    fn skin(name: &str, mode: ColorMode) -> Theme {
+        Theme::resolve_for_mode(
+            &SkinConfig {
+                name: Some(name.into()),
+                colors: HashMap::new(),
+                background: false,
+            },
+            mode,
+            false,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn channel(value: u8) -> f64 {
+        let value = f64::from(value) / 255.0;
+        if value <= 0.03928 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance(color: Color) -> f64 {
+        let Color::Rgb(r, g, b) = color else {
+            panic!("skin colors are RGB");
+        };
+        0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let (high, low) = (
+            luminance(a).max(luminance(b)),
+            luminance(a).min(luminance(b)),
+        );
+        (high + 0.05) / (low + 0.05)
+    }
+
+    fn syntax_colors(theme: &Theme) -> [Color; 5] {
+        let palette = &theme.palette;
+        [
+            palette.text(),
+            palette.sky(),
+            palette.green(),
+            palette.mauve(),
+            palette.yellow(),
+        ]
+    }
+
+    fn worst_contrast(colors: &[Color], background: Color) -> f64 {
+        colors
+            .iter()
+            .map(|color| contrast(*color, background))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn background_of(style: Style) -> Color {
+        style.bg.expect("a tinted background")
+    }
+
+    #[test]
+    fn blending_mixes_the_accent_into_the_base() {
+        let theme = skin("catppuccin-mocha", ColorMode::Always);
+        assert_eq!(
+            background_of(theme.diff_added_row()),
+            Color::Rgb(50, 60, 63)
+        );
+        assert_eq!(
+            blend(Color::Rgb(255, 0, 0), Color::Rgb(0, 0, 0), 0.0),
+            Color::Rgb(0, 0, 0)
+        );
+        assert_eq!(
+            blend(Color::Rgb(255, 0, 0), Color::Rgb(0, 0, 0), 1.0),
+            Color::Rgb(255, 0, 0)
+        );
+    }
+
+    #[test]
+    fn emphasis_is_stronger_than_the_row_and_both_are_hue_specific() {
+        let theme = skin("catppuccin-mocha", ColorMode::Always);
+        let base = theme.palette.base();
+        let distance = |style: Style| {
+            let (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) = (background_of(style), base) else {
+                unreachable!()
+            };
+            i32::from(r).abs_diff(i32::from(br))
+                + i32::from(g).abs_diff(i32::from(bg))
+                + i32::from(b).abs_diff(i32::from(bb))
+        };
+        assert!(distance(theme.diff_added_emphasis()) > distance(theme.diff_added_row()));
+        assert!(distance(theme.diff_removed_emphasis()) > distance(theme.diff_removed_row()));
+        assert_ne!(theme.diff_added_row().bg, theme.diff_removed_row().bg);
+    }
+
+    #[test]
+    fn without_colors_rows_are_untinted_and_emphasis_is_bold_and_underlined() {
+        let theme = skin("catppuccin-mocha", ColorMode::Never);
+        assert_eq!(theme.diff_added_row(), Style::default());
+        assert_eq!(theme.diff_removed_row(), Style::default());
+        for emphasis in [theme.diff_added_emphasis(), theme.diff_removed_emphasis()] {
+            assert_eq!(emphasis.bg, None);
+            assert!(
+                emphasis
+                    .add_modifier
+                    .contains(Modifier::BOLD | Modifier::UNDERLINED)
+            );
+        }
+        assert_eq!(theme.diff_added_sign().fg, None);
+    }
+
+    #[test]
+    fn diff_tints_keep_the_syntax_colors_readable_on_every_builtin_skin() {
+        for name in BUILTIN_NAMES {
+            let theme = skin(name, ColorMode::Always);
+            let colors = syntax_colors(&theme);
+            let plain = worst_contrast(&colors, theme.palette.base());
+            for (tint, floor) in [
+                (theme.diff_added_row(), 0.65),
+                (theme.diff_removed_row(), 0.65),
+                (theme.diff_added_emphasis(), 0.45),
+                (theme.diff_removed_emphasis(), 0.45),
+            ] {
+                let tinted = worst_contrast(&colors, background_of(tint));
+                assert!(
+                    tinted >= plain * floor,
+                    "{name}: {tinted:.2} on the tint against {plain:.2} on the base"
+                );
+            }
+        }
+    }
+
+    const DARK_TERMINAL: Color = Color::Rgb(30, 30, 46);
+    const LIGHT_TERMINAL: Color = Color::Rgb(239, 241, 245);
+
+    fn skin_on(name: &str, terminal: Option<Color>, background: bool) -> Theme {
+        Theme::resolve_for_mode(
+            &SkinConfig {
+                name: Some(name.into()),
+                colors: HashMap::new(),
+                background,
+            },
+            ColorMode::Always,
+            false,
+            terminal.map(|background| TerminalColors {
+                mode: ThemeMode::Dark,
+                background,
+            }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn tints_blend_into_the_terminal_background_not_the_skin_base() {
+        let theme = skin_on("solarized-light", Some(DARK_TERMINAL), false);
+        let expected = blend(theme.palette.green(), DARK_TERMINAL, DIFF_ROW_TINT);
+        assert_eq!(background_of(theme.diff_added_row()), expected);
+        assert!(luminance(expected) < 0.2, "a dark row on a dark terminal");
+        let expected = blend(theme.palette.red(), DARK_TERMINAL, DIFF_EMPHASIS_TINT);
+        assert_eq!(background_of(theme.diff_removed_emphasis()), expected);
+    }
+
+    #[test]
+    fn a_dark_skin_on_a_light_terminal_gets_light_tints() {
+        let theme = skin_on("dracula", Some(LIGHT_TERMINAL), false);
+        assert!(luminance(background_of(theme.diff_added_row())) > 0.6);
+    }
+
+    #[test]
+    fn a_painted_skin_background_is_the_base_whatever_the_terminal_says() {
+        let theme = skin_on("solarized-light", Some(DARK_TERMINAL), true);
+        let expected = blend(theme.palette.green(), theme.palette.base(), DIFF_ROW_TINT);
+        assert_eq!(background_of(theme.diff_added_row()), expected);
+    }
+
+    #[test]
+    fn without_a_terminal_answer_tints_follow_the_skin_base() {
+        let unknown = skin_on("solarized-light", None, false);
+        let expected = blend(
+            unknown.palette.green(),
+            unknown.palette.base(),
+            DIFF_ROW_TINT,
+        );
+        assert_eq!(background_of(unknown.diff_added_row()), expected);
+    }
+
+    #[test]
+    fn tints_keep_the_syntax_colors_readable_whatever_the_terminal_background() {
+        let terminals = [
+            Color::Rgb(0, 0, 0),
+            DARK_TERMINAL,
+            LIGHT_TERMINAL,
+            Color::Rgb(255, 255, 255),
+        ];
+        for name in BUILTIN_NAMES {
+            for terminal in terminals {
+                let theme = skin_on(name, Some(terminal), false);
+                let colors = syntax_colors(&theme);
+                let plain = worst_contrast(&colors, terminal);
+                for (tint, floor) in [
+                    (theme.diff_added_row(), 0.65),
+                    (theme.diff_removed_row(), 0.65),
+                    (theme.diff_added_emphasis(), 0.45),
+                    (theme.diff_removed_emphasis(), 0.45),
+                ] {
+                    let tinted = worst_contrast(&colors, background_of(tint));
+                    let required = (plain * floor).min(3.0);
+                    assert!(
+                        tinted >= required,
+                        "{name} on {terminal:?}: {tinted:.2} on the tint, needs {required:.2} (plain {plain:.2})"
+                    );
+                }
+            }
+        }
     }
 }

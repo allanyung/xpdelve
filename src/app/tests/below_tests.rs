@@ -30,9 +30,6 @@ fn manual_xr(
     })
 }
 
-/// `top` is current with two upgradable XRs below (one nested); `own` is upgradable with an
-/// upgradable child; `loner` is upgradable with only a current child; `quiet` and `halted`
-/// (paused) have nothing or one upgrade below.
 fn below_app() -> App {
     let mut app = overview_app();
     let leaf = manual_xr("leaf", "db-1", false, &[]);

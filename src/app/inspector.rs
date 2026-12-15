@@ -66,7 +66,7 @@ pub(super) fn diff_text(diff: &DiffLoad) -> TextContent {
             diff.to.display()
         )
         .into(),
-        DiffLoad::Loaded(diff) => diff.unified().into(),
+        DiffLoad::Loaded(diff) => diff.body().into(),
     }
 }
 
@@ -417,8 +417,6 @@ impl App {
         }
     }
 
-    /// `d` in the inspector: shows the diff between the pinned and the latest revision of
-    /// the Composition, or goes back to the YAML.
     pub(super) fn toggle_inspector_diff(&mut self) -> UiAction {
         let Some(Modal::Inspector {
             tab, load, diff, ..

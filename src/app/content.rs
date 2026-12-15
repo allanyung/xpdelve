@@ -3,7 +3,7 @@ use std::ops::{Deref, Range};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::render::{case_insensitive_regex, styled_content_line};
+use super::render::{case_insensitive_regex, diff_line, styled_content_line};
 use super::selection::{
     Viewport, VisualRow, body_offset, paint_row, point_in_row, visual_rows, visual_rows_from,
 };
@@ -17,6 +17,7 @@ static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(0);
 pub(super) struct TextContent {
     id: u64,
     text: String,
+    emphasis: Option<Arc<[Vec<Range<usize>>]>>,
     line_ranges: OnceCell<Vec<Range<usize>>>,
     cache: RefCell<TextCache>,
 }
@@ -300,6 +301,9 @@ impl TextContent {
             .starts
             .get(first)
             .map_or(0, |start| scroll.saturating_sub(*start));
+        let visible = first.min(last)..last;
+        let visible_starts = layout.starts[visible.clone()].to_vec();
+        let end_row = layout.starts.get(last).copied().unwrap_or(layout.rows);
         let ranges = self.line_ranges();
         cache.style(ranges.len(), kind, query, theme);
         // Borrow only the visible logical lines; neither restyling nor cloning
@@ -307,7 +311,16 @@ impl TextContent {
         let styling = cache.styling.as_mut().unwrap();
         for (index, range) in ranges.iter().enumerate().take(last).skip(first.min(last)) {
             styling.lines[index].get_or_insert_with(|| {
-                let styled = styled_content_line(&self.text[range.clone()], kind, query, theme);
+                let line = &self.text[range.clone()];
+                let styled = match &self.emphasis {
+                    Some(emphasis) if kind == ContentKind::Diff => diff_line(
+                        line,
+                        emphasis.get(index).map_or(&[], Vec::as_slice),
+                        query,
+                        theme,
+                    ),
+                    _ => styled_content_line(line, kind, query, theme),
+                };
                 Line::from(
                     styled
                         .spans
@@ -331,6 +344,20 @@ impl TextContent {
                 .style(line.style)
             })
             .collect::<Vec<_>>();
+        // A Paragraph styles only the cells it writes, so a row background (a diff row)
+        // is painted across the full body width first, on every visual row of the line.
+        for (position, line) in lines.iter().enumerate() {
+            if line.style.bg.is_none() {
+                continue;
+            }
+            let top = visible_starts[position];
+            let bottom = visible_starts.get(position + 1).copied().unwrap_or(end_row);
+            for (row, area) in body.rows().enumerate() {
+                if (top..bottom).contains(&(scroll + row)) {
+                    frame.buffer_mut().set_style(area, line.style);
+                }
+            }
+        }
         let mut paragraph = Paragraph::new(lines)
             .scroll((offset.try_into().unwrap_or(u16::MAX), horizontal_scroll));
         if wrapped {
@@ -353,8 +380,18 @@ impl From<String> for TextContent {
         Self {
             id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
             text,
+            emphasis: None,
             line_ranges: OnceCell::default(),
             cache: RefCell::default(),
+        }
+    }
+}
+
+impl From<crate::revision_diff::DiffBody> for TextContent {
+    fn from(body: crate::revision_diff::DiffBody) -> Self {
+        Self {
+            emphasis: Some(body.emphasis.into()),
+            ..body.text.into()
         }
     }
 }
@@ -389,7 +426,7 @@ mod tests {
             &Config::default().skin,
             crate::config::ColorMode::Always,
             false,
-            Some(terminal_colorsaurus::ThemeMode::Dark),
+            Some(crate::theme::TerminalColors::DARK),
         )
         .unwrap()
     }

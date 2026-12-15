@@ -820,10 +820,25 @@ When a Composition's pinned revision is behind the latest one (the `Pinned` row 
 `N behind latest M`), `d` on the Composition tab replaces the YAML with a unified diff of
 the two CompositionRevisions. The diff compares `spec` only. Metadata, status, and
 `spec.revision` are left out, so it shows what the Composition author changed, usually
-pipeline steps and their `input`. It starts with `---` and `+++` lines naming each revision,
-then one `@@ -old,len +new,len @@` header per change with three lines of context. Added
-lines are green, removed lines red, and `@@` headers blue. The content title reads
-`Diff revision 4 -> 6 (+3 -1)`. If the specs are identical, the content says so.
+pipeline steps and their `input`. The content is one `@@ -old,len +new,len @@` header per
+change, each followed by its lines with three lines of context. A `+` or `-` in front
+marks an added or removed line. There are no `---`/`+++` file header lines. The title
+carries the revision numbers: `Diff revision 4 -> 6 (+3 -1)`. If the specs are identical,
+the content says so.
+
+Lines keep the YAML view's syntax colours (keys, numbers, strings, booleans). Added lines
+sit on a faint green background and removed lines on a faint red one, each mixed from the
+skin's own green or red into the terminal's background colour, so the rows stay faint on a
+transparent terminal and when the skin is light but the terminal is dark, or the reverse. When
+the terminal does not report its background, or `skin.background` paints the skin's, the
+skin's base colour is used instead (see
+[themes](configuration.md#themes)). The background runs to
+the right edge of the content, including on wrapped rows. When a line is edited (a removed
+line and the added line that replaces it), the words that differ are stressed with a
+stronger background: in a changed image tag only the changed digits, not the whole URL. Lines that are only added or removed
+have no stressed words, since the whole line is already marked. `@@` headers are blue.
+Without colours there are no backgrounds, the `+`/`-` sign is bold, and the changed words
+are bold and underlined. A search match still shows over the backgrounds.
 
 The summary panel, search, selection, wrapping, and `c` (copy) work as on the YAML. `d`
 again returns to the YAML, and switching tabs leaves the diff. Esc still closes the
