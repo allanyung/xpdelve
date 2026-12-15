@@ -230,6 +230,15 @@ If `skin.name` is omitted, xpdelve performs a best-effort terminal background
 query before entering the alternate screen. Light terminals select Catppuccin
 Latte; dark or undetectable terminals select Catppuccin Mocha.
 
+The same query also gives xpdelve the terminal's background colour, which the
+tinted rows of the [revision diff](keys.md#revision-diff) blend into while
+`skin.background` is `false`. That keeps the tints dark on a dark terminal even
+under a light skin, and the reverse. The query also runs when `skin.name` is set. It
+is asked once at startup and waits at most 250 ms, and skin previews and `:reload`
+reuse the answer, so restart xpdelve after switching the terminal between light
+and dark. If the terminal does not answer, or `skin.background = true`, the tints
+blend into the skin's own base colour instead.
+
 The same themes can be selected interactively with `:skin`. Choosing a theme
 applies it immediately and writes its name to `skin.name` in the active
 configuration file. The default is `$XDG_CONFIG_HOME/xpdelve/config.toml` or

@@ -1915,3 +1915,35 @@ fn without_colors_the_diff_has_no_backgrounds_and_underlines_the_changed_words()
     let rest = cell_of(&buffer, "+    name: fn-new", 11);
     assert!(!rest.modifier.contains(Modifier::UNDERLINED));
 }
+
+#[test]
+fn a_light_skin_on_a_dark_terminal_still_tints_the_diff_rows_dark() {
+    let mut app = diffed_app();
+    app.theme = crate::theme::Theme::resolve_for_mode(
+        &crate::config::SkinConfig {
+            name: Some("solarized-light".into()),
+            ..crate::config::SkinConfig::default()
+        },
+        crate::config::ColorMode::Always,
+        false,
+        Some(crate::theme::TerminalColors {
+            mode: terminal_colorsaurus::ThemeMode::Dark,
+            background: Some(Color::Rgb(30, 30, 46)),
+        }),
+    )
+    .unwrap();
+    let buffer = drawn_buffer(&app, Rect::new(0, 0, 120, 30));
+    for (needle, offset) in [
+        ("+    name: fn-new", 0),
+        ("+    name: fn-new", 14),
+        ("-    name: fn-old", 0),
+    ] {
+        let Color::Rgb(red, green, blue) = cell_of(&buffer, needle, offset).bg else {
+            panic!("a tinted background on {needle}");
+        };
+        assert!(
+            red < 100 && green < 100 && blue < 100,
+            "{needle}+{offset}: ({red}, {green}, {blue}) should be dark"
+        );
+    }
+}

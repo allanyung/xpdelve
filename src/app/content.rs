@@ -428,7 +428,7 @@ mod tests {
             &Config::default().skin,
             crate::config::ColorMode::Always,
             false,
-            Some(terminal_colorsaurus::ThemeMode::Dark),
+            Some(terminal_colorsaurus::ThemeMode::Dark.into()),
         )
         .unwrap()
     }

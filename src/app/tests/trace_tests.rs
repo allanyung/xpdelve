@@ -453,7 +453,7 @@ fn sync_indicator_shows_syncing_before_first_snapshot_and_hides_when_missing() {
         &config.skin,
         crate::config::ColorMode::Always,
         false,
-        Some(terminal_colorsaurus::ThemeMode::Dark),
+        Some(terminal_colorsaurus::ThemeMode::Dark.into()),
     )
     .unwrap();
     let mut app = App::new(

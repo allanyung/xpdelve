@@ -828,7 +828,11 @@ the content says so.
 
 Lines keep the YAML view's syntax colours (keys, numbers, strings, booleans). Added lines
 sit on a faint green background and removed lines on a faint red one, each mixed from the
-skin's own green or red into its base colour so it follows the skin. The background runs to
+skin's own green or red into the terminal's background colour, so the rows stay faint on a
+transparent terminal and when the skin is light but the terminal is dark, or the reverse. When
+the terminal does not report its background, or `skin.background` paints the skin's, the
+skin's base colour is used instead (see
+[themes](configuration.md#themes)). The background runs to
 the right edge of the content, including on wrapped rows. When a line is edited (a removed
 line and the added line that replaces it), the words that differ are stressed with a
 stronger background: in a changed image tag only the changed digits, not the whole URL. Lines that are only added or removed
