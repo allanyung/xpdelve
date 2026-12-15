@@ -36,6 +36,7 @@ kube = { version = "5", default-features = false, features = [
   "rustls-tls",
   "aws-lc-rs",
   "jsonpatch",
+  "gzip",
 ] }
 nix = { version = "0.32", features = ["process", "signal"] }
 ratatui = "0.30"
