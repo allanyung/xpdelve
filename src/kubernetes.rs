@@ -17,13 +17,15 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::inspect::{
-    self, CompositionView, DefinitionView, FunctionHealth, Inspectable, Inspection, Section,
+    self, CompositionView, DefinitionView, FunctionHealth, Inspectable, Inspection, LatestRevision,
+    Section,
 };
 use crate::model::Identity;
 use crate::overview::{
     self, ManagedKind, OVERVIEW_REQUEST_TIMEOUT, OverviewDiscovery, OverviewFetch, SkipReason,
     XrType,
 };
+use crate::revision_diff::{self, RevisionDiff};
 use crate::text;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -605,6 +607,16 @@ impl Kubernetes {
         }
     }
 
+    /// The `spec` difference between two CompositionRevisions, fetched by name. Read-only.
+    pub async fn revision_diff(&self, from: &str, to: &str) -> Result<RevisionDiff> {
+        let api = self.revision_api().await?;
+        let (from, to) = futures_util::future::try_join(api.get(from), api.get(to)).await?;
+        let value = |object: &DynamicObject| {
+            serde_json::to_value(object).context("failed to read the composition revision")
+        };
+        Ok(revision_diff::revision_diff(&value(&from)?, &value(&to)?))
+    }
+
     /// Points the XR at `to`, but only if it is still exactly in the reviewed state: a
     /// Manual XR of the same Composition whose revision reference is still `from`.
     pub async fn upgrade_revision(
@@ -732,8 +744,8 @@ impl Kubernetes {
             }
         };
         let source = serde_json::to_value(&source).context("failed to read the composition")?;
-        let (latest_number, health) = futures_util::future::join(
-            self.try_latest_revision_number(name),
+        let (latest, health) = futures_util::future::join(
+            self.try_latest_revision(name),
             self.function_healths(&inspect::function_names(&source)),
         )
         .await;
@@ -741,7 +753,7 @@ impl Kubernetes {
             name,
             &source,
             pinned_name,
-            latest_number,
+            latest,
             |function| {
                 health
                     .get(function)
@@ -751,7 +763,7 @@ impl Kubernetes {
         ))
     }
 
-    async fn try_latest_revision_number(&self, composition: &str) -> Option<i64> {
+    async fn try_latest_revision(&self, composition: &str) -> Option<LatestRevision> {
         let api = self.revision_api().await.ok()?;
         let params = ListParams::default()
             .labels(&format!("{COMPOSITION_LABEL}={composition}"))
@@ -760,8 +772,13 @@ impl Kubernetes {
             .await
             .ok()?
             .iter()
-            .filter_map(|revision| revision.data.pointer("/spec/revision")?.as_i64())
-            .max()
+            .filter_map(|revision| {
+                Some(LatestRevision {
+                    number: revision.data.pointer("/spec/revision")?.as_i64()?,
+                    name: revision.metadata.name.clone()?,
+                })
+            })
+            .max_by_key(|revision| revision.number)
     }
 
     async fn function_healths(

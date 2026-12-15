@@ -260,7 +260,7 @@ All three optional columns are hidden by default.
 | `y` | Show live YAML |
 | `s` | Show status |
 | `E` | Show events |
-| `i`, `I` | Open the read-only inspector for the selected composite or claim, on its Composition or XRD tab (`Tab`/`Shift+Tab` switch tabs, works with `--readonly`; see [docs/keys.md](docs/keys.md#inspector)) |
+| `i`, `I` | Open the read-only inspector for the selected composite or claim, on its Composition or XRD tab (`Tab`/`Shift+Tab` switch tabs, `d` diffs the pinned revision against the latest on the Composition tab, works with `--readonly`; see [docs/keys.md](docs/keys.md#inspector)) |
 | `c` | Copy the canonical resource identifier using OSC 52 |
 
 ### Mark and change

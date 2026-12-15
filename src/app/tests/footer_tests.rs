@@ -29,6 +29,7 @@ fn full_screen_content_views_reserve_a_footer_row_below_the_block() {
         ContentKind::Yaml,
         ContentKind::Events,
         ContentKind::Inspector,
+        ContentKind::Diff,
     ] {
         let layout = content_layout(area, kind, 0);
         assert_eq!(layout.block, Rect::new(0, 0, 100, 39), "{kind:?}");
@@ -192,11 +193,15 @@ fn content_footer_groups_navigation_before_other_actions() {
     );
     assert_eq!(
         content_modal_footer(ContentKind::Inspector, false, WIDE),
-        " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
+        " Tab:switch  i:composition  I:xrd  d:diff  drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
     );
     assert_eq!(
         content_modal_footer(ContentKind::Inspector, true, WIDE),
-        " Tab:switch  i:composition  I:xrd  drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
+        " Tab:switch  i:composition  I:xrd  d:diff  drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
+    );
+    assert_eq!(
+        content_modal_footer(ContentKind::Diff, false, WIDE),
+        " Tab:switch  i:composition  I:xrd  d:yaml  drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
     );
     assert_eq!(
         content_modal_footer(ContentKind::SmallError, false, WIDE),

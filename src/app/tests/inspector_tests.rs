@@ -2,7 +2,7 @@ use super::*;
 use crate::app::inspector::{HeaderRow, Tone, inspector_header};
 use crate::inspect::{
     CompositionView, DefinitionView, FieldRow, FunctionHealth, Inspection, PipelineStep,
-    RevisionPin, Section, VersionView,
+    RevisionPair, RevisionPin, Section, VersionView,
 };
 use crate::model::Health;
 
@@ -21,6 +21,10 @@ fn sample_inspection() -> Inspection {
             mode: Some("Pipeline".into()),
             pinned: Some(RevisionPin { number: 4 }),
             latest_number: Some(6),
+            upgrade: Some(RevisionPair {
+                from: "comp-abc".into(),
+                to: "comp-def".into(),
+            }),
             pipeline: vec![
                 PipelineStep {
                     function: "fn-render".into(),
@@ -1566,4 +1570,205 @@ fn background_refresh_keeps_the_inspector_open() {
             ..
         })
     ));
+}
+
+fn sample_diff() -> crate::revision_diff::RevisionDiff {
+    let revision = |number: i64, function: &str| {
+        serde_json::json!({
+            "metadata": {"name": format!("comp-{number}")},
+            "spec": {"revision": number, "pipeline": [
+                {"step": "render", "functionRef": {"name": function}},
+            ]},
+        })
+    };
+    crate::revision_diff::revision_diff(&revision(4, "fn-old"), &revision(6, "fn-new"))
+}
+
+fn loaded_composition_app() -> App {
+    let mut app = composite_app();
+    open(&mut app, InspectorTab::Composition);
+    app.apply_inspection(app.inspector_generation, Ok(sample_inspection()));
+    app
+}
+
+fn diffed_app() -> App {
+    let mut app = loaded_composition_app();
+    key(&mut app, KeyCode::Char('d'));
+    app.apply_revision_diff(app.inspector_generation, Ok(sample_diff()));
+    app
+}
+
+fn inspector_diff_shown(app: &App) -> bool {
+    matches!(&app.modal, Some(Modal::Inspector { diff: Some(_), .. }))
+}
+
+#[test]
+fn d_requests_the_diff_of_the_pinned_and_latest_revisions() {
+    let mut app = loaded_composition_app();
+    let generation = app.inspector_generation;
+    let action = key(&mut app, KeyCode::Char('d'));
+    let UiAction::DiffRevisions(pair) = action else {
+        panic!("expected a diff request");
+    };
+    assert_eq!(
+        (pair.from.as_str(), pair.to.as_str()),
+        ("comp-abc", "comp-def")
+    );
+    assert!(inspector_diff_shown(&app));
+    assert_eq!(inspector_content(&app), "Loading…\n");
+    assert_eq!(
+        app.modal.as_ref().unwrap().content_kind(),
+        Some(ContentKind::Diff)
+    );
+    assert_eq!(app.inspector_generation, generation + 1);
+}
+
+#[test]
+fn a_loaded_diff_replaces_the_yaml_and_d_goes_back() {
+    let mut app = diffed_app();
+    let text = inspector_content(&app);
+    assert!(text.starts_with("--- comp-4 (revision 4)\n+++ comp-6 (revision 6)\n@@ "));
+    assert!(text.contains("\n-    name: fn-old\n+    name: fn-new\n"));
+
+    assert!(matches!(key(&mut app, KeyCode::Char('d')), UiAction::None));
+    assert!(!inspector_diff_shown(&app));
+    assert!(inspector_content(&app).contains("kind: CompositionRevision"));
+    assert_eq!(
+        app.modal.as_ref().unwrap().content_kind(),
+        Some(ContentKind::Inspector)
+    );
+}
+
+#[test]
+fn an_identical_spec_says_there_are_no_changes() {
+    let mut app = loaded_composition_app();
+    key(&mut app, KeyCode::Char('d'));
+    let same = crate::revision_diff::revision_diff(&sample_spec(4), &sample_spec(6));
+    app.apply_revision_diff(app.inspector_generation, Ok(same));
+    assert!(inspector_content(&app).starts_with("No spec changes between"));
+}
+
+fn sample_spec(number: i64) -> serde_json::Value {
+    serde_json::json!({
+        "metadata": {"name": format!("comp-{number}")},
+        "spec": {"revision": number, "mode": "Pipeline"},
+    })
+}
+
+#[test]
+fn a_failed_diff_shows_the_sanitized_error_and_can_be_closed() {
+    let mut app = loaded_composition_app();
+    key(&mut app, KeyCode::Char('d'));
+    app.apply_revision_diff(app.inspector_generation, Err("boom\u{1b}[31m!".into()));
+    let text = inspector_content(&app);
+    assert!(text.starts_with("Could not load: boom"));
+    assert!(!text.contains('\u{1b}'));
+    key(&mut app, KeyCode::Char('d'));
+    assert!(!inspector_diff_shown(&app));
+}
+
+#[test]
+fn a_stale_or_closed_diff_result_is_ignored() {
+    let mut app = loaded_composition_app();
+    key(&mut app, KeyCode::Char('d'));
+    let stale = app.inspector_generation - 1;
+    app.apply_revision_diff(stale, Ok(sample_diff()));
+    assert_eq!(inspector_content(&app), "Loading…\n");
+
+    key(&mut app, KeyCode::Char('d'));
+    app.apply_revision_diff(app.inspector_generation, Ok(sample_diff()));
+    assert!(!inspector_diff_shown(&app));
+    assert!(inspector_content(&app).contains("kind: CompositionRevision"));
+}
+
+#[test]
+fn switching_tabs_leaves_the_diff() {
+    let mut app = diffed_app();
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(inspector_tab(&app), InspectorTab::Xrd);
+    assert!(!inspector_diff_shown(&app));
+    key(&mut app, KeyCode::Tab);
+    assert!(inspector_content(&app).contains("kind: CompositionRevision"));
+}
+
+#[test]
+fn d_explains_why_there_is_nothing_to_diff() {
+    let toast = |app: &App| app.toast.as_ref().map(|toast| toast.message.clone());
+
+    let mut app = composite_app();
+    open(&mut app, InspectorTab::Composition);
+    assert!(matches!(key(&mut app, KeyCode::Char('d')), UiAction::None));
+    assert_eq!(toast(&app).as_deref(), Some("The inspector has not loaded"));
+    assert!(!inspector_diff_shown(&app));
+
+    let mut app = composite_app();
+    open(&mut app, InspectorTab::Composition);
+    let mut view = composition_view();
+    view.upgrade = None;
+    app.apply_inspection(app.inspector_generation, Ok(inspection_with(view.clone())));
+    assert!(matches!(key(&mut app, KeyCode::Char('d')), UiAction::None));
+    assert_eq!(
+        toast(&app).as_deref(),
+        Some("Already on the latest revision")
+    );
+
+    view.pinned = None;
+    let mut app = composite_app();
+    open(&mut app, InspectorTab::Composition);
+    app.apply_inspection(app.inspector_generation, Ok(inspection_with(view)));
+    key(&mut app, KeyCode::Char('d'));
+    assert_eq!(toast(&app).as_deref(), Some("Not pinned to a revision"));
+
+    let mut app = composite_app();
+    open(&mut app, InspectorTab::Xrd);
+    app.apply_inspection(app.inspector_generation, Ok(sample_inspection()));
+    key(&mut app, KeyCode::Char('d'));
+    assert_eq!(
+        toast(&app).as_deref(),
+        Some("The revision diff is on the Composition tab")
+    );
+    assert!(!inspector_diff_shown(&app));
+}
+
+#[test]
+fn d_while_typing_a_search_is_part_of_the_query() {
+    let mut app = loaded_composition_app();
+    key(&mut app, KeyCode::Char('/'));
+    assert!(matches!(key(&mut app, KeyCode::Char('d')), UiAction::None));
+    assert!(!inspector_diff_shown(&app));
+    let Some(Modal::Inspector { state, .. }) = &app.modal else {
+        panic!("expected inspector");
+    };
+    assert_eq!(state.search_input.as_deref(), Some("d"));
+}
+
+#[test]
+fn the_diff_view_titles_counts_and_colors_changed_lines() {
+    let app = diffed_app();
+    let rendered = render_to_string(&app, 120, 30);
+    assert!(
+        rendered.contains("Diff revision 4 -> 6 (+1 -1)"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("+    name: fn-new"));
+    assert!(rendered.contains("d:yaml"));
+
+    let buffer = drawn_buffer(&app, Rect::new(0, 0, 120, 30));
+    let colour_of = |needle: &str| {
+        let y = (0..buffer.area.height)
+            .find(|row| row_text(&buffer, *row).contains(needle))
+            .unwrap_or_else(|| panic!("no row with {needle}"));
+        let x = column_of(&buffer, y, needle);
+        buffer.cell((x, y)).unwrap().fg
+    };
+    let theme = &app.theme;
+    assert_eq!(
+        colour_of("+    name: fn-new"),
+        theme.diff_added().fg.unwrap()
+    );
+    assert_eq!(
+        colour_of("-    name: fn-old"),
+        theme.diff_removed().fg.unwrap()
+    );
+    assert_eq!(colour_of("@@ -"), theme.diff_hunk().fg.unwrap());
 }

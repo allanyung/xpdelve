@@ -117,6 +117,10 @@ const HELP: &[HelpEntry] = &[
         ALL,
         "  i / I             inspect Composition / XRD (Tab or Shift+Tab switches)",
     ),
+    entry(
+        ALL,
+        "  d (in inspector)  diff the pinned revision against the latest",
+    ),
     entry(ALL, "  c                 copy resource identifier"),
     entry(ALL, ""),
     entry(ALL, "Mark and change"),

@@ -1,9 +1,11 @@
 use std::fmt::Write as _;
 
 use crate::inspect::{
-    self, CompositionView, DefinitionView, Inspection, PipelineStep, Section, VersionView,
+    self, CompositionView, DefinitionView, Inspection, PipelineStep, RevisionPair, Section,
+    VersionView,
 };
 use crate::model::Health;
+use crate::revision_diff::RevisionDiff;
 
 use super::content::TextContent;
 use super::*;
@@ -37,6 +39,51 @@ pub(super) enum InspectorLoad {
     Loading,
     Loaded(Box<Inspection>),
     Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum DiffLoad {
+    Loading,
+    Loaded(Box<RevisionDiff>),
+    Failed(String),
+}
+
+pub(super) fn content_kind(diff: Option<&DiffLoad>) -> ContentKind {
+    if diff.is_some() {
+        ContentKind::Diff
+    } else {
+        ContentKind::Inspector
+    }
+}
+
+pub(super) fn diff_text(diff: &DiffLoad) -> TextContent {
+    match diff {
+        DiffLoad::Loading => "Loading…\n".into(),
+        DiffLoad::Failed(error) => text::sanitize(&format!("Could not load: {error}\n")).into(),
+        DiffLoad::Loaded(diff) if diff.is_empty() => format!(
+            "No spec changes between {} and {}\n",
+            diff.from.display(),
+            diff.to.display()
+        )
+        .into(),
+        DiffLoad::Loaded(diff) => diff.unified().into(),
+    }
+}
+
+pub(super) fn diff_title(diff: &DiffLoad) -> String {
+    match diff {
+        DiffLoad::Loaded(diff) => match (diff.from.number, diff.to.number) {
+            (Some(from), Some(to)) => {
+                format!(
+                    "Diff revision {from} -> {to} (+{} -{})",
+                    diff.added, diff.removed
+                )
+            }
+            _ => format!("Diff (+{} -{})", diff.added, diff.removed),
+        },
+        DiffLoad::Loading => "Diff: loading".into(),
+        DiffLoad::Failed(_) => "Diff: error".into(),
+    }
 }
 
 pub(super) fn inspector_key_tab(key: KeyEvent, current: InspectorTab) -> Option<InspectorTab> {
@@ -313,10 +360,17 @@ impl Modal {
             target,
             tab,
             load,
+            diff: None,
             state: TextModalState::new(),
             selection: None,
         }
     }
+}
+
+enum DiffRequest {
+    Close,
+    Load(RevisionPair),
+    Refuse(&'static str),
 }
 
 impl App {
@@ -344,6 +398,7 @@ impl App {
         if let Some(Modal::Inspector {
             tab,
             load,
+            diff,
             content,
             state,
             selection,
@@ -352,6 +407,7 @@ impl App {
             && *tab != next
         {
             *tab = next;
+            *diff = None;
             *content = inspector_text(load, next);
             *selection = None;
             state.vertical_scroll = 0;
@@ -359,6 +415,103 @@ impl App {
             state.query.clear();
             state.search_input = None;
         }
+    }
+
+    /// `d` in the inspector: shows the diff between the pinned and the latest revision of
+    /// the Composition, or goes back to the YAML.
+    pub(super) fn toggle_inspector_diff(&mut self) -> UiAction {
+        let Some(Modal::Inspector {
+            tab, load, diff, ..
+        }) = &self.modal
+        else {
+            return UiAction::None;
+        };
+        let request = if diff.is_some() {
+            DiffRequest::Close
+        } else if *tab != InspectorTab::Composition {
+            DiffRequest::Refuse("The revision diff is on the Composition tab")
+        } else {
+            match load {
+                InspectorLoad::Loaded(inspection) => match &inspection.composition {
+                    Section::Loaded(view) => match (&view.upgrade, &view.pinned) {
+                        (Some(pair), _) => DiffRequest::Load(pair.clone()),
+                        (None, Some(_)) => DiffRequest::Refuse("Already on the latest revision"),
+                        (None, None) => DiffRequest::Refuse("Not pinned to a revision"),
+                    },
+                    Section::Unavailable(_) => {
+                        DiffRequest::Refuse("The Composition is not available")
+                    }
+                },
+                InspectorLoad::Loading | InspectorLoad::Failed(_) => {
+                    DiffRequest::Refuse("The inspector has not loaded")
+                }
+            }
+        };
+        match request {
+            DiffRequest::Refuse(message) => {
+                self.show_toast(message);
+                UiAction::None
+            }
+            DiffRequest::Close => {
+                self.set_inspector_diff(None);
+                UiAction::None
+            }
+            DiffRequest::Load(pair) => {
+                self.inspector_generation += 1;
+                self.set_inspector_diff(Some(DiffLoad::Loading));
+                UiAction::DiffRevisions(pair)
+            }
+        }
+    }
+
+    fn set_inspector_diff(&mut self, next: Option<DiffLoad>) {
+        let Some(Modal::Inspector {
+            tab,
+            load,
+            diff,
+            content,
+            state,
+            selection,
+            ..
+        }) = &mut self.modal
+        else {
+            return;
+        };
+        *content = match &next {
+            Some(next) => diff_text(next),
+            None => inspector_text(load, *tab),
+        };
+        *diff = next;
+        *selection = None;
+        state.vertical_scroll = 0;
+        state.horizontal_scroll = 0;
+        state.query.clear();
+        state.search_input = None;
+    }
+
+    pub(super) fn apply_revision_diff(
+        &mut self,
+        generation: u64,
+        result: Result<RevisionDiff, String>,
+    ) {
+        if generation != self.inspector_generation {
+            return;
+        }
+        let Some(Modal::Inspector {
+            diff: Some(diff),
+            content,
+            selection,
+            ..
+        }) = &mut self.modal
+        else {
+            return;
+        };
+        *diff = match result {
+            Ok(loaded) => DiffLoad::Loaded(Box::new(loaded)),
+            Err(error) => DiffLoad::Failed(error),
+        };
+        *content = diff_text(diff);
+        *selection = None;
     }
 
     pub(super) fn apply_inspection(&mut self, generation: u64, result: Result<Inspection, String>) {

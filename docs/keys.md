@@ -804,11 +804,29 @@ copied. The search prompt replaces the footer row while it is active.
 | --- | --- |
 | `Tab`, `Shift+Tab` | Switch between the Composition and XRD tabs |
 | `i`, `I` | Jump to the Composition or XRD tab |
+| `d` | Composition tab: toggle the diff between the pinned revision and the latest revision; another `d` returns to the YAML |
 | `j`/`k`, Up/Down, PageUp/PageDown, `g`/`G` | Scroll |
 | `w` | Toggle wrapping; `h`/`l` scroll horizontally when unwrapped |
 | `/`, `n`, `N` | Search, next match, previous match |
 | `c` | Copy the whole content (YAML or field tree, not the summary) |
 | `Esc`, `q` | Close |
+
+### Revision diff
+
+When a Composition's pinned revision is behind the latest one (the `Pinned` row shows
+`N behind latest M`), `d` on the Composition tab replaces the YAML with a unified diff of
+the two CompositionRevisions. The diff compares `spec` only. Metadata, status, and
+`spec.revision` are left out, so it shows what the Composition author changed, usually
+pipeline steps and their `input`. It starts with `---` and `+++` lines naming each revision,
+then one `@@ -old,len +new,len @@` header per change with three lines of context. Added
+lines are green, removed lines red, and `@@` headers blue. The content title reads
+`Diff revision 4 -> 6 (+3 -1)`. If the specs are identical, the content says so.
+
+The summary panel, search, selection, wrapping, and `c` (copy) work as on the YAML. `d`
+again returns to the YAML, and switching tabs leaves the diff. Esc still closes the
+inspector. Both revisions are fetched with GET requests when `d` is pressed, so the diff
+works with `--readonly`. When there is nothing to compare (already on the latest revision,
+not pinned to a revision, or the XRD tab), `d` shows a short message instead.
 
 Switching tabs resets scroll and search and does not refetch. The inspector opens
 immediately while it loads, survives background refreshes, and works with `--readonly`:
