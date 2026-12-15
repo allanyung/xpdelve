@@ -1,3 +1,6 @@
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
 use serde_json::Value;
 use similar::{ChangeTag, TextDiff};
 
@@ -5,17 +8,41 @@ use crate::text::sanitize;
 
 const CONTEXT_LINES: usize = 3;
 
+/// How long the word-level diff of replaced lines may take before it settles for a coarser
+/// result. Specs are small, so this only bounds a pathological one.
+const EMPHASIS_BUDGET: Duration = Duration::from_millis(100);
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RevisionLabel {
     pub name: String,
     pub number: Option<i64>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LineKind {
+    Context,
+    Removed,
+    Added,
+}
+
+impl LineKind {
+    fn sign(self) -> char {
+        match self {
+            Self::Context => ' ',
+            Self::Removed => '-',
+            Self::Added => '+',
+        }
+    }
+}
+
+/// One line of a hunk. `emphasis` holds byte ranges of `text` that differ from the paired
+/// line on the other side of a replacement, so a renderer can stress just those words.
+/// It is empty for context lines and for lines that are pure additions or removals.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum DiffLine {
-    Context(String),
-    Removed(String),
-    Added(String),
+pub struct DiffLine {
+    pub kind: LineKind,
+    pub text: String,
+    pub emphasis: Vec<Range<usize>>,
 }
 
 /// One run of changes with its surrounding context. Starts are 1-based line numbers.
@@ -39,35 +66,56 @@ pub struct RevisionDiff {
     pub removed: usize,
 }
 
+/// The displayed text of a diff, one `@@` header or sign-prefixed line per row, with the
+/// emphasised byte ranges of each row (in that row's text, sign included).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiffBody {
+    pub text: String,
+    pub emphasis: Vec<Vec<Range<usize>>>,
+}
+
 impl RevisionDiff {
     pub fn is_empty(&self) -> bool {
         self.hunks.is_empty()
     }
 
-    /// Patch-style text: `---`/`+++` headers, then each hunk behind an `@@` line.
-    pub fn unified(&self) -> String {
-        let mut out = format!("--- {}\n+++ {}\n", self.from.display(), self.to.display());
+    pub fn body(&self) -> DiffBody {
+        let mut text = String::new();
+        let mut emphasis = Vec::new();
         for hunk in &self.hunks {
             let start = |start: usize, len: usize| if len == 0 { start - 1 } else { start };
-            out.push_str(&format!(
+            text.push_str(&format!(
                 "@@ -{},{} +{},{} @@\n",
                 start(hunk.old_start, hunk.old_len),
                 hunk.old_len,
                 start(hunk.new_start, hunk.new_len),
                 hunk.new_len,
             ));
+            emphasis.push(Vec::new());
             for line in &hunk.lines {
-                let (prefix, text) = match line {
-                    DiffLine::Context(text) => (' ', text),
-                    DiffLine::Removed(text) => ('-', text),
-                    DiffLine::Added(text) => ('+', text),
-                };
-                out.push(prefix);
-                out.push_str(text);
-                out.push('\n');
+                text.push(line.kind.sign());
+                text.push_str(&line.text);
+                text.push('\n');
+                let sign = line.kind.sign().len_utf8();
+                emphasis.push(
+                    line.emphasis
+                        .iter()
+                        .map(|range| range.start + sign..range.end + sign)
+                        .collect(),
+                );
             }
         }
-        out
+        DiffBody { text, emphasis }
+    }
+
+    /// Patch-style text: `---`/`+++` headers, then the body.
+    pub fn unified(&self) -> String {
+        format!(
+            "--- {}\n+++ {}\n{}",
+            self.from.display(),
+            self.to.display(),
+            self.body().text
+        )
     }
 }
 
@@ -83,6 +131,10 @@ impl RevisionLabel {
 /// Compares the `spec` of two CompositionRevision objects. Metadata and status are left out,
 /// and so is `spec.revision`, which differs by definition and is carried in the labels.
 pub fn revision_diff(from: &Value, to: &Value) -> RevisionDiff {
+    diff_until(from, to, Instant::now() + EMPHASIS_BUDGET)
+}
+
+fn diff_until(from: &Value, to: &Value, deadline: Instant) -> RevisionDiff {
     let old = spec_yaml(from);
     let new = spec_yaml(to);
     let diff = TextDiff::from_lines(&old, &new);
@@ -91,19 +143,19 @@ pub fn revision_diff(from: &Value, to: &Value) -> RevisionDiff {
     for group in diff.grouped_ops(CONTEXT_LINES) {
         let mut lines = Vec::new();
         for op in &group {
-            for change in diff.iter_changes(op) {
-                let text = change.value().trim_end_matches('\n').to_owned();
-                lines.push(match change.tag() {
-                    ChangeTag::Equal => DiffLine::Context(text),
+            for change in diff.iter_inline_changes_deadline(op, Some(deadline)) {
+                let kind = match change.tag() {
+                    ChangeTag::Equal => LineKind::Context,
                     ChangeTag::Delete => {
                         removed += 1;
-                        DiffLine::Removed(text)
+                        LineKind::Removed
                     }
                     ChangeTag::Insert => {
                         added += 1;
-                        DiffLine::Added(text)
+                        LineKind::Added
                     }
-                });
+                };
+                lines.push(diff_line(kind, change.values()));
             }
         }
         let (Some(first), Some(last)) = (group.first(), group.last()) else {
@@ -125,6 +177,33 @@ pub fn revision_diff(from: &Value, to: &Value) -> RevisionDiff {
         hunks,
         added,
         removed,
+    }
+}
+
+/// Joins the `(emphasised, piece)` values of one change into a line, merging touching
+/// emphasised pieces and dropping the line break the last piece carries.
+fn diff_line(kind: LineKind, values: &[(bool, &str)]) -> DiffLine {
+    let mut text = String::new();
+    let mut emphasis: Vec<Range<usize>> = Vec::new();
+    for (emphasised, piece) in values {
+        let start = text.len();
+        text.push_str(piece);
+        if *emphasised {
+            match emphasis.last_mut() {
+                Some(last) if last.end == start => last.end = text.len(),
+                _ => emphasis.push(start..text.len()),
+            }
+        }
+    }
+    text.truncate(text.trim_end_matches('\n').len());
+    emphasis.retain_mut(|range| {
+        range.end = range.end.min(text.len());
+        range.start < range.end
+    });
+    DiffLine {
+        kind,
+        text,
+        emphasis,
     }
 }
 
@@ -168,6 +247,28 @@ mod tests {
         })
     }
 
+    fn has_line(diff: &RevisionDiff, kind: LineKind, text: &str) -> bool {
+        diff.hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .any(|line| line.kind == kind && line.text == text)
+    }
+
+    fn lines_of(diff: &RevisionDiff, kind: LineKind) -> Vec<&DiffLine> {
+        diff.hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.kind == kind)
+            .collect()
+    }
+
+    fn emphasised(line: &DiffLine) -> Vec<&str> {
+        line.emphasis
+            .iter()
+            .map(|range| &line.text[range.clone()])
+            .collect()
+    }
+
     #[test]
     fn identical_specs_have_no_hunks_even_though_the_revision_number_differs() {
         let diff = revision_diff(
@@ -189,10 +290,9 @@ mod tests {
         );
         assert_eq!((diff.added, diff.removed), (1, 1));
         assert_eq!(diff.hunks.len(), 1);
-        let lines = &diff.hunks[0].lines;
-        assert!(lines.contains(&DiffLine::Removed("    name: fn-b".into())));
-        assert!(lines.contains(&DiffLine::Added("    name: fn-c".into())));
-        assert!(matches!(lines.first(), Some(DiffLine::Context(_))));
+        assert!(has_line(&diff, LineKind::Removed, "    name: fn-b"));
+        assert!(has_line(&diff, LineKind::Added, "    name: fn-c"));
+        assert_eq!(diff.hunks[0].lines[0].kind, LineKind::Context);
     }
 
     #[test]
@@ -203,11 +303,7 @@ mod tests {
         );
         assert_eq!(diff.removed, 0);
         assert!(diff.added >= 3);
-        assert!(
-            diff.hunks[0]
-                .lines
-                .contains(&DiffLine::Added("- functionRef:".into()))
-        );
+        assert!(has_line(&diff, LineKind::Added, "- functionRef:"));
     }
 
     #[test]
@@ -240,9 +336,7 @@ mod tests {
             .hunks
             .iter()
             .flat_map(|hunk| &hunk.lines)
-            .map(|line| match line {
-                DiffLine::Context(t) | DiffLine::Removed(t) | DiffLine::Added(t) => t.as_str(),
-            })
+            .map(|line| line.text.as_str())
             .collect();
         assert!(!text.contains('\u{1b}'));
     }
@@ -278,5 +372,93 @@ mod tests {
         assert!(diff.added > 0);
         assert_eq!(diff.removed, 0);
         assert_eq!(diff.from.number, None);
+    }
+
+    fn input(source: &str) -> Value {
+        json!({
+            "metadata": {"name": "r"},
+            "spec": {"pipeline": [{"step": "render", "input": {"source": source}}]},
+        })
+    }
+
+    #[test]
+    fn a_replaced_line_emphasises_only_the_words_that_changed() {
+        let diff = revision_diff(
+            &input("oci://registry.example/dai:20261120-090629-pieter"),
+            &input("oci://registry.example/dai:20261125-082302-pieter"),
+        );
+        let removed = lines_of(&diff, LineKind::Removed);
+        let added = lines_of(&diff, LineKind::Added);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(added.len(), 1);
+        assert_eq!(emphasised(removed[0]), ["20261120", "090629"]);
+        assert_eq!(emphasised(added[0]), ["20261125", "082302"]);
+        for line in lines_of(&diff, LineKind::Context) {
+            assert!(line.emphasis.is_empty(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn pure_additions_and_removals_carry_no_emphasis() {
+        let diff = revision_diff(
+            &revision(1, &[("a", "fn-a")]),
+            &revision(2, &[("a", "fn-a"), ("b", "fn-b")]),
+        );
+        assert!(
+            lines_of(&diff, LineKind::Added)
+                .iter()
+                .all(|line| line.emphasis.is_empty())
+        );
+        let diff = revision_diff(
+            &revision(2, &[("a", "fn-a"), ("b", "fn-b")]),
+            &revision(1, &[("a", "fn-a")]),
+        );
+        assert!(
+            lines_of(&diff, LineKind::Removed)
+                .iter()
+                .all(|line| line.emphasis.is_empty())
+        );
+    }
+
+    #[test]
+    fn emphasis_ranges_sit_on_char_boundaries_even_for_multibyte_text() {
+        let diff = revision_diff(&input("café 界界 one"), &input("café 界界 two"));
+        for line in diff.hunks.iter().flat_map(|hunk| &hunk.lines) {
+            for range in &line.emphasis {
+                assert!(line.text.is_char_boundary(range.start));
+                assert!(line.text.is_char_boundary(range.end));
+                assert!(range.end <= line.text.len());
+            }
+        }
+        let removed = lines_of(&diff, LineKind::Removed);
+        assert_eq!(emphasised(removed[0]), ["one"]);
+    }
+
+    #[test]
+    fn the_body_has_no_headers_and_offsets_emphasis_past_the_sign() {
+        let diff = revision_diff(&input("a-1"), &input("a-2"));
+        let body = diff.body();
+        let rows: Vec<&str> = body.text.lines().collect();
+        assert_eq!(rows.len(), body.emphasis.len());
+        assert!(rows[0].starts_with("@@ "));
+        assert!(body.emphasis[0].is_empty());
+        let removed = rows.iter().position(|row| row.starts_with('-')).unwrap();
+        let range = body.emphasis[removed][0].clone();
+        assert_eq!(&rows[removed][range], "1");
+        assert!(!body.text.contains("--- "));
+        assert!(diff.unified().starts_with("--- r\n+++ r\n"));
+        assert!(diff.unified().ends_with(&body.text));
+    }
+
+    #[test]
+    fn an_expired_deadline_still_gives_a_valid_diff() {
+        let expired = Instant::now();
+        let diff = diff_until(&input("one two three"), &input("one 2 three"), expired);
+        assert_eq!((diff.added, diff.removed), (1, 1));
+        for line in diff.hunks.iter().flat_map(|hunk| &hunk.lines) {
+            for range in &line.emphasis {
+                assert!(range.end <= line.text.len());
+            }
+        }
     }
 }
