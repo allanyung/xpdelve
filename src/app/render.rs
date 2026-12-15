@@ -1004,9 +1004,8 @@ fn build_rendered_tree(
                     && app.collapse_applies()
                     && app.collapsed.contains(&node.identity)
             })
-            .filter(|infos| infos.by_node[*index].state != UpgradeState::Available)
-            .map(|infos| infos.below[*index])
-            .filter(|count| *count > 0);
+            .filter(|infos| infos.below[*index] > 0)
+            .map(|infos| infos.below[*index] + usize::from(infos.by_node[*index].plan.is_some()));
         below.push(hidden);
         let row = plan.row(
             node,

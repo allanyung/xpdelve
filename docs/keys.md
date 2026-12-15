@@ -433,8 +433,11 @@ The overview table shows `OBJECT`, `NAMESPACE`, `UPGRADE`, `CURRENT`, `LATEST`,
 `UPGRADE`, `CURRENT`, and `LATEST` use the same values as the
 [revision upgrade view](#revision-upgrade-view). A collapsed XR with upgradable XRs
 beneath it shows `N ↑` in `UPGRADE` (`^` in ASCII mode, `99+` above 99), in
-the same colour as `Available ↑` unless the row is selected; an XR with an upgrade of its own shows
-`Available ↑` instead, and an expanded row shows no marker. A group header adds at most 64
+the same colour as `Available ↑` unless the row is selected. `N` counts every upgradable XR in
+the collapsed subtree, including the row itself when it has an upgrade of its own (one with
+six upgradable XRs beneath it and its own upgrade shows `7 ↑`; its own upgrade is still
+visible in `CURRENT` and `LATEST`). A collapsed XR with an upgrade of its own and nothing
+upgradable beneath it shows `Available ↑`, and an expanded row shows no marker. A group header adds at most 64
 cells to the width of `OBJECT`, and the usual `OBJECT` limit still applies. When a
 header does not fit, xpdelve shortens the kind from its end first and keeps
 `.group (N)` whole. If the group still does not fit, it keeps the group's first
