@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use super::cache::PlanFlags;
@@ -3397,7 +3398,7 @@ pub(super) fn styled_content_line<'a>(
         ContentKind::Describe if line.ends_with(':') => theme.syntax_heading(),
         ContentKind::Yaml => return yaml_line(line, query, theme),
         ContentKind::Inspector => return inspector_line(line, query, theme),
-        ContentKind::Diff => return diff_line(line, query, theme),
+        ContentKind::Diff => return diff_line(line, &[], query, theme),
         ContentKind::Describe
         | ContentKind::Events
         | ContentKind::Error
@@ -3410,14 +3411,44 @@ pub(super) fn yaml_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'
     with_search_overlay(yaml_syntax_line(line, theme), line, query, theme)
 }
 
-pub(super) fn diff_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'a> {
-    let style = match line.chars().next() {
-        Some('+') => theme.diff_added(),
-        Some('-') => theme.diff_removed(),
-        Some('@') => theme.diff_hunk(),
-        _ => Style::default(),
+/// One row of the diff body: a sign, then the YAML highlighted as in the YAML view over a
+/// faint row background. `emphasis` holds the byte ranges of `line` to stress further.
+/// Text that is not a diff row, such as `Loading…`, is shown plain.
+pub(super) fn diff_line<'a>(
+    line: &'a str,
+    emphasis: &[Range<usize>],
+    query: &str,
+    theme: &Theme,
+) -> Line<'a> {
+    let (sign, row, strong) = match line.chars().next() {
+        Some('+') => (
+            theme.diff_added_sign(),
+            theme.diff_added_row(),
+            theme.diff_added_emphasis(),
+        ),
+        Some('-') => (
+            theme.diff_removed_sign(),
+            theme.diff_removed_row(),
+            theme.diff_removed_emphasis(),
+        ),
+        Some(' ') => (Style::default(), Style::default(), Style::default()),
+        Some('@') => {
+            let hunk = Line::styled(line, theme.diff_hunk());
+            return with_search_overlay(hunk, line, query, theme);
+        }
+        _ => return highlighted_line(line, query, Style::default(), theme),
     };
-    highlighted_line(line, query, style, theme)
+    let (prefix, body) = line.split_at(1);
+    let syntax = yaml_syntax_line(body, theme);
+    let mut spans = vec![Span::styled(prefix, sign)];
+    spans.extend(syntax.spans.into_iter().map(|span| {
+        let style = syntax.style.patch(span.style);
+        span.style(style)
+    }));
+    let styled = restyle_ranges(Line::from(spans).style(row), emphasis, |base| {
+        base.patch(strong)
+    });
+    with_search_overlay(styled, line, query, theme)
 }
 
 pub(super) fn inspector_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'a> {
@@ -3502,7 +3533,17 @@ fn overlay_matches<'a>(line: Line<'a>, expression: &regex::Regex, theme: &Theme)
         .filter(|matched| !matched.is_empty())
         .map(|matched| matched.range())
         .collect();
-    if matches.is_empty() {
+    restyle_ranges(line, &matches, |base| theme.search(base))
+}
+
+/// Restyles the byte `ranges` of a line, splitting spans at the range edges and keeping each
+/// piece's own style (and the line's) for everything `restyle` does not change.
+fn restyle_ranges<'a>(
+    line: Line<'a>,
+    ranges: &[Range<usize>],
+    restyle: impl Fn(Style) -> Style,
+) -> Line<'a> {
+    if ranges.is_empty() {
         return line;
     }
     let line_style = line.style;
@@ -3514,8 +3555,8 @@ fn overlay_matches<'a>(line: Line<'a>, expression: &regex::Regex, theme: &Theme)
         let (start, end) = (offset, offset + length);
         offset = end;
         let mut cuts = vec![start, end];
-        for matched in &matches {
-            for edge in [matched.start, matched.end] {
+        for range in ranges {
+            for edge in [range.start, range.end] {
                 if edge > start && edge < end {
                     cuts.push(edge);
                 }
@@ -3533,14 +3574,14 @@ fn overlay_matches<'a>(line: Line<'a>, expression: &regex::Regex, theme: &Theme)
                     std::borrow::Cow::Owned(content[from - start..to - start].to_owned())
                 }
             };
-            let matched = matches
+            let inside = ranges
                 .iter()
-                .any(|matched| from >= matched.start && to <= matched.end);
-            let style = if matched { theme.search(base) } else { base };
+                .any(|range| from >= range.start && to <= range.end);
+            let style = if inside { restyle(base) } else { base };
             spans.push(Span::styled(piece, style));
         }
     }
-    Line::from(spans)
+    Line::from(spans).style(line_style)
 }
 
 pub(super) fn yaml_value_style(value: &str, theme: &Theme) -> Style {

@@ -66,7 +66,7 @@ pub(super) fn diff_text(diff: &DiffLoad) -> TextContent {
             diff.to.display()
         )
         .into(),
-        DiffLoad::Loaded(diff) => diff.unified().into(),
+        DiffLoad::Loaded(diff) => diff.body().into(),
     }
 }
 

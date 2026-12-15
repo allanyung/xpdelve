@@ -32,6 +32,23 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "flexoki-light",
 ];
 
+/// Share of the accent colour mixed into the base colour for a changed diff row.
+const DIFF_ROW_TINT: f32 = 0.15;
+/// The same for the changed words inside a row, strong enough to stand out from the row.
+const DIFF_EMPHASIS_TINT: f32 = 0.25;
+
+/// `foreground` mixed over `background` at `alpha`. Skin colours are always RGB; anything
+/// else cannot be mixed and gives `background`.
+fn blend(foreground: Color, background: Color, alpha: f32) -> Color {
+    let (Color::Rgb(fr, fg, fb), Color::Rgb(br, bg, bb)) = (foreground, background) else {
+        return background;
+    };
+    let mix = |from: u8, to: u8| {
+        (f32::from(from) + (f32::from(to) - f32::from(from)) * alpha).round() as u8
+    };
+    Color::Rgb(mix(br, fr), mix(bg, fg), mix(bb, fb))
+}
+
 macro_rules! swatches {
     ($($name:ident),+ $(,)?) => {
         #[allow(non_camel_case_types)]
@@ -139,12 +156,49 @@ impl Theme {
         self.fg(self.palette.sky())
     }
 
-    pub fn diff_added(&self) -> Style {
-        self.fg(self.palette.green())
+    /// The `+` in front of an added diff line.
+    pub fn diff_added_sign(&self) -> Style {
+        self.fg(self.palette.green()).bold()
     }
 
-    pub fn diff_removed(&self) -> Style {
-        self.fg(self.palette.red())
+    /// The `-` in front of a removed diff line.
+    pub fn diff_removed_sign(&self) -> Style {
+        self.fg(self.palette.red()).bold()
+    }
+
+    /// Row background of an added diff line, a faint green over the skin's base colour.
+    /// It sits behind the YAML syntax colours, which stay as they are.
+    pub fn diff_added_row(&self) -> Style {
+        self.diff_tint(self.palette.green(), DIFF_ROW_TINT)
+    }
+
+    pub fn diff_removed_row(&self) -> Style {
+        self.diff_tint(self.palette.red(), DIFF_ROW_TINT)
+    }
+
+    /// Background of the words that changed within an added line.
+    pub fn diff_added_emphasis(&self) -> Style {
+        self.diff_emphasis(self.palette.green())
+    }
+
+    pub fn diff_removed_emphasis(&self) -> Style {
+        self.diff_emphasis(self.palette.red())
+    }
+
+    fn diff_tint(&self, accent: Color, alpha: f32) -> Style {
+        if self.colors_enabled {
+            Style::default().bg(blend(accent, self.palette.base(), alpha))
+        } else {
+            Style::default()
+        }
+    }
+
+    fn diff_emphasis(&self, accent: Color) -> Style {
+        if self.colors_enabled {
+            self.diff_tint(accent, DIFF_EMPHASIS_TINT)
+        } else {
+            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        }
     }
 
     pub fn diff_hunk(&self) -> Style {
@@ -700,5 +754,142 @@ mod tests {
         }
         assert!(builtin("nope").is_none());
         assert!(canonical_name("nope").is_err());
+    }
+
+    fn skin(name: &str, mode: ColorMode) -> Theme {
+        Theme::resolve_for_mode(
+            &SkinConfig {
+                name: Some(name.into()),
+                colors: HashMap::new(),
+                background: false,
+            },
+            mode,
+            false,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn channel(value: u8) -> f64 {
+        let value = f64::from(value) / 255.0;
+        if value <= 0.03928 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance(color: Color) -> f64 {
+        let Color::Rgb(r, g, b) = color else {
+            panic!("skin colors are RGB");
+        };
+        0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let (high, low) = (
+            luminance(a).max(luminance(b)),
+            luminance(a).min(luminance(b)),
+        );
+        (high + 0.05) / (low + 0.05)
+    }
+
+    /// The colors the YAML highlighter puts on a diff row: plain text, keys, strings,
+    /// numbers and headings, and booleans.
+    fn syntax_colors(theme: &Theme) -> [Color; 5] {
+        let palette = &theme.palette;
+        [
+            palette.text(),
+            palette.sky(),
+            palette.green(),
+            palette.mauve(),
+            palette.yellow(),
+        ]
+    }
+
+    fn worst_contrast(colors: &[Color], background: Color) -> f64 {
+        colors
+            .iter()
+            .map(|color| contrast(*color, background))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn background_of(style: Style) -> Color {
+        style.bg.expect("a tinted background")
+    }
+
+    #[test]
+    fn blending_mixes_the_accent_into_the_base() {
+        let theme = skin("catppuccin-mocha", ColorMode::Always);
+        assert_eq!(
+            background_of(theme.diff_added_row()),
+            Color::Rgb(50, 60, 63)
+        );
+        assert_eq!(
+            blend(Color::Rgb(255, 0, 0), Color::Rgb(0, 0, 0), 0.0),
+            Color::Rgb(0, 0, 0)
+        );
+        assert_eq!(
+            blend(Color::Rgb(255, 0, 0), Color::Rgb(0, 0, 0), 1.0),
+            Color::Rgb(255, 0, 0)
+        );
+        assert_eq!(
+            blend(Color::Red, Color::Rgb(1, 2, 3), 0.5),
+            Color::Rgb(1, 2, 3)
+        );
+    }
+
+    #[test]
+    fn emphasis_is_stronger_than_the_row_and_both_are_hue_specific() {
+        let theme = skin("catppuccin-mocha", ColorMode::Always);
+        let base = theme.palette.base();
+        let distance = |style: Style| {
+            let (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) = (background_of(style), base) else {
+                unreachable!()
+            };
+            i32::from(r).abs_diff(i32::from(br))
+                + i32::from(g).abs_diff(i32::from(bg))
+                + i32::from(b).abs_diff(i32::from(bb))
+        };
+        assert!(distance(theme.diff_added_emphasis()) > distance(theme.diff_added_row()));
+        assert!(distance(theme.diff_removed_emphasis()) > distance(theme.diff_removed_row()));
+        assert_ne!(theme.diff_added_row().bg, theme.diff_removed_row().bg);
+    }
+
+    #[test]
+    fn without_colors_rows_are_untinted_and_emphasis_is_bold_and_underlined() {
+        let theme = skin("catppuccin-mocha", ColorMode::Never);
+        assert_eq!(theme.diff_added_row(), Style::default());
+        assert_eq!(theme.diff_removed_row(), Style::default());
+        for emphasis in [theme.diff_added_emphasis(), theme.diff_removed_emphasis()] {
+            assert_eq!(emphasis.bg, None);
+            assert!(
+                emphasis
+                    .add_modifier
+                    .contains(Modifier::BOLD | Modifier::UNDERLINED)
+            );
+        }
+        assert_eq!(theme.diff_added_sign().fg, None);
+    }
+
+    #[test]
+    fn diff_tints_keep_the_syntax_colors_readable_on_every_builtin_skin() {
+        for name in BUILTIN_NAMES {
+            let theme = skin(name, ColorMode::Always);
+            let colors = syntax_colors(&theme);
+            let plain = worst_contrast(&colors, theme.palette.base());
+            for (tint, floor) in [
+                (theme.diff_added_row(), 0.65),
+                (theme.diff_removed_row(), 0.65),
+                (theme.diff_added_emphasis(), 0.5),
+                (theme.diff_removed_emphasis(), 0.5),
+            ] {
+                let tinted = worst_contrast(&colors, background_of(tint));
+                assert!(
+                    tinted >= plain * floor,
+                    "{name}: {tinted:.2} on the tint against {plain:.2} on the base"
+                );
+            }
+        }
     }
 }
