@@ -1926,10 +1926,7 @@ fn a_light_skin_on_a_dark_terminal_still_tints_the_diff_rows_dark() {
         },
         crate::config::ColorMode::Always,
         false,
-        Some(crate::theme::TerminalColors {
-            mode: terminal_colorsaurus::ThemeMode::Dark,
-            background: Some(Color::Rgb(30, 30, 46)),
-        }),
+        Some(crate::theme::TerminalColors::DARK),
     )
     .unwrap();
     let buffer = drawn_buffer(&app, Rect::new(0, 0, 120, 30));

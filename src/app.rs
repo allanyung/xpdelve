@@ -432,7 +432,6 @@ enum Modal {
         target: Target,
         tab: InspectorTab,
         load: InspectorLoad,
-        /// The pinned-to-latest revision diff replacing the Composition tab's YAML.
         diff: Option<DiffLoad>,
         content: content::TextContent,
         state: TextModalState,

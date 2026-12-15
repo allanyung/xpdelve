@@ -17,8 +17,7 @@ static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(0);
 pub(super) struct TextContent {
     id: u64,
     text: String,
-    /// Byte ranges to stress in each line of a diff body, indexed like the lines.
-    marks: Option<Arc<[Vec<Range<usize>>]>>,
+    emphasis: Option<Arc<[Vec<Range<usize>>]>>,
     line_ranges: OnceCell<Vec<Range<usize>>>,
     cache: RefCell<TextCache>,
 }
@@ -313,10 +312,10 @@ impl TextContent {
         for (index, range) in ranges.iter().enumerate().take(last).skip(first.min(last)) {
             styling.lines[index].get_or_insert_with(|| {
                 let line = &self.text[range.clone()];
-                let styled = match &self.marks {
-                    Some(marks) if kind == ContentKind::Diff => diff_line(
+                let styled = match &self.emphasis {
+                    Some(emphasis) if kind == ContentKind::Diff => diff_line(
                         line,
-                        marks.get(index).map_or(&[], Vec::as_slice),
+                        emphasis.get(index).map_or(&[], Vec::as_slice),
                         query,
                         theme,
                     ),
@@ -353,11 +352,10 @@ impl TextContent {
             }
             let top = visible_starts[position];
             let bottom = visible_starts.get(position + 1).copied().unwrap_or(end_row);
-            for visual in top.max(scroll)..bottom.min(scroll + usize::from(body.height)) {
-                let y = body.y + u16::try_from(visual - scroll).unwrap_or(u16::MAX);
-                frame
-                    .buffer_mut()
-                    .set_style(Rect::new(body.x, y, body.width, 1), line.style);
+            for (row, area) in body.rows().enumerate() {
+                if (top..bottom).contains(&(scroll + row)) {
+                    frame.buffer_mut().set_style(area, line.style);
+                }
             }
         }
         let mut paragraph = Paragraph::new(lines)
@@ -382,7 +380,7 @@ impl From<String> for TextContent {
         Self {
             id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
             text,
-            marks: None,
+            emphasis: None,
             line_ranges: OnceCell::default(),
             cache: RefCell::default(),
         }
@@ -392,7 +390,7 @@ impl From<String> for TextContent {
 impl From<crate::revision_diff::DiffBody> for TextContent {
     fn from(body: crate::revision_diff::DiffBody) -> Self {
         Self {
-            marks: Some(body.emphasis.into()),
+            emphasis: Some(body.emphasis.into()),
             ..body.text.into()
         }
     }
@@ -428,7 +426,7 @@ mod tests {
             &Config::default().skin,
             crate::config::ColorMode::Always,
             false,
-            Some(terminal_colorsaurus::ThemeMode::Dark.into()),
+            Some(crate::theme::TerminalColors::DARK),
         )
         .unwrap()
     }

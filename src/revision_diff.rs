@@ -8,8 +8,6 @@ use crate::text::sanitize;
 
 const CONTEXT_LINES: usize = 3;
 
-/// How long the word-level diff of replaced lines may take before it settles for a coarser
-/// result. Specs are small, so this only bounds a pathological one.
 const EMPHASIS_BUDGET: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -107,16 +105,6 @@ impl RevisionDiff {
         }
         DiffBody { text, emphasis }
     }
-
-    /// Patch-style text: `---`/`+++` headers, then the body.
-    pub fn unified(&self) -> String {
-        format!(
-            "--- {}\n+++ {}\n{}",
-            self.from.display(),
-            self.to.display(),
-            self.body().text
-        )
-    }
 }
 
 impl RevisionLabel {
@@ -180,8 +168,6 @@ fn diff_until(from: &Value, to: &Value, deadline: Instant) -> RevisionDiff {
     }
 }
 
-/// Joins the `(emphasised, piece)` values of one change into a line, merging touching
-/// emphasised pieces and dropping the line break the last piece carries.
 fn diff_line(kind: LineKind, values: &[(bool, &str)]) -> DiffLine {
     let mut text = String::new();
     let mut emphasis: Vec<Range<usize>> = Vec::new();
@@ -342,16 +328,13 @@ mod tests {
     }
 
     #[test]
-    fn unified_text_has_headers_hunk_ranges_and_prefixed_lines() {
+    fn the_body_has_hunk_ranges_and_sign_prefixed_lines() {
         let diff = revision_diff(
             &revision(1, &[("a", "fn-a")]),
             &revision(2, &[("a", "fn-b")]),
         );
-        let text = diff.unified();
-        let mut lines = text.lines();
-        assert_eq!(lines.next(), Some("--- comp-1 (revision 1)"));
-        assert_eq!(lines.next(), Some("+++ comp-2 (revision 2)"));
-        let hunk = lines.next().unwrap();
+        let text = diff.body().text;
+        let hunk = text.lines().next().unwrap();
         assert!(
             hunk.starts_with("@@ -1,") && hunk.ends_with(" @@"),
             "{hunk}"
@@ -361,9 +344,9 @@ mod tests {
     }
 
     #[test]
-    fn unified_text_of_a_pure_insertion_points_at_the_line_before() {
+    fn the_body_of_a_pure_insertion_points_at_the_line_before() {
         let diff = revision_diff(&json!({}), &revision(1, &[("a", "fn-a")]));
-        assert!(diff.unified().contains("@@ -0,0 +1,"));
+        assert!(diff.body().text.contains("@@ -0,0 +1,"));
     }
 
     #[test]
@@ -446,8 +429,6 @@ mod tests {
         let range = body.emphasis[removed][0].clone();
         assert_eq!(&rows[removed][range], "1");
         assert!(!body.text.contains("--- "));
-        assert!(diff.unified().starts_with("--- r\n+++ r\n"));
-        assert!(diff.unified().ends_with(&body.text));
     }
 
     #[test]

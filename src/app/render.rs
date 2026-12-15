@@ -3411,9 +3411,6 @@ pub(super) fn yaml_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'
     with_search_overlay(yaml_syntax_line(line, theme), line, query, theme)
 }
 
-/// One row of the diff body: a sign, then the YAML highlighted as in the YAML view over a
-/// faint row background. `emphasis` holds the byte ranges of `line` to stress further.
-/// Text that is not a diff row, such as `Loading…`, is shown plain.
 pub(super) fn diff_line<'a>(
     line: &'a str,
     emphasis: &[Range<usize>],
@@ -3536,8 +3533,6 @@ fn overlay_matches<'a>(line: Line<'a>, expression: &regex::Regex, theme: &Theme)
     restyle_ranges(line, &matches, |base| theme.search(base))
 }
 
-/// Restyles the byte `ranges` of a line, splitting spans at the range edges and keeping each
-/// piece's own style (and the line's) for everything `restyle` does not change.
 fn restyle_ranges<'a>(
     line: Line<'a>,
     ranges: &[Range<usize>],

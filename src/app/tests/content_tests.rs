@@ -628,7 +628,7 @@ fn status_is_empty_at_startup_and_after_the_first_snapshot() {
         &config.skin,
         crate::config::ColorMode::Always,
         false,
-        Some(terminal_colorsaurus::ThemeMode::Dark.into()),
+        Some(crate::theme::TerminalColors::DARK),
     )
     .unwrap();
     let mut app = App::new(

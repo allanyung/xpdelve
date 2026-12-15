@@ -33,16 +33,12 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "flexoki-light",
 ];
 
-/// Share of the accent colour mixed into the background for a changed diff row.
 const DIFF_ROW_TINT: f32 = 0.15;
-/// The same for the changed words inside a row, strong enough to stand out from the row.
 const DIFF_EMPHASIS_TINT: f32 = 0.30;
 
-/// `foreground` mixed over `background` at `alpha`. Skin colours are always RGB; anything
-/// else cannot be mixed and gives `background`.
 fn blend(foreground: Color, background: Color, alpha: f32) -> Color {
     let (Color::Rgb(fr, fg, fb), Color::Rgb(br, bg, bb)) = (foreground, background) else {
-        return background;
+        unreachable!("skin and terminal colors are RGB");
     };
     let mix = |from: u8, to: u8| {
         (f32::from(from) + (f32::from(to) - f32::from(from)) * alpha).round() as u8
@@ -95,25 +91,25 @@ fn swatch_index(name: &str) -> Option<usize> {
     SWATCH_NAMES.iter().position(|swatch| *swatch == name)
 }
 
-/// What the terminal reported about its own colours. The background colour is `None` when
-/// only the light or dark mode is known.
+/// What the terminal reported about its own colours.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TerminalColors {
     pub mode: ThemeMode,
-    pub background: Option<Color>,
+    pub background: Color,
 }
 
-impl From<ThemeMode> for TerminalColors {
-    fn from(mode: ThemeMode) -> Self {
-        Self {
-            mode,
-            background: None,
-        }
-    }
+#[cfg(test)]
+impl TerminalColors {
+    pub(crate) const DARK: Self = Self {
+        mode: ThemeMode::Dark,
+        background: Color::Rgb(30, 30, 46),
+    };
+    pub(crate) const LIGHT: Self = Self {
+        mode: ThemeMode::Light,
+        background: Color::Rgb(239, 241, 245),
+    };
 }
 
-/// Asks the terminal for its colours the first time, then reuses the answer. A skin preview
-/// or `:reload` therefore never writes a query while input is being read.
 fn terminal_colors() -> Option<TerminalColors> {
     static ANSWER: OnceLock<Option<TerminalColors>> = OnceLock::new();
     *ANSWER.get_or_init(query_terminal)
@@ -125,7 +121,6 @@ fn query_terminal() -> Option<TerminalColors> {
 
     use terminal_colorsaurus::QueryOptions;
 
-    // Terminals that cannot answer usually say so sooner, so this only bounds a slow link.
     const TIMEOUT: Duration = Duration::from_millis(250);
     let mut options = QueryOptions::default();
     options.timeout = TIMEOUT;
@@ -133,7 +128,7 @@ fn query_terminal() -> Option<TerminalColors> {
     let (red, green, blue) = palette.background.scale_to_8bit();
     Some(TerminalColors {
         mode: palette.theme_mode(),
-        background: Some(Color::Rgb(red, green, blue)),
+        background: Color::Rgb(red, green, blue),
     })
 }
 
@@ -177,8 +172,8 @@ impl Theme {
         let mut palette = builtin(resolved_name)
             .ok_or_else(|| anyhow::anyhow!("unknown skin {resolved_name:?}"))?;
         apply_overrides(&mut palette, &skin.colors)?;
-        let tint_base = match terminal.and_then(|terminal| terminal.background) {
-            Some(terminal_background) if !skin.background => terminal_background,
+        let tint_base = match terminal {
+            Some(terminal) if !skin.background => terminal.background,
             _ => palette.base(),
         };
         Ok(Self {
@@ -619,10 +614,10 @@ mod tests {
     fn auto_mode_selects_light_or_dark_palette() {
         let skin = SkinConfig::default();
         let light =
-            Theme::resolve_for_mode(&skin, ColorMode::Auto, false, Some(ThemeMode::Light.into()))
+            Theme::resolve_for_mode(&skin, ColorMode::Auto, false, Some(TerminalColors::LIGHT))
                 .unwrap();
         let dark =
-            Theme::resolve_for_mode(&skin, ColorMode::Auto, false, Some(ThemeMode::Dark.into()))
+            Theme::resolve_for_mode(&skin, ColorMode::Auto, false, Some(TerminalColors::DARK))
                 .unwrap();
         assert_eq!(light.resolved_name, "catppuccin-latte");
         assert_eq!(dark.resolved_name, "catppuccin-mocha");
@@ -848,8 +843,6 @@ mod tests {
         (high + 0.05) / (low + 0.05)
     }
 
-    /// The colors the YAML highlighter puts on a diff row: plain text, keys, strings,
-    /// numbers and headings, and booleans.
     fn syntax_colors(theme: &Theme) -> [Color; 5] {
         let palette = &theme.palette;
         [
@@ -886,10 +879,6 @@ mod tests {
         assert_eq!(
             blend(Color::Rgb(255, 0, 0), Color::Rgb(0, 0, 0), 1.0),
             Color::Rgb(255, 0, 0)
-        );
-        assert_eq!(
-            blend(Color::Red, Color::Rgb(1, 2, 3), 0.5),
-            Color::Rgb(1, 2, 3)
         );
     }
 
@@ -961,7 +950,7 @@ mod tests {
             false,
             terminal.map(|background| TerminalColors {
                 mode: ThemeMode::Dark,
-                background: Some(background),
+                background,
             }),
         )
         .unwrap()
@@ -993,29 +982,14 @@ mod tests {
     #[test]
     fn without_a_terminal_answer_tints_follow_the_skin_base() {
         let unknown = skin_on("solarized-light", None, false);
-        let mode_only = Theme::resolve_for_mode(
-            &SkinConfig {
-                name: Some("solarized-light".into()),
-                colors: HashMap::new(),
-                background: false,
-            },
-            ColorMode::Always,
-            false,
-            Some(ThemeMode::Dark.into()),
-        )
-        .unwrap();
         let expected = blend(
             unknown.palette.green(),
             unknown.palette.base(),
             DIFF_ROW_TINT,
         );
         assert_eq!(background_of(unknown.diff_added_row()), expected);
-        assert_eq!(background_of(mode_only.diff_added_row()), expected);
     }
 
-    /// A skin does not have to match its terminal. The strict per-skin guard above covers a
-    /// skin on its own base; here a tint may cost more of a very high contrast as long as the
-    /// text stays at 3:1, the usual minimum for large text.
     #[test]
     fn tints_keep_the_syntax_colors_readable_whatever_the_terminal_background() {
         let terminals = [
