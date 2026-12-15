@@ -291,6 +291,19 @@ Find: text`, then the marked count. With more than two excluded kinds it reads
 find, kind, health, `/query`, upgradable, the upgrade view's available count, and the
 marked count, ending with `…`. `Resources [n/m]` always stays.
 
+### Trace header
+
+The trace header shows the root resource, its namespace as `ns:NAME` (`ns:<cluster>`
+for a cluster-scoped root), and `[read-only]` when mutations are disabled. The
+namespace comes from the trace result. Before the first trace completes it is the
+`--namespace` value, if given. On narrow terminals the namespace is dropped first.
+
+### Root not found
+
+If the root resource can no longer be found, xpdelve clears the stale trace and
+stops automatic polling. Press `r` to retry manually. A successful retry restores the
+tree and normal refresh behavior.
+
 ### Footer hints
 
 This section covers the trace footer. The [overview footer](#overview-footer) differs.
@@ -667,7 +680,7 @@ health filter together; it does not reset excluded kinds.
 | `:` | Open the resource-kind command palette |
 
 Press `:` (`::command` in the main-view legend) to open the command palette. It
-lists each unique resource kind in the current trace. Type to fuzzy-filter the
+lists each unique resource kind in the current trace or overview. Type to fuzzy-filter the
 list, use Up/Down to move the selection, and press Enter to show only resources
 whose kind exactly matches the selection. Non-matching resources, including
 ancestor rows, are hidden. If the same kind occurs in more than one API group,
@@ -691,7 +704,7 @@ across trace refreshes.
 | `:scope` | Overview only: open the [scope picker](#changing-the-scope) |
 | `:skipped` | Overview only: open the [skipped kinds report](#skipped-kinds) |
 | `:skin` | Open the built-in theme picker; applying a theme also saves it to the active configuration file |
-| `:reload` | Reload the active configuration file, preserving command-line overrides and session state |
+| `:reload` | Reload the active configuration file, preserving command-line overrides and session state; an invalid file leaves the current settings unchanged |
 | `:quit` | Exit xpdelve through the normal shutdown path |
 
 The palette offers only the commands that work on the current screen: `:upgrade` on a
