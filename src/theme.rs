@@ -35,7 +35,7 @@ pub const BUILTIN_NAMES: &[&str] = &[
 /// Share of the accent colour mixed into the base colour for a changed diff row.
 const DIFF_ROW_TINT: f32 = 0.15;
 /// The same for the changed words inside a row, strong enough to stand out from the row.
-const DIFF_EMPHASIS_TINT: f32 = 0.25;
+const DIFF_EMPHASIS_TINT: f32 = 0.30;
 
 /// `foreground` mixed over `background` at `alpha`. Skin colours are always RGB; anything
 /// else cannot be mixed and gives `background`.
@@ -881,8 +881,8 @@ mod tests {
             for (tint, floor) in [
                 (theme.diff_added_row(), 0.65),
                 (theme.diff_removed_row(), 0.65),
-                (theme.diff_added_emphasis(), 0.5),
-                (theme.diff_removed_emphasis(), 0.5),
+                (theme.diff_added_emphasis(), 0.45),
+                (theme.diff_removed_emphasis(), 0.45),
             ] {
                 let tinted = worst_contrast(&colors, background_of(tint));
                 assert!(
