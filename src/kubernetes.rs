@@ -79,6 +79,7 @@ pub struct CompositionRevisionInfo {
     pub composite_group: String,
 }
 
+const FIELD_MANAGER: &str = "xpdelve";
 const COMPOSITION_LABEL: &str = "crossplane.io/composition-name";
 
 fn revision_info(object: &DynamicObject) -> Option<CompositionRevisionInfo> {
@@ -1033,8 +1034,11 @@ fn reconcile_patch_operations(
 
 async fn patch(api: &Api<DynamicObject>, name: &str, operations: Vec<Value>) -> Result<()> {
     let patch: JsonPatch = serde_json::from_value(Value::Array(operations))?;
-    api.patch(name, &PatchParams::default(), &Patch::<()>::Json(patch))
-        .await?;
+    let params = PatchParams {
+        field_manager: Some(FIELD_MANAGER.to_string()),
+        ..PatchParams::default()
+    };
+    api.patch(name, &params, &Patch::<()>::Json(patch)).await?;
     Ok(())
 }
 
