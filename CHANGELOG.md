@@ -1,0 +1,70 @@
+# Changelog
+
+Notable changes since v0.12.0. The 1.0.0 release candidates (rc1 to rc4) are
+folded into the 1.0.0 entry.
+
+## 1.0.0 (unreleased)
+
+### Highlights
+
+- **Overview.** Running `xpdelve` on a terminal with no arguments now opens an
+  overview of every composite resource (XR) on the cluster, with the managed
+  resources listed beneath each XR. It reads the Kubernetes API directly and
+  needs no Crossplane CLI. Opening a trace from it (`t`) still does.
+- **Revision drift and bulk upgrades.** The overview shows which XRs run an older
+  Composition revision, marks collapsed rows that have upgrades below them, and
+  lets you mark resources and apply upgrades, pause or unpause, and request a
+  reconcile in bulk.
+- **Revision diff.** The Composition inspector can show a diff between revisions,
+  with changed lines tinted and the changed words emphasized.
+
+### Added
+
+- Overview screen with its own table, summary panel, footer, and kind header rows.
+  Roots start collapsed and `[` and `]` step through the expansion levels.
+- `--scope API-GROUP` and `[overview] scope` limit the overview to API groups and
+  their subgroups. Repeat the flag or separate groups with commas. `:scope` changes
+  it while running.
+- `:ctx` switches the Kubernetes context without leaving the terminal. The
+  context name shows in the title.
+- `:upgradable` filter, `:skipped` list of kinds that could not be listed, and `H`
+  to cycle the health filter (overview and trace).
+- Out-of-scope parents of in-scope XRs appear dimmed as context rows, so a scoped
+  XR is not shown as a root when it has a parent.
+- Screen-specific help: `?` lists only the keys that work on the current screen,
+  and palette commands are hidden on screens where they do not apply.
+- `install.sh` can install prereleases (`XPDELVE_PRERELEASE=1`) or a pinned version
+  (`XPDELVE_VERSION`), and now verifies the release `.sha256` before installing.
+
+### Changed
+
+- **Breaking.** `--watch-interval` is now `--trace-interval`. It sets the trace
+  refresh only, takes whole seconds of at least 1, and is rejected at the flag
+  when invalid. The overview refreshes every 30 seconds and is not configurable.
+- **Breaking.** The `--ns`, `--nw`, and `--wi` aliases are removed. Use `-n` or
+  `--namespace`, `--no-watch`, and `--trace-interval`.
+- `--no-watch` now starts with automatic refresh off for both the overview and
+  traces. `P` turns it back on.
+- The overview refreshes after a successful pause, unpause, reconcile, or upgrade,
+  and keeps the previous snapshot if a load fails.
+- The Kubernetes client now requests gzip. Revision discovery on a cluster with
+  about 3,000 CompositionRevisions dropped from over 25 seconds, which hit the
+  15 second timeout, to about 4 seconds.
+
+### Safety
+
+- The overview lists Secrets by metadata only, so `data` and `stringData` never
+  reach the process. Their annotations are reduced to `crossplane.io/*`.
+- Overview loads are time-boxed per page. A kind that cannot be listed is skipped,
+  reported by `:skipped`, and falls back to its objects from the last load.
+- Mutations are unchanged: UID checks, resourceVersion preconditions, and
+  `--readonly` apply everywhere.
+
+### Migrating
+
+| Before | Now |
+| --- | --- |
+| `--watch-interval 10` | `--trace-interval 10` |
+| `--ns NAME` | `-n NAME` or `--namespace NAME` |
+| `--nw` | `--no-watch` |
+| `--wi 10` | `--trace-interval 10` |
