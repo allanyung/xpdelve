@@ -11,7 +11,10 @@ elif [ -n "${XPDELVE_PRERELEASE:-}" ]; then
   tag="$(curl -fsSL "$api/releases?per_page=1" |
     sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)"
 else
-  tag="$(curl -fsSL -o /dev/null -w '%{url_effective}' "$repo/releases/latest")"
+  tag="$(curl -fsSL -o /dev/null -w '%{url_effective}' "$repo/releases/latest")" || {
+    printf 'Could not find a stable xpdelve release. Set XPDELVE_PRERELEASE=1 or XPDELVE_VERSION.\n' >&2
+    exit 1
+  }
   tag="${tag##*/}"
 fi
 version="${tag#v}"
@@ -48,6 +51,16 @@ trap 'rm -rf "$tmpdir"' EXIT
 
 printf 'Downloading xpdelve %s for %s/%s...\n' "$version" "$os" "$arch"
 curl -fsSL "$repo/releases/download/$tag/$archive" -o "$tmpdir/$archive"
+curl -fsSL "$repo/releases/download/$tag/$archive.sha256" -o "$tmpdir/$archive.sha256"
+
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$tmpdir" && sha256sum -c "$archive.sha256" >/dev/null)
+elif command -v shasum >/dev/null 2>&1; then
+  (cd "$tmpdir" && shasum -a 256 -c "$archive.sha256" >/dev/null)
+else
+  printf 'Neither sha256sum nor shasum is available to verify the download\n' >&2
+  exit 1
+fi
 tar -xzf "$tmpdir/$archive" -C "$tmpdir"
 mkdir -p "$HOME/.local/bin"
 install -m 0755 "$tmpdir/xpdelve" "$HOME/.local/bin/xpdelve"
