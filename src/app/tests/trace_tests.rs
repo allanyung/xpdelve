@@ -320,6 +320,7 @@ fn upgrading_shows_immediately_and_stays_as_upgraded_once_a_trace_reflects_it() 
 
 #[test]
 fn the_upgradable_filter_keeps_upgrading_and_upgraded_rows_listed() {
+    use upgrade::UpgradeState;
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
     key(&mut app, KeyCode::Char('v'));
@@ -341,8 +342,10 @@ fn the_upgradable_filter_keeps_upgrading_and_upgraded_rows_listed() {
     let rendered = terminal.backend().to_string();
     assert!(rendered.contains("Upgraded ✓"), "{rendered}");
 
-    app.leave_upgrade_view();
-    app.upgradable_only = true;
+    key(&mut app, KeyCode::Char('v'));
+    assert!(!app.upgradable_only);
+    assert_eq!(first_state(&app), UpgradeState::UpToDate);
+    key(&mut app, KeyCode::Char('v'));
     assert_eq!(visible_names(&app), Vec::<String>::new());
 }
 

@@ -615,6 +615,7 @@ impl App {
                     self.upgrade_marked.clear();
                 } else if self.upgradable_only {
                     self.upgradable_only = false;
+                    self.revisions.clear_done();
                     self.status = "Showing all resources".into();
                     self.reselect_after_filter();
                 } else {
