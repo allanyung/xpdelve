@@ -40,7 +40,7 @@ To install the newest release including prereleases, set `XPDELVE_PRERELEASE=1`:
 curl -fsSL https://raw.githubusercontent.com/allanyung/xpdelve/main/install.sh | XPDELVE_PRERELEASE=1 sh
 ```
 
-To pin a version, set `XPDELVE_VERSION` (for example `0.3.0-rc1`).
+To pin a version, set `XPDELVE_VERSION` (for example `1.0.0-rc1`).
 
 <details>
 <summary>Manual installation details</summary>
@@ -104,7 +104,7 @@ need stdin and stdout to be terminals. Without a terminal, `xpdelve` prints help
 | `--readonly` | Disable mutating actions |
 | `--short` | Hide condition transition-time columns |
 | `--no-watch` | Start with automatic refresh disabled |
-| `--watch-interval SECONDS` | Set the automatic refresh interval |
+| `--trace-interval SECONDS` | Set the trace refresh interval (whole seconds, at least 1) |
 | `--cmd COMMAND` | Override the trace command prefix without invoking a shell |
 | `--no-update-check` | Do not check GitHub for a newer release |
 
@@ -286,7 +286,7 @@ system and can be used directly.
 To prepare a release from a clean `main` branch, provide the version without a `v` prefix:
 
 ```console
-task release VERSION=0.1.1
+task release VERSION=1.0.0
 ```
 
 The task updates the package version and lockfile, runs the local CI gate, then

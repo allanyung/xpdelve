@@ -516,7 +516,7 @@ refresh: a slow kind is skipped (`timed out after 15s`) and listing stops at the
 deadline with what it has (`load deadline reached`). The overview gives up connecting to a cluster after
 20 seconds (`timed out connecting after 20s`); a direct trace does not. `r` refreshes
 now. `P` pauses automatic refresh of the current screen, and `--no-watch` starts
-with it off. `--watch-interval` sets the trace interval only. After a successful pause, unpause, reconcile, or upgrade the overview also refreshes
+with it off. `--trace-interval` sets the trace interval only. After a successful pause, unpause, reconcile, or upgrade the overview also refreshes
 3 and 8 seconds after the action finished, so a row does not show a transitional
 status until the next 30 second refresh. These extra refreshes run only while the
 overview is on screen and automatic refresh is on. While a trace is open the overview

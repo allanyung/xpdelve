@@ -4,7 +4,7 @@
 //! Release update checks: is a newer xpdelve published?
 //!
 //! xpdelve never downloads or replaces itself; the header only reports the
-//! latest release. The check runs at most once per [`CHECK_INTERVAL`] and its
+//! latest release. The check runs at most once per `CHECK_INTERVAL` and its
 //! result is cached under the state directory, so sessions in between read the
 //! cache without touching the network.
 

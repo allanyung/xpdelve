@@ -196,7 +196,7 @@ impl Config {
         if cli.short {
             self.ui.short = true;
         }
-        if let Some(interval) = cli.watch_interval {
+        if let Some(interval) = cli.trace_interval {
             self.trace.interval_seconds = interval.as_secs();
         }
         if !cli.scope.is_empty() {
