@@ -62,6 +62,7 @@ name = "catppuccin-mocha"
 | --- | --- |
 | `schema_version` | Configuration schema; currently must be `1` |
 | `read_only` | Disable mutating actions when `true` |
+| `update_check` | Check GitHub once a day for a newer release when `true` (the default). See [Update check](#update-check) |
 | `trace.program` | Trace executable; defaults to `crossplane` |
 | `trace.args` | Arguments placed immediately after the trace executable |
 | `trace.resource_args` | Arguments containing exactly one standalone `{resource}` placeholder |
