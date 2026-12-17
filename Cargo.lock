@@ -3362,7 +3362,7 @@ dependencies = [
 
 [[package]]
 name = "xpdelve"
-version = "1.0.0-rc7"
+version = "1.0.0-rc8"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
