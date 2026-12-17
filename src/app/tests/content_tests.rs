@@ -193,6 +193,7 @@ fn content_mouse_wheel_scrolls_visual_rows_and_clamps() {
                     state
                 },
                 selection: None,
+                summary: None,
             });
             let event = mouse_at(MouseEventKind::ScrollDown, body.x, body.y);
             app.handle_mouse(
@@ -345,6 +346,7 @@ fn content_drag_auto_scrolls_both_directions_and_copies_offscreen_text() {
                     kind,
                     state,
                     selection: None,
+                    summary: None,
                 });
                 let mouse = |kind, row| mouse_at(kind, body.x, row);
                 let start_row = body.y + body.height / 2;

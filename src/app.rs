@@ -431,6 +431,8 @@ enum Modal {
         kind: ContentKind,
         state: TextModalState,
         selection: Option<TextSelection>,
+        /// Resource facts pinned above the text, when the view belongs to one resource.
+        summary: Option<inspector::InspectorHeader>,
     },
     Inspector {
         target: Target,
@@ -533,7 +535,15 @@ impl Modal {
             kind,
             state: TextModalState::new(),
             selection: None,
+            summary: None,
         }
+    }
+
+    fn with_summary(mut self, header: Option<inspector::InspectorHeader>) -> Self {
+        if let Self::Text { summary, .. } = &mut self {
+            *summary = header;
+        }
+        self
     }
 
     fn error(title: impl Into<String>, content: impl Into<content::TextContent>) -> Self {
@@ -556,6 +566,7 @@ impl Modal {
             } => inspector::inspector_header(load, *tab, &target.identity.to_string())
                 .rows
                 .len(),
+            Self::Text { summary, .. } => summary.as_ref().map_or(0, |header| header.rows.len()),
             _ => 0,
         }
     }

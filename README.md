@@ -123,7 +123,7 @@ lists the roots. `]` opens deeper levels and `[` closes them.
 
 | You see | Meaning |
 | --- | --- |
-| Summary panel | Scope, counts, available upgrades, health, and paused XRs |
+| Summary panel | Scope, counts, available upgrades, health, and paused XRs (a trace shows counts, health, and the selected row) |
 | `UPGRADE`, `CURRENT`, `LATEST`, `COMPOSITION` | Which XRs run an older Composition revision |
 | `N ↑` on a collapsed XR | `N` upgradable XRs beneath it (`99+` above 99) |
 | Warning marker on the Resources row | Kinds that could not be listed. `:skipped` lists the reasons |

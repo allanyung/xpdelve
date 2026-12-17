@@ -2,6 +2,7 @@ use super::inspector::{HeaderRow, Tone};
 use super::render::{
     HEADER_LABEL_WIDTH, bordered_block, header_lines, health_filter_label, truncate_end,
 };
+use super::screen::{OverviewCounts, overview_counts};
 use super::upgrade::UpgradeInfo;
 use super::*;
 use crate::text::{counted, plural};
@@ -16,6 +17,19 @@ const TWO_PAIR_MIN_WIDTH: u16 = 100;
 /// data arrives.
 pub(super) const fn overview_panel_row_count(width: u16) -> u16 {
     if width >= TWO_PAIR_MIN_WIDTH { 3 } else { 4 }
+}
+
+/// Content rows of the trace summary panel. Wide terminals pair `Resources | Health` and show
+/// `Selected` alone, so two rows. Narrow ones give each its own row, so three.
+pub(super) const fn trace_panel_row_count(width: u16) -> u16 {
+    if width >= TWO_PAIR_MIN_WIDTH { 2 } else { 3 }
+}
+
+pub(super) const fn panel_row_count(screen: Screen, width: u16) -> u16 {
+    match screen {
+        Screen::Overview => overview_panel_row_count(width),
+        Screen::Trace => trace_panel_row_count(width),
+    }
 }
 
 /// The persistent marker on the Resources row when the last load left kinds out: skipped
@@ -161,27 +175,7 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
         label: "Resources",
         spans: resource_spans,
     };
-    let mut health_spans = vec![if counts.need_attention == 0 {
-        ("all healthy".to_owned(), Tone::Healthy)
-    } else {
-        (
-            format!("{} need attention", counts.need_attention),
-            Tone::Lag,
-        )
-    }];
-    if counts.paused > 0 {
-        health_spans.push((format!("{sep}{} paused", counts.paused), Tone::Resource));
-    }
-    if app.health_filter != HealthFilter::All {
-        health_spans.push((
-            format!("{sep}showing {}", health_filter_label(app.health_filter)),
-            Tone::Resource,
-        ));
-    }
-    let health = HeaderRow {
-        label: "Health",
-        spans: health_spans,
-    };
+    let health = health_row(app, counts, sep);
     let upgrades = HeaderRow {
         label: "Upgrades",
         spans: upgrade_summary(app, sep),
@@ -209,6 +203,87 @@ pub(super) fn overview_panel_rows(app: &App, left_value_width: Option<usize>) ->
             PanelRow::single(health),
             selected,
         ]
+    }
+}
+
+fn health_row(app: &App, counts: OverviewCounts, sep: &str) -> HeaderRow {
+    let mut spans = vec![if counts.need_attention == 0 {
+        ("all healthy".to_owned(), Tone::Healthy)
+    } else {
+        (
+            format!("{} need attention", counts.need_attention),
+            Tone::Lag,
+        )
+    }];
+    if counts.paused > 0 {
+        spans.push((format!("{sep}{} paused", counts.paused), Tone::Resource));
+    }
+    if app.health_filter != HealthFilter::All {
+        spans.push((
+            format!("{sep}showing {}", health_filter_label(app.health_filter)),
+            Tone::Resource,
+        ));
+    }
+    HeaderRow {
+        label: "Health",
+        spans,
+    }
+}
+
+/// The rows of the trace summary panel, a pure projection of the snapshot. Arguments mean
+/// the same as for `overview_panel_rows`.
+pub(super) fn trace_panel_rows(app: &App, left_value_width: Option<usize>) -> Vec<PanelRow> {
+    let wide = left_value_width.is_some();
+    let sep = if app.config.ui.ascii { " | " } else { " · " };
+    let Some(snapshot) = app.snapshot.as_ref().filter(|_| !app.resource_missing) else {
+        let waiting = if app.resource_missing {
+            "-"
+        } else {
+            "loading..."
+        };
+        return vec![PanelRow::single(HeaderRow::new(
+            "Resources",
+            waiting,
+            Tone::Subtle,
+        ))];
+    };
+    let counts = overview_counts(snapshot);
+    let managed = if counts.managed > 0 {
+        format!("{sep}{} managed", counts.managed)
+    } else {
+        String::new()
+    };
+    let resources = HeaderRow::new(
+        "Resources",
+        format!("{}{managed}", counted(counts.xrs, "XR")),
+        Tone::Revision,
+    );
+    let health = health_row(app, counts, sep);
+    let selected = PanelRow::single(HeaderRow {
+        label: "Selected",
+        spans: selected_summary(app, snapshot),
+    });
+    if wide {
+        vec![
+            PanelRow {
+                left: resources,
+                right: Some(health),
+            },
+            selected,
+        ]
+    } else {
+        vec![
+            PanelRow::single(resources),
+            PanelRow::single(health),
+            selected,
+        ]
+    }
+}
+
+pub(super) fn panel_rows(app: &App, left_value_width: Option<usize>) -> Vec<PanelRow> {
+    match app.screen {
+        Screen::Overview => overview_panel_rows(app, left_value_width),
+        Screen::Trace => trace_panel_rows(app, left_value_width),
     }
 }
 
@@ -256,7 +331,7 @@ fn selected_summary(app: &App, snapshot: &Snapshot) -> Vec<(String, Tone)> {
     let mut spans = vec![
         (text::sanitize(&node.identity.name), Tone::Name),
         ("  ".to_owned(), Tone::Plain),
-        (composition, Tone::Mode),
+        (composition, Tone::Composition),
         ("  ".to_owned(), Tone::Plain),
     ];
     match app.upgrade_info_at(index) {
@@ -284,7 +359,7 @@ fn selected_summary(app: &App, snapshot: &Snapshot) -> Vec<(String, Tone)> {
     spans
 }
 
-pub(super) fn render_overview_panel(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
+pub(super) fn render_panel(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
     let block = bordered_block(" Summary ", &app.theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -292,7 +367,7 @@ pub(super) fn render_overview_panel(frame: &mut ratatui::Frame<'_>, area: Rect, 
     let second_column = (area.width >= TWO_PAIR_MIN_WIDTH).then_some(width / 2);
     let left_value_width =
         second_column.map(|column| column.saturating_sub(HEADER_LABEL_WIDTH + 1));
-    let lines: Vec<Line<'static>> = overview_panel_rows(app, left_value_width)
+    let lines: Vec<Line<'static>> = panel_rows(app, left_value_width)
         .into_iter()
         .map(|row| {
             let Some(column) = second_column else {

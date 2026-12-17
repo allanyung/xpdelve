@@ -1,6 +1,8 @@
 use super::cache::FrameCache;
+use super::inspector::{HeaderRow, InspectorHeader, Tone};
 use super::render::{fuzzy_score, health_filter_label, resource_kind_label};
 use super::*;
+use crate::model::Health;
 
 pub(super) const ACTION_IN_PROGRESS: &str = "Kubernetes operation in progress...";
 
@@ -76,6 +78,16 @@ impl ActionKind {
             format!("{label} {count} resources")
         } else {
             label
+        }
+    }
+
+    /// The resource an inspection shows.
+    pub(super) fn view_identity(&self) -> Option<&Identity> {
+        match self {
+            Self::Yaml(identity) | Self::Events(identity) | Self::Describe(identity) => {
+                Some(identity)
+            }
+            _ => None,
         }
     }
 
@@ -986,7 +998,51 @@ impl App {
                     })
             },
         );
-        self.modal = Some(Modal::text(title, content, ContentKind::Yaml));
+        let summary = self.resource_summary(identity, ContentKind::Yaml);
+        self.modal = Some(Modal::text(title, content, ContentKind::Yaml).with_summary(summary));
+    }
+
+    /// The facts pinned above a YAML, events or describe view of `identity`, when the
+    /// current snapshot still holds it.
+    fn resource_summary(&self, identity: &Identity, kind: ContentKind) -> Option<InspectorHeader> {
+        let snapshot = self.snapshot.as_ref()?;
+        let node = &snapshot.nodes[*snapshot.by_identity.get(identity)?];
+        let content_title = match kind {
+            ContentKind::Yaml => "YAML",
+            ContentKind::Events => "Events",
+            _ => "Describe",
+        };
+        let status_tone = match node.health {
+            Health::Healthy => Tone::Healthy,
+            Health::Unhealthy => Tone::Unhealthy,
+            Health::Warning => Tone::Lag,
+            Health::Unknown => Tone::Subtle,
+        };
+        let mut rows = vec![
+            HeaderRow::new(
+                "Resource",
+                text::sanitize(&identity.to_string()),
+                Tone::Resource,
+            ),
+            match identity.namespace.as_deref() {
+                Some(namespace) => {
+                    HeaderRow::new("Namespace", text::sanitize(namespace), Tone::Mode)
+                }
+                None => HeaderRow::new("Namespace", "<cluster>", Tone::Subtle),
+            },
+            HeaderRow::new("Status", text::sanitize(&node.status), status_tone),
+        ];
+        if let Some(composition) = crate::inspect::spec_name(&node.object, "compositionRef") {
+            rows.push(HeaderRow::new(
+                "Composition",
+                text::sanitize(composition),
+                Tone::Composition,
+            ));
+        }
+        Some(InspectorHeader {
+            content_title: content_title.into(),
+            rows,
+        })
     }
 
     pub(super) fn show_resource_details(&mut self) {
@@ -1023,7 +1079,11 @@ impl App {
                     self.status.clear();
                 }
                 if let Some((title, content_kind)) = kind.view() {
-                    self.modal = Some(Modal::text(title, content, content_kind));
+                    let summary = kind
+                        .view_identity()
+                        .and_then(|identity| self.resource_summary(identity, content_kind));
+                    self.modal =
+                        Some(Modal::text(title, content, content_kind).with_summary(summary));
                 }
                 true
             }

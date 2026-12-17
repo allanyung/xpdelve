@@ -903,6 +903,7 @@ fn text_modal_timing_on_large_document() {
             kind: ContentKind::Yaml,
             state,
             selection: None,
+            summary: None,
         });
         println!("wrapped={wrapped}");
         draws("  plain scroll", &app, &mut terminal);
@@ -947,4 +948,38 @@ fn text_filters_ignore_the_default_collapse() {
     let mut app = managed_overview_app();
     app.filter = "role-deep".into();
     assert_eq!(visible_names(&app), ["[XDb]", "top", "mid", "role-deep"]);
+}
+
+#[test]
+fn resource_views_pin_a_summary_box_when_the_terminal_has_room() {
+    for (kind, title) in [
+        (ActionKind::Yaml as fn(Identity) -> ActionKind, "YAML"),
+        (ActionKind::Events, "Events"),
+        (ActionKind::Describe, "Describe"),
+    ] {
+        let mut app = app();
+        let identity = app.snapshot.as_ref().unwrap().nodes[0].identity.clone();
+        app.finish_action(&kind(identity.clone()), None, Ok(Some("a: b\n".into())));
+        assert_eq!(app.modal.as_ref().unwrap().header_rows(), 3);
+        let tall = render_to_string(&app, 100, 30);
+        assert!(tall.contains(" Summary "), "{tall}");
+        assert!(tall.contains(&format!("Resource    {identity}")), "{tall}");
+        assert!(tall.contains("Namespace   <cluster>"), "{tall}");
+        assert!(tall.contains(&format!(" {title} ")), "{tall}");
+        let short = render_to_string(&app, 100, 10);
+        assert!(!short.contains(" Summary "), "{short}");
+        assert!(short.contains(&format!("{identity} — ")), "{short}");
+    }
+}
+
+#[test]
+fn views_without_a_resource_have_no_summary_box() {
+    let mut app = app();
+    app.modal = Some(Modal::text(
+        "Skipped kinds",
+        "none\n",
+        ContentKind::Describe,
+    ));
+    assert_eq!(app.modal.as_ref().unwrap().header_rows(), 0);
+    assert!(!render_to_string(&app, 100, 30).contains(" Summary "));
 }
