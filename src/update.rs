@@ -3,8 +3,8 @@
 // Translated and modified for xpdelve in 2026. See NOTICE.
 //! Release update checks: is a newer xpdelve published?
 //!
-//! xpdelve never downloads or replaces itself; the header only reports the
-//! latest release. A prerelease build also hears about newer prereleases; a
+//! The check only reports the latest release; replacing the binary is
+//! [`crate::install`]. A prerelease build also hears about newer prereleases; a
 //! stable build only hears about stable releases. The check runs at most once per `CHECK_INTERVAL` and its
 //! result is cached under the state directory, so sessions in between read the
 //! cache without touching the network.
@@ -152,6 +152,15 @@ pub async fn check() -> Result<Release> {
     .await
 }
 
+/// The latest release straight from GitHub, ignoring the cache's freshness. For
+/// an explicit request; the cache is refreshed with the answer.
+pub async fn latest() -> Result<Release> {
+    let bytes = get(RELEASES_API_URL, RESPONSE_LIMIT).await?;
+    let release = parse_release(&bytes, is_prerelease(env!("CARGO_PKG_VERSION")))?;
+    let _ = store(&cache_path(), now(), Some(&release));
+    Ok(release)
+}
+
 async fn check_at<F, Fut>(path: &Path, now: u64, fetch: F) -> Result<Release>
 where
     F: FnOnce() -> Fut,
@@ -181,12 +190,12 @@ where
     result
 }
 
-type HttpClient = hyper_util::client::legacy::Client<
+pub(crate) type HttpClient = hyper_util::client::legacy::Client<
     hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
     Full<Bytes>,
 >;
 
-fn client() -> Result<&'static HttpClient> {
+pub(crate) fn client() -> Result<&'static HttpClient> {
     static CLIENT: OnceLock<HttpClient> = OnceLock::new();
     if let Some(client) = CLIENT.get() {
         return Ok(client);
@@ -201,6 +210,21 @@ fn client() -> Result<&'static HttpClient> {
         hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
             .build(https)
     }))
+}
+
+/// The whole body, failing as soon as it passes `limit` bytes.
+pub(crate) async fn read_limited(mut body: hyper::body::Incoming, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.context("reading response")?;
+        if let Ok(data) = frame.into_data() {
+            if bytes.len().saturating_add(data.len()) > limit {
+                bail!("response exceeds {} KiB", limit / 1024);
+            }
+            bytes.extend_from_slice(&data);
+        }
+    }
+    Ok(bytes)
 }
 
 /// One HTTPS GET. Redirects are not followed, the body is capped at `limit`
@@ -227,17 +251,7 @@ async fn get_inner(url: &str, limit: usize) -> Result<Vec<u8>> {
     let status = response.status();
     let rate_limited = status == http::StatusCode::FORBIDDEN
         && response.headers().contains_key("x-ratelimit-remaining");
-    let mut body = response.into_body();
-    let mut bytes = Vec::new();
-    while let Some(frame) = body.frame().await {
-        let frame = frame.context("reading response")?;
-        if let Ok(data) = frame.into_data() {
-            if bytes.len().saturating_add(data.len()) > limit {
-                bail!("response exceeds {} MiB", limit / 1024 / 1024);
-            }
-            bytes.extend_from_slice(&data);
-        }
-    }
+    let bytes = read_limited(response.into_body(), limit).await?;
     if rate_limited {
         bail!("GitHub API rate limit reached; retry later");
     }

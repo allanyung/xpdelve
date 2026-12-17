@@ -205,6 +205,8 @@ impl App {
             deferred_snapshot: None,
             last_tree_click: None,
             latest_release: None,
+            updating: false,
+            installed_update: None,
             frame_cache: FrameCache::default(),
         }
     }
@@ -214,6 +216,7 @@ impl App {
         self.latest_release
             .as_ref()
             .filter(|release| release.is_newer())
+            .filter(|release| self.installed_update.as_ref() != Some(&release.version))
     }
 
     pub(super) fn show_toast(&mut self, message: impl Into<String>) {
@@ -296,6 +299,14 @@ impl App {
         );
         maybe_add_command(&mut entries, query, "xrd", PaletteAction::OpenXrd);
         maybe_add_command(&mut entries, query, "reload", PaletteAction::ReloadConfig);
+        if self.available_update().is_some() {
+            maybe_add_command(
+                &mut entries,
+                query,
+                "self-update",
+                PaletteAction::SelfUpdate,
+            );
+        }
         maybe_add_command(&mut entries, query, "quit", PaletteAction::Quit);
         let screen = self.help_screen();
         entries.retain(|(_, entry)| entry.action.available_on(screen));
@@ -580,6 +591,10 @@ impl App {
                 self.reload_config();
                 return UiAction::None;
             }
+            PaletteAction::SelfUpdate => {
+                self.leave_prompt();
+                return self.confirm_self_update();
+            }
             PaletteAction::OpenUpgradeView => {
                 self.leave_prompt();
                 return self.enter_upgrade_view();
@@ -597,6 +612,41 @@ impl App {
         self.leave_prompt();
         self.set_selection(0);
         UiAction::None
+    }
+
+    fn confirm_self_update(&mut self) -> UiAction {
+        if self.updating {
+            self.status = "An update is already downloading".into();
+        } else if let Some(release) = self.available_update().cloned() {
+            self.modal = Some(Modal::SelfUpdate { release });
+        } else {
+            self.status = "xpdelve is up to date".into();
+        }
+        UiAction::None
+    }
+
+    /// Starts the download the confirmation asked for.
+    pub(super) fn begin_self_update(&mut self, release: &crate::update::Release) {
+        self.updating = true;
+        self.status = format!("Downloading xpdelve v{}...", release.version);
+    }
+
+    pub(super) fn finish_self_update(&mut self, result: Result<String, String>) {
+        self.updating = false;
+        match result {
+            Ok(version) => {
+                self.status = format!("Updated to v{version}; restart xpdelve to use it");
+                self.installed_update = Some(version);
+            }
+            Err(error) => {
+                self.status = "Could not update xpdelve".into();
+                self.modal = Some(Modal::text(
+                    "Update failed",
+                    text::sanitize(&error),
+                    ContentKind::SmallError,
+                ));
+            }
+        }
     }
 
     pub(super) fn reload_config(&mut self) {

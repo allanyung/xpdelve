@@ -270,8 +270,8 @@ the GitHub releases API for the latest release in the background at startup,
 and shows `vX.Y.Z available` in the header when it is newer than the running
 build. A stable build only hears about stable releases. A prerelease build
 (`1.0.0-rc5`) also hears about newer prereleases, and still hears about a stable
-release that supersedes it. It never downloads or installs anything. The setting is read at startup;
-`:reload` does not start or stop the check.
+release that supersedes it. The check never downloads or installs anything. The
+setting is read at startup; `:reload` does not start or stop the check.
 
 The result is cached in `$XDG_STATE_HOME/xpdelve/update-check.toml`, or
 `~/.local/state/xpdelve/update-check.toml` when `XDG_STATE_HOME` is unset or
@@ -280,3 +280,20 @@ attempt, and a failure is silent. The cached release is shown even when the chec
 is disabled. If neither `XDG_STATE_HOME` nor `HOME` is set, the path is relative to
 the working directory, like the configuration path. `xpdelve info` prints the
 state directory and the latest known release.
+
+### Installing an update
+
+`xpdelve self-update` fetches the latest release straight from GitHub (ignoring the
+24-hour cache, and even with `update_check = false`) and replaces the running binary
+with it. `--check` only reports, and `--to VERSION` installs that version, older or
+newer. Inside the app, `:self-update` asks for confirmation and does the same for
+the release the header shows; it is offered only while a newer release is known.
+Restart xpdelve afterwards to run the new version.
+
+The release archive for your OS and architecture and its `.sha256` file come from the
+project's GitHub release over HTTPS. The checksum must match before anything is
+unpacked, and the new binary is written next to the old one and renamed over it, so a
+failure leaves the old binary in place. Redirects are followed only to GitHub hosts.
+A binary under a Homebrew `Cellar`, the Nix store, `/usr/bin`, or a cargo `target`
+directory is refused with the right way to update it. The directory must be writable
+by you. `--readonly` guards cluster changes and does not apply.

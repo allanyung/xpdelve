@@ -85,6 +85,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
             ),
             Modal::PauseChoice { .. } => centered(area, 60, 10),
             Modal::HiddenMarks { .. } => centered(area, 60, 7),
+            Modal::SelfUpdate { .. } => centered(area, 64, 9),
             Modal::UpgradeReview { plans, .. } => centered(
                 area,
                 100,
@@ -2162,6 +2163,7 @@ pub(super) fn palette_list_item<'a>(entry: &'a PaletteEntry, theme: &Theme) -> L
         | PaletteAction::OpenComposition
         | PaletteAction::OpenXrd
         | PaletteAction::ReloadConfig
+        | PaletteAction::SelfUpdate
         | PaletteAction::Quit => ListItem::new(Line::from(vec![
             Span::raw("  "),
             Span::styled(
@@ -2916,6 +2918,7 @@ pub(super) fn render_modal(
             );
         }
         Modal::HiddenMarks { .. } => render_hidden_marks(frame, area, modal, theme),
+        Modal::SelfUpdate { .. } => render_self_update(frame, area, modal, theme),
         Modal::PauseChoice {
             targets,
             paused,

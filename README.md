@@ -108,6 +108,9 @@ need stdin and stdout to be terminals. Without a terminal, `xpdelve` prints help
 | `--cmd COMMAND` | Override the trace command prefix without invoking a shell |
 | `--no-update-check` | Do not check GitHub for a newer release |
 
+`xpdelve self-update` replaces the binary with the latest release (`--check` only
+reports, `--to VERSION` picks a version).
+
 Run `xpdelve --help` for the full reference. Generate shell completions with
 `xpdelve completion SHELL`.
 
@@ -193,6 +196,7 @@ Type these after `:`. Commands that do not apply to the current screen are not o
 | `:upgradable` | Overview: show only resources with an upgrade |
 | `:ctx`, `:scope`, `:skipped` | Overview: switch context, change scope, list skipped kinds |
 | `:skin`, `:reload`, `:quit` | Pick a theme, reload configuration, quit |
+| `:self-update` | Install the newer release (shown only when one is out) |
 
 ### Mouse
 
@@ -255,8 +259,10 @@ supplies the namespace, context, resource, API group, and name through `args`.
 - Terminal text from the cluster is sanitized. Secret values are shown as the API
   returns them, so Kubernetes RBAC is the access boundary. The overview lists
   Secrets by metadata only.
-- The only outbound request is a once-a-day check of the GitHub releases API, with
-  no cluster data. Disable it with `--no-update-check` or `update_check = false`.
+- The only automatic outbound request is a once-a-day check of the GitHub releases
+  API, with no cluster data. Disable it with `--no-update-check` or
+  `update_check = false`. `xpdelve self-update` and `:self-update` download a
+  release only when you ask.
 
 See [`docs/safety.md`](docs/safety.md) for the full list of checks.
 

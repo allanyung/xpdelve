@@ -19,12 +19,19 @@ const TEMP_ATTEMPTS: u32 = 16;
 
 /// Replace `path` with `contents`, creating the parent directory if needed.
 pub fn write(path: &Path, contents: &str) -> io::Result<()> {
-    write_with(path, contents, temp_path)
+    write_with(path, contents.as_bytes(), None, temp_path)
+}
+
+/// Replace the executable at `path` with `contents`, marked mode 0755 before it
+/// becomes visible. A process already running the old file keeps its own copy.
+pub fn write_executable(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_with(path, contents, Some(0o755), temp_path)
 }
 
 fn write_with(
     path: &Path,
-    contents: &str,
+    contents: &[u8],
+    mode: Option<u32>,
     mut candidate: impl FnMut(&Path) -> PathBuf,
 ) -> io::Result<()> {
     if let Some(parent) = path
@@ -35,7 +42,14 @@ fn write_with(
     }
     let (mut file, temp) = create_temp(path, &mut candidate)?;
     let result = file
-        .write_all(contents.as_bytes())
+        .write_all(contents)
+        .and_then(|()| match mode {
+            Some(mode) => {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(fs::Permissions::from_mode(mode))
+            }
+            None => Ok(()),
+        })
         .and_then(|()| file.sync_all())
         .and_then(|()| {
             drop(file);
@@ -98,9 +112,23 @@ mod tests {
         let taken = directory.path().join("taken");
         fs::write(&taken, "other writer").unwrap();
         let mut names = vec![taken.clone(), directory.path().join("free")].into_iter();
-        write_with(&path, "mine", |_| names.next().unwrap()).unwrap();
+        write_with(&path, b"mine", None, |_| names.next().unwrap()).unwrap();
         assert_eq!(fs::read_to_string(&taken).unwrap(), "other writer");
         assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+    }
+
+    #[test]
+    fn an_executable_write_sets_the_mode_before_the_rename() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tool");
+        fs::write(&path, "old").unwrap();
+        write_executable(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
     }
 
     #[test]

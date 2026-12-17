@@ -74,6 +74,15 @@ pub enum Command {
     Version,
     /// Print build and runtime diagnostics.
     Info,
+    /// Replace this binary with the latest GitHub release.
+    SelfUpdate {
+        /// Only report whether a newer release exists.
+        #[arg(long, conflicts_with = "to")]
+        check: bool,
+        /// Install this version instead of the latest, newer or older.
+        #[arg(long, value_name = "VERSION")]
+        to: Option<String>,
+    },
     /// Generate shell completion.
     Completion {
         #[arg(value_enum)]
@@ -191,6 +200,18 @@ mod tests {
         assert_eq!(
             crate::overview::Scope::parse(&empty.scope).unwrap(),
             Default::default()
+        );
+    }
+
+    #[test]
+    fn self_update_takes_check_or_a_version() {
+        let cli = Cli::try_parse_from(["xpdelve", "self-update", "--to", "1.2.3"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::SelfUpdate { check: false, to: Some(version) }) if version == "1.2.3"
+        ));
+        assert!(
+            Cli::try_parse_from(["xpdelve", "self-update", "--check", "--to", "1.2.3"]).is_err()
         );
     }
 

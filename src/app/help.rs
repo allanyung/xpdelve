@@ -162,6 +162,10 @@ const HELP: &[HelpEntry] = &[
     entry(ALL, "  :clear            clear kind filter"),
     entry(ALL, "  :exclude          exclude resource kinds"),
     entry(ALL, "  :health           filter by resource health"),
+    entry(
+        ALL,
+        "  :self-update      install the newer release, when one is out",
+    ),
     entry(OVERVIEW, "  :ctx              switch kube context"),
     entry(OVERVIEW, "  :scope            change the API group scope"),
     entry(

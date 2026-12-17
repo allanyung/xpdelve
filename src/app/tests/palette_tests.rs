@@ -516,6 +516,7 @@ fn every_palette_action_declares_its_screens() {
             | PaletteAction::OpenComposition
             | PaletteAction::OpenXrd
             | PaletteAction::ReloadConfig
+            | PaletteAction::SelfUpdate
             | PaletteAction::Quit => [true, true, true],
             PaletteAction::SwitchContext
             | PaletteAction::ChangeScope
@@ -538,6 +539,7 @@ fn every_palette_action_declares_its_screens() {
         PaletteAction::OpenComposition,
         PaletteAction::OpenXrd,
         PaletteAction::ReloadConfig,
+        PaletteAction::SelfUpdate,
         PaletteAction::Quit,
     ];
     let screens = [
@@ -597,4 +599,80 @@ fn palette_upgradable_toggles_the_overview_filter() {
     assert!(app.upgradable_only);
     app.execute_palette_action(PaletteAction::ToggleUpgradable);
     assert!(!app.upgradable_only);
+}
+
+fn self_update_entries(app: &mut App) -> Vec<PaletteEntry> {
+    app.open_palette();
+    app.input = "self-update".into();
+    app.palette_entries()
+}
+
+#[test]
+fn self_update_is_offered_only_while_a_newer_release_is_known() {
+    let mut app = app();
+    assert!(self_update_entries(&mut app).is_empty());
+    app.latest_release = Some(release(env!("CARGO_PKG_VERSION")));
+    assert!(self_update_entries(&mut app).is_empty());
+    app.latest_release = Some(release("999.0.0"));
+    let entries = self_update_entries(&mut app);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].action, PaletteAction::SelfUpdate);
+}
+
+#[test]
+fn self_update_asks_first_then_downloads_and_reports() {
+    let mut app = app();
+    app.latest_release = Some(release("999.0.0"));
+    let area = Rect::new(0, 0, 100, 24);
+    type_keys(&mut app, ":self-update", area);
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter, area),
+        UiAction::None
+    ));
+    assert!(matches!(app.modal, Some(Modal::SelfUpdate { .. })));
+    assert!(render_to_string(&app, 100, 24).contains("Replace v"));
+
+    let UiAction::SelfUpdate(release) = press(&mut app, KeyCode::Enter, area) else {
+        panic!("Enter confirms the update");
+    };
+    assert_eq!(release.version, "999.0.0");
+    assert!(app.modal.is_none());
+    assert!(app.updating);
+    assert_eq!(app.status, "Downloading xpdelve v999.0.0...");
+
+    app.finish_self_update(Ok("999.0.0".into()));
+    assert!(!app.updating);
+    assert!(app.status.contains("restart xpdelve"));
+    assert!(app.available_update().is_none());
+    assert!(self_update_entries(&mut app).is_empty());
+}
+
+#[test]
+fn self_update_cancels_with_escape_and_never_starts_twice() {
+    let mut app = app();
+    app.latest_release = Some(release("999.0.0"));
+    let area = Rect::new(0, 0, 100, 24);
+    type_keys(&mut app, ":self-update", area);
+    press(&mut app, KeyCode::Enter, area);
+    press(&mut app, KeyCode::Esc, area);
+    assert!(app.modal.is_none());
+    assert!(!app.updating);
+
+    app.updating = true;
+    type_keys(&mut app, ":self-update", area);
+    press(&mut app, KeyCode::Enter, area);
+    assert!(app.modal.is_none());
+    assert_eq!(app.status, "An update is already downloading");
+}
+
+#[test]
+fn a_failed_self_update_opens_an_error_and_keeps_advertising_the_release() {
+    let mut app = app();
+    app.latest_release = Some(release("999.0.0"));
+    app.updating = true;
+    app.finish_self_update(Err("checksum mismatch".into()));
+    assert!(!app.updating);
+    assert!(app.available_update().is_some());
+    assert!(matches!(app.modal, Some(Modal::Text { .. })));
+    assert!(render_to_string(&app, 100, 24).contains("checksum mismatch"));
 }

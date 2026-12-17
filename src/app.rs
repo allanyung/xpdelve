@@ -222,6 +222,8 @@ enum AppEvent {
         generation: u64,
     },
     UpdateChecked(Result<crate::update::Release, String>),
+    /// The installed version, or why the binary could not be replaced.
+    SelfUpdated(Result<String, String>),
     InspectorLoaded {
         generation: u64,
         content: contexts::ContentEpoch,
@@ -264,6 +266,7 @@ enum PaletteAction {
     OpenComposition,
     OpenXrd,
     ReloadConfig,
+    SelfUpdate,
     Quit,
 }
 
@@ -280,6 +283,7 @@ impl PaletteAction {
             | Self::OpenComposition
             | Self::OpenXrd
             | Self::ReloadConfig
+            | Self::SelfUpdate
             | Self::Quit => true,
             Self::SwitchContext | Self::ChangeScope | Self::ShowSkipped => {
                 screen == HelpScreen::Overview
@@ -445,6 +449,9 @@ enum Modal {
         plans: Vec<UpgradePlan>,
         /// Selected resources that have no upgrade and are left out.
         skipped: usize,
+    },
+    SelfUpdate {
+        release: crate::update::Release,
     },
     PauseChoice {
         targets: Vec<Target>,
@@ -739,6 +746,10 @@ struct App {
     deferred_snapshot: Option<Snapshot>,
     last_tree_click: Option<TreeClick>,
     latest_release: Option<crate::update::Release>,
+    /// A self-update is downloading; a second one cannot start.
+    updating: bool,
+    /// The version a self-update installed; the header stops advertising it.
+    installed_update: Option<String>,
     frame_cache: cache::FrameCache,
 }
 
@@ -793,6 +804,7 @@ enum UiAction {
     RemoveFinalizers(Vec<FinalizerRemoval>),
     DiscoverRevisions,
     UpgradeRevisions(Vec<UpgradePlan>),
+    SelfUpdate(crate::update::Release),
     Inspect(Target),
     DiffRevisions(crate::inspect::RevisionPair),
     LeaveTrace,
