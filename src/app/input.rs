@@ -87,7 +87,7 @@ impl App {
         if matches!(mouse.kind, MouseEventKind::Down(_) | MouseEventKind::Up(_)) {
             self.text_drag = None;
         }
-        if self.modal.is_none() && self.mode == InputMode::Help {
+        if self.help.is_some() {
             self.handle_help_mouse(mouse, count, terminal_area);
             return None;
         }
@@ -103,15 +103,17 @@ impl App {
     }
 
     fn handle_help_mouse(&mut self, mouse: MouseEvent, count: usize, terminal_area: Rect) {
-        let area = centered(terminal_area, 72, 20);
+        let area = self.help_area(terminal_area);
+        let body = ContentLayout::new(area, ContentKind::Help, 0).body;
         if area.contains((mouse.column, mouse.row).into())
             && let Some(delta) = vertical_wheel_delta(mouse, count)
+            && let Some(help) = &mut self.help
         {
-            self.help_scroll = scroll_vertical(
-                self.help_scroll,
-                delta,
-                help_max_scroll(area, self.help_screen()),
-            );
+            let (max_scroll, _) =
+                help.content
+                    .scroll_bounds(body.width, body.height, help.state.wrapped);
+            help.state.vertical_scroll =
+                scroll_vertical(help.state.vertical_scroll, delta, max_scroll);
         }
     }
 
@@ -569,6 +571,9 @@ impl App {
     }
 
     pub(super) fn captures_mouse(&self) -> bool {
+        if self.help.is_some() {
+            return true;
+        }
         match &self.modal {
             Some(Modal::Text { .. } | Modal::Inspector { .. }) => true,
             Some(Modal::ContextMenu { .. }) => true,
@@ -587,10 +592,7 @@ impl App {
                 | Modal::ScopePicker { .. },
             ) => false,
             None => {
-                self.mode == InputMode::Help
-                    || (self.mode != InputMode::Command
-                        && self.snapshot.is_some()
-                        && !self.resource_missing)
+                self.mode != InputMode::Command && self.snapshot.is_some() && !self.resource_missing
             }
         }
     }
@@ -607,6 +609,9 @@ impl App {
             self.quit = true;
             return UiAction::None;
         }
+        if self.help.is_some() {
+            return self.handle_help_key(key, terminal_area);
+        }
         if self.modal.is_some() {
             return self.handle_modal_key(key, terminal_area);
         }
@@ -614,7 +619,6 @@ impl App {
             return self.handle_missing_resource_key(key);
         }
         match self.mode {
-            InputMode::Help => self.handle_help_key(key, terminal_area),
             InputMode::Command => self.handle_command_key(key),
             InputMode::Filter | InputMode::Find => self.handle_prompt_key(key, terminal_area),
             InputMode::Normal => self.handle_normal_key(key, terminal_area),
@@ -622,6 +626,10 @@ impl App {
     }
 
     fn handle_text_view_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
+        if key.code == KeyCode::Char('?') && self.can_open_help() {
+            self.open_help();
+            return UiAction::None;
+        }
         if let Some(Modal::Inspector { tab, state, .. }) = &self.modal
             && state.search_input.is_none()
             && let Some(next) = inspector_key_tab(key, *tab)
@@ -1015,29 +1023,51 @@ impl App {
                 UiAction::None
             }
             KeyCode::Char('r') => UiAction::Refresh,
+            KeyCode::Char('?') => {
+                self.open_help();
+                UiAction::None
+            }
             KeyCode::Esc if self.trace_from_overview() => self.return_to_overview(),
             _ => UiAction::None,
         }
     }
 
     fn handle_help_key(&mut self, key: KeyEvent, terminal_area: Rect) -> UiAction {
-        let area = centered(terminal_area, 72, 20);
-        let body_height = help_body_height(area);
-        let max_scroll = help_max_scroll(area, self.help_screen());
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
-                self.mode = InputMode::Normal;
+        let area = self.help_area(terminal_area);
+        let body = ContentLayout::new(area, ContentKind::Help, 0).body;
+        let Some(help) = &mut self.help else {
+            return UiAction::None;
+        };
+        let action = if key.code == KeyCode::Char('?') && help.state.search_input.is_none() {
+            TextModalAction::Close
+        } else {
+            help.state.handle_key(
+                key,
+                &help.content,
+                ContentKind::Help,
+                (body.width, body.height),
+            )
+        };
+        match action {
+            TextModalAction::Close => self.help = None,
+            find @ (TextModalAction::FindFirst
+            | TextModalAction::FindNext
+            | TextModalAction::FindPrevious) => {
+                let direction = match find {
+                    TextModalAction::FindFirst => (false, true),
+                    TextModalAction::FindNext => (false, false),
+                    _ => (true, false),
+                };
+                move_modal_match(
+                    &help.content,
+                    &help.state.query,
+                    &mut help.state.vertical_scroll,
+                    direction,
+                    body.width,
+                    help.state.wrapped,
+                );
             }
-            _ => {
-                if let Some(step) = nav::nav_key(key) {
-                    self.help_scroll = nav::apply_scroll(
-                        self.help_scroll,
-                        step,
-                        usize::from(body_height),
-                        max_scroll,
-                    );
-                }
-            }
+            TextModalAction::Copy | TextModalAction::None => {}
         }
         UiAction::None
     }
@@ -1176,10 +1206,7 @@ impl App {
                 }
                 self.set_selection(self.selection.visible_index);
             }
-            (KeyCode::Char('?'), _) => {
-                self.help_scroll = 0;
-                self.mode = InputMode::Help;
-            }
+            (KeyCode::Char('?'), _) => self.open_help(),
             (KeyCode::Char('P'), _) => {
                 self.paused = !self.paused;
                 self.status = if self.paused {

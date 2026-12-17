@@ -49,6 +49,13 @@ folded into the 1.0.0 entry.
 
 ### Changed
 
+- `?` help fills the lower part of the screen under the summary boxes instead of a
+  pop-up, scrolls and searches like the YAML view (`/`, `n`, `N`), and now also opens from
+  the YAML, Describe, Events, status, and inspector views and from the not-found screen,
+  showing the keys that work there. The footers are tidier to match: `s:status`,
+  `E:events`, and `Left/Right` are left to the help, the text views show shorter hints
+  (`n/N` only once a search is set), the upgrade view lists `Enter:review` without
+  the duplicate `u:review`, and the not-found screen shows `?:help`.
 - Quitting while the mouse is moving no longer prints stray mouse reports
   such as `35;61;33M` at the shell prompt.
 - **Breaking.** `--watch-interval` is now `--trace-interval`. It sets the trace

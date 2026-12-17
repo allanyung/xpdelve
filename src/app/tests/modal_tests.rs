@@ -331,7 +331,7 @@ fn modal_search_shows_prompt_term_and_current_match_count() {
     type_keys(&mut app, "N", area);
     assert!(draw(&app).contains("· /alpha [1/3]"));
     assert!(!draw(&app).contains("search /"));
-    assert!(draw(&app).contains("/:search  n:next match  N:previous match"));
+    assert!(draw(&app).contains("/:search  n/N:next/prev match"));
 }
 
 #[test]

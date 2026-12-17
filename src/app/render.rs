@@ -39,6 +39,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
         // These views cover the terminal. Formatting the hidden resource tree
         // on every scroll frame is wasted work, especially for large traces.
         render_modal(frame, area, modal, &app.theme, app.config.ui.ascii);
+        render_help(frame, area, app);
         if let Some(toast) = &app.toast
             && toast.expires_at > Instant::now()
         {
@@ -51,21 +52,13 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
     if let Some(panel) = layout.panel {
         render_panel(frame, panel, app);
     }
-    render_tree(frame, layout.table, app);
-    render_prompt(frame, layout.prompt, app);
+    if app.help.is_none() || app.modal.is_some() {
+        render_tree(frame, layout.table, app);
+        render_prompt(frame, layout.prompt, app);
+    }
     render_status(frame, layout.status, app);
     if app.mode == InputMode::Command {
         render_palette(frame, area, app);
-    }
-    if app.mode == InputMode::Help {
-        render_help(
-            frame,
-            centered(area, 72, 20),
-            app.help_scroll,
-            app.help_screen(),
-            &app.theme,
-            app.config.ui.ascii,
-        );
     }
     if let Some(modal) = &app.modal {
         let modal_area = match modal {
@@ -125,6 +118,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
         };
         render_modal(frame, modal_area, modal, &app.theme, app.config.ui.ascii);
     }
+    render_help(frame, area, app);
     if let Some(toast) = &app.toast
         && toast.expires_at > Instant::now()
     {
@@ -188,6 +182,21 @@ pub(super) fn resource_tree_area(area: Rect) -> Option<Rect> {
 impl App {
     pub(super) fn screen_layout(&self, area: Rect) -> Option<ScreenLayout> {
         screen_layout(area, self.panel_rows(area.width))
+    }
+
+    pub(super) fn help_area(&self, area: Rect) -> Rect {
+        let below = |top: Rect, bottom: Rect| Rect {
+            height: bottom.bottom().saturating_sub(top.y),
+            ..top
+        };
+        if let Some(modal) = &self.modal
+            && let Some(kind) = modal.content_kind().filter(|kind| kind.is_full_screen())
+        {
+            let layout = content_layout(area, kind, modal.header_rows());
+            return below(layout.block, layout.footer);
+        }
+        self.screen_layout(area)
+            .map_or_else(Rect::default, |layout| below(layout.table, layout.prompt))
     }
 
     pub(super) fn tree_area(&self, area: Rect) -> Option<Rect> {
@@ -1987,13 +1996,11 @@ pub(super) fn tree_prefix(snapshot: &Snapshot, node: &ProjectedNode, ascii: bool
 }
 
 pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
-    let slots_apply = !app.resource_missing
-        && !app.upgrade_view
-        && matches!(app.mode, InputMode::Normal | InputMode::Help);
+    let slots_apply = !app.resource_missing && !app.upgrade_view && app.mode == InputMode::Normal;
     let region = slot_region_width(area.width).filter(|_| slots_apply);
     let hint_width = usize::from(area.width - region.unwrap_or(0));
     let line: Line<'static> = if app.resource_missing {
-        hint_line(" r:retry  q:quit", &app.theme)
+        hint_line(" r:retry  ?:help  q:quit", &app.theme)
     } else {
         match app.mode {
             InputMode::Command => {
@@ -2003,10 +2010,10 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
             InputMode::Find => {
                 prompt_line(&app.theme, " Find:", app.theme.palette.teal(), &app.input)
             }
-            InputMode::Normal | InputMode::Help if app.upgrade_view => {
+            InputMode::Normal if app.upgrade_view => {
                 hint_line(&fit_hints(&upgrade_footer_groups(), hint_width), &app.theme)
             }
-            InputMode::Normal | InputMode::Help => {
+            InputMode::Normal => {
                 let groups = if app.screen == Screen::Overview {
                     overview_footer_groups(app.config.read_only)
                 } else {
@@ -2283,86 +2290,6 @@ pub(super) fn sync_indicator(app: &App) -> Option<(&'static str, &'static str, S
     Some((glyph, label, style))
 }
 
-const HELP_DESCRIPTION_COLUMN: usize = 20;
-
-/// Wraps a help description to `width` columns, breaking on whitespace.
-fn wrap_help_description(description: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut rows = Vec::new();
-    let mut current = String::new();
-    for word in description.split_whitespace() {
-        let mut word = word;
-        loop {
-            let used = current.chars().count();
-            let len = word.chars().count();
-            let needed = if used == 0 { len } else { used + 1 + len };
-            if needed <= width {
-                if used > 0 {
-                    current.push(' ');
-                }
-                current.push_str(word);
-                break;
-            }
-            if used > 0 {
-                rows.push(std::mem::take(&mut current));
-                continue;
-            }
-            let split = word
-                .char_indices()
-                .nth(width)
-                .map_or(word.len(), |(index, _)| index);
-            rows.push(word[..split].to_string());
-            word = &word[split..];
-        }
-    }
-    if !current.is_empty() || rows.is_empty() {
-        rows.push(current);
-    }
-    rows
-}
-
-/// Splits help lines into rows (binding, text) that fit `inner_width`.
-pub(super) fn help_rows(
-    screen: HelpScreen,
-    inner_width: u16,
-) -> Vec<(Option<&'static str>, String, bool)> {
-    let wrap_width = (inner_width as usize).saturating_sub(HELP_DESCRIPTION_COLUMN);
-    let mut rows = Vec::new();
-    for line in super::help::help_lines(screen) {
-        if line.is_empty() || !line.starts_with(' ') {
-            rows.push((None, line.to_string(), !line.is_empty()));
-            continue;
-        }
-        let (binding, description) = line.split_at(HELP_DESCRIPTION_COLUMN.min(line.len()));
-        let binding = binding.trim_end().trim_start();
-        for (index, text) in wrap_help_description(description, wrap_width)
-            .into_iter()
-            .enumerate()
-        {
-            rows.push((Some(if index == 0 { binding } else { "" }), text, false));
-        }
-    }
-    rows
-}
-
-pub(super) fn help_row_count(area: Rect, screen: HelpScreen) -> u16 {
-    help_rows(screen, area.width.saturating_sub(2)).len() as u16
-}
-
-/// One blank row above the content and one above the footer, dropped on tiny terminals.
-fn help_padding(inner_height: u16) -> u16 {
-    u16::from(inner_height >= 4)
-}
-
-pub(super) fn help_body_height(area: Rect) -> u16 {
-    let inner_height = area.height.saturating_sub(2);
-    inner_height.saturating_sub(1 + 2 * help_padding(inner_height))
-}
-
-pub(super) fn help_max_scroll(area: Rect, screen: HelpScreen) -> u16 {
-    help_row_count(area, screen).saturating_sub(help_body_height(area))
-}
-
 /// The right border column beside `body`, rows of the body only, inside the
 /// bordered `block`.
 fn border_track(block: Rect, body: Rect) -> Rect {
@@ -2404,64 +2331,28 @@ fn render_vertical_scrollbar(
     );
 }
 
-pub(super) fn render_help(
-    frame: &mut ratatui::Frame<'_>,
-    area: Rect,
-    scroll: u16,
-    screen: HelpScreen,
-    theme: &Theme,
-    ascii: bool,
-) {
-    clear_overlay(frame, area, theme);
-    let max_scroll = help_max_scroll(area, screen);
-    let scroll = scroll.min(max_scroll);
-    let scrollable = max_scroll > 0;
-    let block = bordered_block(" Help ".to_string(), theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let padding = help_padding(inner.height);
-    let regions = Layout::vertical([
-        Constraint::Length(padding),
-        Constraint::Min(0),
-        Constraint::Length(padding),
-        Constraint::Length(1),
-    ])
-    .split(inner);
-    let lines = help_rows(screen, inner.width)
-        .into_iter()
-        .map(|(binding, text, header)| match binding {
-            None if text.is_empty() => Line::default(),
-            None => {
-                debug_assert!(header);
-                Line::from(Span::styled(format!("  {text}"), theme.title()))
-            }
-            Some(binding) => Line::from(vec![
-                Span::raw("  "),
-                Span::styled(binding, theme.warning()),
-                Span::raw(
-                    " ".repeat(HELP_DESCRIPTION_COLUMN.saturating_sub(2 + binding.chars().count())),
-                ),
-                Span::styled(text, theme.subtle()),
-            ]),
-        })
-        .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), regions[1]);
-    render_vertical_scrollbar(
-        frame,
-        border_track(area, regions[1]),
-        usize::from(max_scroll),
-        usize::from(scroll),
-        theme,
-        ascii,
-    );
-    let hint = if scrollable {
-        "j/k:scroll  PgUp/PgDn:page  g/G:top/bottom  Esc/q/?:close"
-    } else {
-        "Esc/q/?:close"
+pub(super) fn render_help(frame: &mut ratatui::Frame<'_>, terminal_area: Rect, app: &App) {
+    let Some(help) = &app.help else {
+        return;
     };
-    frame.render_widget(
-        Paragraph::new(hint_line(&format!(" {hint}"), theme)).style(theme.subtle()),
-        regions[3],
+    let area = app.help_area(terminal_area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(Block::default().style(app.theme.canvas()), area);
+    render_text_view(
+        frame,
+        area,
+        TextViewTitle::Plain {
+            title: "Help",
+            kind: ContentKind::Help,
+            header: None,
+        },
+        &help.content,
+        &help.state,
+        &None,
+        TextViewStyle {
+            theme: &app.theme,
+            ascii: app.config.ui.ascii,
+        },
     );
 }
 
@@ -2703,7 +2594,12 @@ fn render_text_view(
     let footer = state.search_input.as_ref().map_or_else(
         || {
             hint_line(
-                &content_modal_footer(kind, state.wrapped, usize::from(layout.footer.width)),
+                &content_modal_footer(
+                    kind,
+                    state.wrapped,
+                    !state.query.is_empty(),
+                    usize::from(layout.footer.width),
+                ),
                 theme,
             )
         },
@@ -3431,12 +3327,26 @@ pub(super) fn styled_content_line<'a>(
         ContentKind::Yaml => return yaml_line(line, query, theme),
         ContentKind::Inspector => return inspector_line(line, query, theme),
         ContentKind::Diff => return diff_line(line, &[], query, theme),
+        ContentKind::Help => return help_line(line, query, theme),
         ContentKind::Describe
         | ContentKind::Events
         | ContentKind::Error
         | ContentKind::SmallError => Style::default(),
     };
     highlighted_line(line, query, base, theme)
+}
+
+fn help_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'a> {
+    let syntax = if line.starts_with("  ") {
+        let (binding, description) = line.split_at(super::help::DESCRIPTION_COLUMN.min(line.len()));
+        Line::from(vec![
+            Span::styled(binding, theme.warning()),
+            Span::styled(description, theme.subtle()),
+        ])
+    } else {
+        Line::styled(line, theme.title())
+    };
+    with_search_overlay(syntax, line, query, theme)
 }
 
 pub(super) fn yaml_line<'a>(line: &'a str, query: &str, theme: &Theme) -> Line<'a> {
@@ -3837,6 +3747,7 @@ pub(super) fn content_modal_area(area: Rect, kind: ContentKind) -> Rect {
             area.height.saturating_mul(80) / 100,
         ),
         ContentKind::SmallError => centered(area, 72, 12),
+        ContentKind::Help => area,
     }
 }
 
@@ -3867,7 +3778,7 @@ fn summary_height(rows: usize, available: u16) -> u16 {
 
 impl ContentLayout {
     pub(super) fn new(modal_area: Rect, kind: ContentKind, summary_rows: usize) -> Self {
-        if !kind.is_full_screen() {
+        if !kind.footer_below() {
             let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)])
                 .areas(Block::bordered().inner(modal_area));
             return Self {

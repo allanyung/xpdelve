@@ -1,9 +1,10 @@
-/// Which screen the `?` help is for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum HelpScreen {
     Trace,
     Overview,
     UpgradeView,
+    Viewer,
+    Inspector,
 }
 
 impl HelpScreen {
@@ -12,6 +13,8 @@ impl HelpScreen {
             Self::Trace => TRACE,
             Self::Overview => OVERVIEW,
             Self::UpgradeView => UPGRADE,
+            Self::Viewer => VIEWER,
+            Self::Inspector => INSPECTOR,
         }
     }
 }
@@ -19,11 +22,19 @@ impl HelpScreen {
 const TRACE: u8 = 1;
 const OVERVIEW: u8 = 2;
 const UPGRADE: u8 = 4;
+const VIEWER: u8 = 8;
+const INSPECTOR: u8 = 16;
 const ALL: u8 = TRACE | OVERVIEW | UPGRADE;
+const TEXT: u8 = VIEWER | INSPECTOR;
+
+const INDENT: usize = 1;
+const BINDING_WIDTH: usize = 20;
+/// The column where a description starts in `help_text`.
+pub(super) const DESCRIPTION_COLUMN: usize = INDENT + BINDING_WIDTH;
 
 /// One help line and the screens it belongs on. A key whose meaning differs between
-/// screens has one entry per wording. Group headings and blank lines apply everywhere, so
-/// every screen keeps the same seven groups.
+/// screens has one entry per wording. Group headings and blank lines apply to every
+/// screen of their kind, so the main screens keep the same seven groups.
 struct HelpEntry {
     on: u8,
     line: &'static str,
@@ -85,16 +96,22 @@ const HELP: &[HelpEntry] = &[
     ),
     entry(
         TRACE,
-        "  Esc               clear marks, then find, text filter, kind, and health; in a trace opened from the overview, then go back to it",
+        "  Esc               clear marks, then find, text filter, kind, and health;",
+    ),
+    entry(
+        TRACE,
+        "                    in a trace opened from the overview, then go back to it",
     ),
     entry(
         OVERVIEW,
-        "  Esc               clear marks, then find, text filter, kind, health, and upgradable filters",
+        "  Esc               clear marks, then find, text filter, kind, health,",
     ),
+    entry(OVERVIEW, "                    and upgradable filters"),
     entry(
         UPGRADE,
-        "  Esc               clear marks, then the upgradable filter, then leave the upgrade view",
+        "  Esc               clear marks, then the upgradable filter,",
     ),
+    entry(UPGRADE, "                    then leave the upgrade view"),
     entry(ALL, ""),
     entry(ALL, "View"),
     entry(
@@ -186,9 +203,63 @@ const HELP: &[HelpEntry] = &[
     entry(ALL, "Session"),
     entry(ALL, "  r                 refresh now"),
     entry(ALL, "  P                 pause automatic refresh"),
-    entry(ALL, "  ?                 show help"),
+    entry(ALL, "  ?                 show help (/ searches it)"),
     entry(ALL, "  q / Ctrl+C        quit"),
+    entry(TEXT, "Move"),
+    entry(TEXT, "  j/k, Up/Down      scroll"),
+    entry(
+        TEXT,
+        "  PgUp/PgDn         scroll one page (also Ctrl+K / Ctrl+J)",
+    ),
+    entry(TEXT, "  g/G, Home/End     top / bottom"),
+    entry(TEXT, "  Mouse wheel       scroll"),
+    entry(
+        TEXT,
+        "  h/l, Left/Right   scroll sideways when lines are not wrapped",
+    ),
+    entry(TEXT, ""),
+    entry(TEXT, "Search"),
+    entry(
+        TEXT,
+        "  /                 search (Enter finds, Esc cancels)",
+    ),
+    entry(TEXT, "  n / N             next / previous match"),
+    entry(TEXT, ""),
+    entry(TEXT, "View"),
+    entry(
+        VIEWER,
+        "  w                 wrap / unwrap long lines (YAML)",
+    ),
+    entry(INSPECTOR, "  w                 wrap / unwrap long lines"),
+    entry(
+        INSPECTOR,
+        "  Tab, Shift+Tab    switch between Composition and XRD",
+    ),
+    entry(INSPECTOR, "  i / I             show the Composition / XRD"),
+    entry(
+        INSPECTOR,
+        "  d                 diff the pinned revision against the latest, or go back",
+    ),
+    entry(TEXT, "  c                 copy the whole content"),
+    entry(TEXT, "  Mouse drag        select text, copied on release"),
+    entry(TEXT, ""),
+    entry(TEXT, "Session"),
+    entry(TEXT, "  ?                 show help"),
+    entry(TEXT, "  Esc / q           close this view"),
+    entry(TEXT, "  Ctrl+C            quit"),
 ];
+
+pub(super) fn help_text(screen: HelpScreen) -> String {
+    let mut text = String::new();
+    for line in help_lines(screen) {
+        if !line.is_empty() {
+            text.push_str(&" ".repeat(INDENT));
+            text.push_str(line);
+        }
+        text.push('\n');
+    }
+    text
+}
 
 /// The help lines for `screen`, in order.
 pub(super) fn help_lines(screen: HelpScreen) -> Vec<&'static str> {

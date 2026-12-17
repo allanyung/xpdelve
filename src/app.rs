@@ -248,7 +248,6 @@ enum InputMode {
     Command,
     Filter,
     Find,
-    Help,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -666,6 +665,21 @@ impl TextSelection {
 }
 
 #[derive(Clone, Debug)]
+struct HelpView {
+    content: content::TextContent,
+    state: TextModalState,
+}
+
+impl HelpView {
+    fn new(screen: HelpScreen) -> Self {
+        Self {
+            content: help::help_text(screen).into(),
+            state: TextModalState::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 struct Toast {
     message: String,
     expires_at: Instant,
@@ -680,6 +694,7 @@ enum ContentKind {
     Diff,
     Error,
     SmallError,
+    Help,
 }
 
 impl ContentKind {
@@ -688,6 +703,10 @@ impl ContentKind {
             self,
             Self::Describe | Self::Yaml | Self::Events | Self::Inspector | Self::Diff
         )
+    }
+
+    fn footer_below(self) -> bool {
+        self.is_full_screen() || self == Self::Help
     }
 
     fn is_error(self) -> bool {
@@ -716,7 +735,7 @@ struct App {
     collapsed: HashSet<Identity>,
     excluded_kinds: HashSet<ResourceKind>,
     mode: InputMode,
-    help_scroll: u16,
+    help: Option<HelpView>,
     input: String,
     filter: String,
     kind_filter: Option<ResourceKind>,

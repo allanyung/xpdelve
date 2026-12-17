@@ -54,7 +54,7 @@ pub(super) fn fit_hints(groups: &[Vec<Hint>], width: usize) -> String {
 
 /// The overview screen's footer. Like the trace footer, it never depends on the selection.
 pub(super) fn overview_footer_groups(read_only: bool) -> HintGroups {
-    let navigation = vec![hint("Left/Right:collapse/expand", 3), hint("Space:mark", 9)];
+    let navigation = vec![hint("Space:mark", 9)];
     let discovery = vec![
         hint("::command", 10),
         hint("/:filter", 10),
@@ -62,12 +62,7 @@ pub(super) fn overview_footer_groups(read_only: bool) -> HintGroups {
         hint("t:trace", 2),
         hint("?:help", ESSENTIAL),
     ];
-    let display = vec![
-        hint("d:describe", 10),
-        hint("y:YAML", 10),
-        hint("s:status", 4),
-        hint("E:events", 4),
-    ];
+    let display = vec![hint("d:describe", 10), hint("y:YAML", 10)];
     let mut groups = vec![navigation, discovery, display];
     if !read_only {
         groups.push(vec![
@@ -82,7 +77,7 @@ pub(super) fn overview_footer_groups(read_only: bool) -> HintGroups {
 
 pub(super) fn main_footer_groups(read_only: bool) -> HintGroups {
     let writable = !read_only;
-    let navigation = vec![hint("Left/Right:collapse/expand", 6), hint("Space:mark", 6)];
+    let navigation = vec![hint("Space:mark", 6)];
     let discovery = vec![
         hint("::command", 9),
         hint(":upgrade", 3),
@@ -101,7 +96,6 @@ pub(super) fn main_footer_groups(read_only: bool) -> HintGroups {
     if writable {
         actions.push(hint("e:edit", 6));
     }
-    actions.extend([hint("s:status", 8), hint("E:events", 8)]);
     vec![navigation, discovery, actions]
 }
 
@@ -158,8 +152,6 @@ pub(super) fn upgrade_footer_groups() -> HintGroups {
             hint("Space:mark", 9),
             hint("a:mark upgradable", 8),
             hint("Enter:review", 9),
-            hint("u:review", 7),
-            hint("Left/Right:collapse/expand", 3),
         ],
         vec![
             hint("::command", 6),
@@ -172,19 +164,29 @@ pub(super) fn upgrade_footer_groups() -> HintGroups {
     ]
 }
 
-pub(super) fn content_footer_groups(kind: ContentKind, wrapped: bool) -> HintGroups {
+pub(super) fn content_footer_groups(
+    kind: ContentKind,
+    wrapped: bool,
+    searching: bool,
+) -> HintGroups {
     if kind == ContentKind::SmallError {
-        return vec![vec![
-            hint("j/k or ↑/↓:scroll", 9),
-            hint("Esc/q:close", ESSENTIAL),
-        ]];
+        return vec![vec![hint("j/k:scroll", 9), hint("Esc/q:close", ESSENTIAL)]];
+    }
+    let mut search = vec![hint("/:search", 9)];
+    if searching {
+        search.push(hint("n/N:next/prev match", 8));
+    }
+    if kind == ContentKind::Help {
+        return vec![
+            vec![hint("j/k:scroll", 9)],
+            search,
+            vec![hint("Esc/q/?:close", ESSENTIAL)],
+        ];
     }
     let mut tabs = Vec::new();
     if matches!(kind, ContentKind::Inspector | ContentKind::Diff) {
         tabs.extend([
             hint("Tab:switch", 9),
-            hint("i:composition", 6),
-            hint("I:xrd", 6),
             hint(
                 if kind == ContentKind::Diff {
                     "d:yaml"
@@ -198,10 +200,10 @@ pub(super) fn content_footer_groups(kind: ContentKind, wrapped: bool) -> HintGro
     let mut view = vec![
         hint("drag:copy", 5),
         hint("c:copy all", 5),
-        hint("j/k or ↑/↓:vertical", 9),
+        hint("j/k:scroll", 9),
     ];
     if !wrapped {
-        view.push(hint("h/l or ←/→:horizontal", 5));
+        view.push(hint("h/l:sideways", 5));
     }
     if wrapped
         && matches!(
@@ -216,14 +218,18 @@ pub(super) fn content_footer_groups(kind: ContentKind, wrapped: bool) -> HintGro
     ) {
         view.push(hint("w:wrap", 5));
     }
-    let search = vec![
-        hint("/:search", 9),
-        hint("n:next match", 3),
-        hint("N:previous match", 3),
-    ];
-    vec![tabs, view, search, vec![hint("Esc:close", ESSENTIAL)]]
+    let mut close = vec![hint("Esc:close", ESSENTIAL)];
+    if kind.is_full_screen() {
+        close.insert(0, hint("?:help", ESSENTIAL));
+    }
+    vec![tabs, view, search, close]
 }
 
-pub(super) fn content_modal_footer(kind: ContentKind, wrapped: bool, width: usize) -> String {
-    fit_hints(&content_footer_groups(kind, wrapped), width)
+pub(super) fn content_modal_footer(
+    kind: ContentKind,
+    wrapped: bool,
+    searching: bool,
+    width: usize,
+) -> String {
+    fit_hints(&content_footer_groups(kind, wrapped, searching), width)
 }
