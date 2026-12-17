@@ -4,7 +4,8 @@
 //! Release update checks: is a newer xpdelve published?
 //!
 //! xpdelve never downloads or replaces itself; the header only reports the
-//! latest release. The check runs at most once per [`CHECK_INTERVAL`] and its
+//! latest release. A prerelease build also hears about newer prereleases; a
+//! stable build only hears about stable releases. The check runs at most once per `CHECK_INTERVAL` and its
 //! result is cached under the state directory, so sessions in between read the
 //! cache without touching the network.
 
@@ -17,7 +18,8 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
 
-const LATEST_URL: &str = "https://api.github.com/repos/allanyung/xpdelve/releases/latest";
+const RELEASES_API_URL: &str =
+    "https://api.github.com/repos/allanyung/xpdelve/releases?per_page=10";
 const RELEASES_URL: &str = "https://github.com/allanyung/xpdelve/releases";
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -87,44 +89,67 @@ fn store(path: &Path, now: u64, release: Option<&Release>) -> Result<()> {
 }
 
 /// `latest` > `current` as semantic versions. Anything that does not parse is
-/// never newer, so a malformed tag cannot produce a notification.
+/// never newer, so a malformed tag cannot produce a notification. A prerelease
+/// is never newer than a stable build.
 fn is_newer(current: &str, latest: &str) -> bool {
     match (
         semver::Version::parse(current),
         semver::Version::parse(latest),
     ) {
-        (Ok(current), Ok(latest)) => latest > current,
+        (Ok(current), Ok(latest)) => {
+            latest > current && (latest.pre.is_empty() || !current.pre.is_empty())
+        }
         _ => false,
     }
 }
 
-/// Read `tag_name` and `html_url` from a GitHub release response.
-pub fn parse_release(bytes: &[u8]) -> Result<Release> {
+fn is_prerelease(version: &str) -> bool {
+    semver::Version::parse(version).is_ok_and(|version| !version.pre.is_empty())
+}
+
+/// The highest version in a GitHub release list, skipping drafts and tags that
+/// are not versions. Prereleases count only when `include_prerelease` is set.
+pub fn parse_release(bytes: &[u8], include_prerelease: bool) -> Result<Release> {
     #[derive(Deserialize)]
     struct Response {
         tag_name: String,
         html_url: String,
+        #[serde(default)]
+        draft: bool,
     }
-    let response: Response = serde_json::from_slice(bytes).context("reading release response")?;
-    let version = response
-        .tag_name
-        .strip_prefix('v')
-        .unwrap_or(&response.tag_name)
-        .to_string();
-    semver::Version::parse(&version)
-        .with_context(|| format!("release tag {:?} is not a version", response.tag_name))?;
-    let url = if response.html_url.starts_with("https://github.com/") {
-        response.html_url
-    } else {
-        format!("{RELEASES_URL}/tag/v{version}")
-    };
-    Ok(Release { version, url })
+    let responses: Vec<Response> =
+        serde_json::from_slice(bytes).context("reading release response")?;
+    responses
+        .into_iter()
+        .filter(|response| !response.draft)
+        .filter_map(|response| {
+            let version = response
+                .tag_name
+                .strip_prefix('v')
+                .unwrap_or(&response.tag_name)
+                .to_string();
+            let parsed = semver::Version::parse(&version).ok()?;
+            (include_prerelease || parsed.pre.is_empty()).then(|| {
+                let url = if response.html_url.starts_with("https://github.com/") {
+                    response.html_url
+                } else {
+                    format!("{RELEASES_URL}/tag/v{version}")
+                };
+                (parsed, Release { version, url })
+            })
+        })
+        .max_by(|(left, _), (right, _)| left.cmp(right))
+        .map(|(_, release)| release)
+        .ok_or_else(|| anyhow!("no published release has a version tag"))
 }
 
 /// The latest release: from the cache while it is fresh, otherwise from
 /// GitHub, refreshing the cache.
 pub async fn check() -> Result<Release> {
-    check_at(&cache_path(), now(), || get(LATEST_URL, RESPONSE_LIMIT)).await
+    check_at(&cache_path(), now(), || {
+        get(RELEASES_API_URL, RESPONSE_LIMIT)
+    })
+    .await
 }
 
 async fn check_at<F, Fut>(path: &Path, now: u64, fetch: F) -> Result<Release>
@@ -139,7 +164,10 @@ where
             .clone()
             .ok_or_else(|| anyhow!("the last update check failed; retrying within a day"));
     }
-    let result = fetch().await.and_then(|bytes| parse_release(&bytes));
+    let include_prerelease = is_prerelease(env!("CARGO_PKG_VERSION"));
+    let result = fetch()
+        .await
+        .and_then(|bytes| parse_release(&bytes, include_prerelease));
     // Read again after a failure: another session may have saved a release
     // while this request was in flight.
     let known = match &result {
@@ -233,7 +261,7 @@ mod tests {
 
     fn body(version: &str) -> Vec<u8> {
         format!(
-            r#"{{"tag_name":"v{version}","html_url":"https://github.com/allanyung/xpdelve/releases/tag/v{version}"}}"#
+            r#"[{{"tag_name":"v{version}","html_url":"https://github.com/allanyung/xpdelve/releases/tag/v{version}"}}]"#
         )
         .into_bytes()
     }
@@ -247,6 +275,11 @@ mod tests {
         assert!(!is_newer("0.9.0", "0.8.0"));
         assert!(!is_newer("0.8.0", "nightly"));
         assert!(!is_newer("garbage", "0.9.0"));
+        assert!(is_newer("1.0.0-rc.1", "1.0.0-rc.2"));
+        assert!(is_newer("1.0.0-rc.2", "1.0.0"));
+        assert!(is_newer("1.0.0-rc.2", "1.1.0"));
+        assert!(!is_newer("1.0.0", "1.1.0-rc.1"));
+        assert!(!is_newer("1.0.0-rc.2", "1.0.0-rc.1"));
     }
 
     #[test]
@@ -257,21 +290,61 @@ mod tests {
 
     #[test]
     fn parse_release_strips_the_tag_prefix() {
-        assert_eq!(parse_release(&body("0.9.0")).unwrap(), release("0.9.0"));
+        assert_eq!(
+            parse_release(&body("0.9.0"), false).unwrap(),
+            release("0.9.0")
+        );
+    }
+
+    fn list(tags: &[&str]) -> Vec<u8> {
+        let items: Vec<String> = tags
+            .iter()
+            .map(|tag| {
+                let (tag, draft) = tag.strip_prefix("draft:").map_or((*tag, false), |t| (t, true));
+                format!(
+                    r#"{{"tag_name":"{tag}","draft":{draft},"html_url":"https://github.com/allanyung/xpdelve/releases/tag/{tag}"}}"#
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(",")).into_bytes()
+    }
+
+    #[test]
+    fn a_stable_build_only_sees_stable_releases() {
+        let releases = list(&["v1.1.0-rc.1", "v1.0.0", "v0.9.0"]);
+        assert_eq!(parse_release(&releases, false).unwrap(), release("1.0.0"));
+    }
+
+    #[test]
+    fn a_prerelease_build_sees_the_highest_of_prereleases_and_stable_releases() {
+        let newer_prerelease = list(&["v1.0.0-rc.6", "v1.0.0-rc.5", "v0.9.0"]);
+        assert_eq!(
+            parse_release(&newer_prerelease, true).unwrap(),
+            release("1.0.0-rc.6")
+        );
+        let stable_wins = list(&["v1.0.0-rc.6", "v1.0.0", "v0.9.0"]);
+        assert_eq!(parse_release(&stable_wins, true).unwrap(), release("1.0.0"));
+    }
+
+    #[test]
+    fn drafts_and_non_version_tags_are_skipped() {
+        let releases = list(&["draft:v2.0.0", "nightly", "v0.9.0"]);
+        assert_eq!(parse_release(&releases, true).unwrap(), release("0.9.0"));
     }
 
     #[test]
     fn parse_release_rejects_a_tag_that_is_not_a_version() {
-        let body = br#"{"tag_name":"nightly","html_url":"https://github.com/x"}"#;
-        assert!(parse_release(body).is_err());
-        assert!(parse_release(b"not json").is_err());
+        let body = br#"[{"tag_name":"nightly","html_url":"https://github.com/x"}]"#;
+        assert!(parse_release(body, true).is_err());
+        assert!(parse_release(b"[]", true).is_err());
+        assert!(parse_release(b"not json", true).is_err());
     }
 
     #[test]
     fn parse_release_ignores_a_notes_link_off_github() {
-        let body = br#"{"tag_name":"v1.0.0","html_url":"https://example.com/evil"}"#;
+        let body = br#"[{"tag_name":"v1.0.0","html_url":"https://example.com/evil"}]"#;
         assert_eq!(
-            parse_release(body).unwrap().url,
+            parse_release(body, false).unwrap().url,
             "https://github.com/allanyung/xpdelve/releases/tag/v1.0.0"
         );
     }

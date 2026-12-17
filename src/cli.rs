@@ -22,7 +22,7 @@ pub struct Cli {
     pub context: Option<String>,
 
     /// Namespace passed to the Crossplane trace command.
-    #[arg(short = 'n', long, alias = "ns", global = true)]
+    #[arg(short = 'n', long, global = true)]
     pub namespace: Option<String>,
 
     /// Kubeconfig used by Crossplane and native operations.
@@ -45,15 +45,17 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub short: bool,
 
-    /// Disable automatic refresh of the overview and of traces.
-    #[arg(long, alias = "nw", global = true)]
+    /// Start with automatic refresh of the overview and of traces disabled.
+    #[arg(long, global = true)]
     pub no_watch: bool,
 
-    /// Trace refresh interval. The overview refreshes every 30 seconds.
-    #[arg(long, alias = "wi", value_parser = parse_duration, global = true)]
-    pub watch_interval: Option<Duration>,
+    /// Trace refresh interval in whole seconds, at least 1 (for example 5 or 5s).
+    /// The overview refreshes every 30 seconds.
+    #[arg(long, value_parser = parse_duration, global = true)]
+    pub trace_interval: Option<Duration>,
 
-    /// Limit the overview to these API groups and their subgroups. Use * for no limit.
+    /// Limit the overview to these API groups and their subgroups. Repeat the flag
+    /// or separate groups with commas. Use * for no limit.
     #[arg(long, value_name = "API-GROUP", value_delimiter = ',', global = true)]
     pub scope: Vec<String>,
 
@@ -135,17 +137,28 @@ fn valid_part(value: &str) -> bool {
 
 fn parse_duration(value: &str) -> Result<Duration, String> {
     let value = value.trim();
-    value
+    let seconds = value
         .strip_suffix('s')
         .unwrap_or(value)
         .parse::<u64>()
-        .map(Duration::from_secs)
-        .map_err(|error| error.to_string())
+        .map_err(|_| "expected whole seconds, for example 5 or 5s".to_string())?;
+    if seconds < 1 {
+        return Err("must be at least 1 second".to_string());
+    }
+    Ok(Duration::from_secs(seconds))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trace_interval_takes_whole_seconds_of_at_least_one() {
+        assert_eq!(parse_duration("5"), Ok(Duration::from_secs(5)));
+        assert_eq!(parse_duration("5s"), Ok(Duration::from_secs(5)));
+        assert!(parse_duration("0").unwrap_err().contains("at least 1"));
+        assert!(parse_duration("2.5").unwrap_err().contains("whole seconds"));
+    }
 
     #[test]
     fn accepts_both_resource_forms() {

@@ -4,9 +4,10 @@ The canonical invocation changes from `xpdig trace Kind/name` to
 `xpdelve Kind/name`. `Kind name` remains accepted. Static stdin mode and k9s
 integration are intentionally not provided.
 
-Existing `--context`, `--namespace`, `--short`, `--no-watch`,
-`--watch-interval`, and `--cmd` workflows remain available. `--cmd` now uses
-shell-word parsing but does not invoke a shell.
+Existing `--context`, `--namespace`, `--short`, `--no-watch`, and `--cmd`
+workflows remain available. `--cmd` now uses shell-word parsing but does not
+invoke a shell. `--watch-interval` is now `--trace-interval`, because it sets
+the trace refresh only; the overview refreshes every 30 seconds.
 
 Notable behavior changes:
 

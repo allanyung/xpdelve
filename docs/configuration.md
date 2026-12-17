@@ -62,6 +62,7 @@ name = "catppuccin-mocha"
 | --- | --- |
 | `schema_version` | Configuration schema; currently must be `1` |
 | `read_only` | Disable mutating actions when `true` |
+| `update_check` | Check GitHub once a day for a newer release when `true` (the default). See [Update check](#update-check) |
 | `trace.program` | Trace executable; defaults to `crossplane` |
 | `trace.args` | Arguments placed immediately after the trace executable |
 | `trace.resource_args` | Arguments containing exactly one standalone `{resource}` placeholder |
@@ -267,7 +268,9 @@ not paint the terminal background.
 Unless `update_check = false` (or `--no-update-check` is passed), xpdelve asks
 the GitHub releases API for the latest release in the background at startup,
 and shows `vX.Y.Z available` in the header when it is newer than the running
-build. It never downloads or installs anything. The setting is read at startup;
+build. A stable build only hears about stable releases. A prerelease build
+(`1.0.0-rc5`) also hears about newer prereleases, and still hears about a stable
+release that supersedes it. It never downloads or installs anything. The setting is read at startup;
 `:reload` does not start or stop the check.
 
 The result is cached in `$XDG_STATE_HOME/xpdelve/update-check.toml`, or

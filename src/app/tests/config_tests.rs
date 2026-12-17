@@ -64,7 +64,7 @@ fn reload_configuration_preserves_command_line_overrides_and_filters() {
         "--short",
         "--cmd",
         "custom-trace --json",
-        "--watch-interval",
+        "--trace-interval",
         "8",
         "--no-watch",
         "Root/root",
