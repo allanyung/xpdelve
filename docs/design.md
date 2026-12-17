@@ -18,8 +18,8 @@ rule lives in one place.
 
 The canonical trace invocation is `xpdelve Kind/name`. `xpdelve Kind name` and
 `xpdelve Kind.Group/name` are also accepted. There is no `trace` subcommand and
-no static stdin or file mode. Reserved commands are `version`, `info`, and
-`completion`.
+no static stdin or file mode. Reserved commands are `version`, `info`,
+`self-update`, and `completion`.
 
 `--scope` and `[overview] scope` limit the roots the overview shows to the given API
 groups and their subgroups: every entry is a suffix match on a dot boundary. The flag is
@@ -417,7 +417,7 @@ shown as returned by the API; Kubernetes RBAC is the access
 boundary. `managedFields` is omitted from YAML views. Text from Kubernetes and
 external commands is sanitized before terminal rendering.
 The application currently has no persistent logging, telemetry, crash upload,
-or automatic update checks.
+or automatic update checks. The only download is `self-update`, which runs on request.
 
 ## Configuration and build
 
@@ -427,7 +427,7 @@ Configuration is `$XDG_CONFIG_HOME/xpdelve/config.toml` (default
 file xpdelve writes is the daily release-check cache,
 `$XDG_STATE_HOME/xpdelve/update-check.toml` (default
 `~/.local/state/xpdelve/`). The check runs in a spawned task, never on the
-input or render path, and its result only feeds the header.
+input or render path, and its result only feeds the header. `src/install.rs` replaces the binary on request.
 
 Cargo compiles and tests the Rust project. `Taskfile.yml` is the supported
 workflow for contributors and CI. The project is Apache-2.0 licensed;

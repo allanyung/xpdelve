@@ -263,6 +263,7 @@ pub async fn run(cli: &Cli, mode: Mode, config: Config, config_path: PathBuf) ->
                     AppEvent::Retry { .. } => {}
                     // A failed check is not worth interrupting the user; the
                     // cached release, if any, stays in the header.
+                    AppEvent::SelfUpdated(result) => app.finish_self_update(result),
                     AppEvent::UpdateChecked(result) => {
                         if let Ok(release) = result {
                             app.latest_release = Some(release);
@@ -328,6 +329,7 @@ async fn handle_ui_action(
                 request_active_refresh(app, cli, sender, active, false);
             }
         }
+        UiAction::SelfUpdate(release) => start_self_update(release, sender),
         UiAction::Inspect(target) => start_inspection(app, target, sender),
         UiAction::DiffRevisions(pair) => start_revision_diff(app, pair, sender),
         UiAction::ConnectContext { epoch, context } => connect_context(cli, epoch, context, sender),
@@ -428,6 +430,17 @@ fn start_update_check(sender: &mpsc::Sender<AppEvent>) {
                     .map_err(|error| format!("{error:#}")),
             ))
             .await;
+    });
+}
+
+fn start_self_update(release: crate::update::Release, sender: &mpsc::Sender<AppEvent>) {
+    let sender = sender.clone();
+    tokio::spawn(async move {
+        let result = crate::install::self_update(&release)
+            .await
+            .map(|_| release.version)
+            .map_err(|error| format!("{error:#}"));
+        let _ = sender.send(AppEvent::SelfUpdated(result)).await;
     });
 }
 
@@ -626,6 +639,7 @@ fn start_action(app: &mut App, action: UiAction, sender: &mpsc::Sender<AppEvent>
             UiAction::None
             | UiAction::Refresh
             | UiAction::LeaveTrace
+            | UiAction::SelfUpdate(_)
             | UiAction::ConnectContext { .. }
             | UiAction::Reconnect { .. }
             | UiAction::DiscoverRevisions

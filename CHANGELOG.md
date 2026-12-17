@@ -36,6 +36,13 @@ folded into the 1.0.0 entry.
 - `install.sh` can install prereleases (`XPDELVE_PRERELEASE=1`) or a pinned version
   (`XPDELVE_VERSION`), and now verifies the release `.sha256` before installing.
 
+- `xpdelve self-update` replaces the binary with the latest GitHub release.
+  `--check` only reports whether a newer release exists, and `--to VERSION`
+  installs a specific version. `:self-update` does the same from inside the app
+  after a confirmation, and appears only while the header shows a newer release.
+  The download is checked against the release's SHA-256 before anything is
+  replaced, and a Homebrew, Nix, system, or `cargo build` binary is refused.
+
 ### Changed
 
 - **Breaking.** `--watch-interval` is now `--trace-interval`. It sets the trace
@@ -56,6 +63,10 @@ folded into the 1.0.0 entry.
 
 ### Safety
 
+- `self-update` and `:self-update` are the only commands that download anything.
+  They run only when asked, fetch the project's own release assets over HTTPS
+  (redirects only to GitHub hosts), and verify the checksum first. `--readonly`
+  guards cluster changes, so it does not block them.
 - The overview lists Secrets by metadata only, so `data` and `stringData` never
   reach the process. Their annotations are reduced to `crossplane.io/*`.
 - Overview loads are time-boxed per page. A kind that cannot be listed is skipped,

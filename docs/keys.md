@@ -121,6 +121,7 @@ Write actions are hidden by `--readonly`.
 | `:upgrade` | Open the revision upgrade view (trace only) |
 | `:skin` | Pick a theme |
 | `:reload` | Reload the configuration |
+| `:self-update` | Install the newer release (offered only while one is known) |
 | `:quit` | Exit |
 
 ### Session
@@ -705,11 +706,12 @@ across trace refreshes.
 | `:skipped` | Overview only: open the [skipped kinds report](#skipped-kinds) |
 | `:skin` | Open the built-in theme picker; applying a theme also saves it to the active configuration file |
 | `:reload` | Reload the active configuration file, preserving command-line overrides and session state; an invalid file leaves the current settings unchanged |
+| `:self-update` | Ask, then replace this binary with the newer release shown in the header; restart to use it. Offered only while a newer release is known. See [Update check](configuration.md#update-check) |
 | `:quit` | Exit xpdelve through the normal shutdown path |
 
 The palette offers only the commands that work on the current screen: `:upgrade` on a
 trace, `:upgradable` on the overview and in the upgrade view, `:ctx`, `:scope`, and `:skipped` on the
-overview, and every other command everywhere. Commands appear once you type.
+overview, `:self-update` only while a newer release is known, and every other command everywhere. Commands appear once you type.
 
 Esc while the palette is open closes it without changing the current kind.
 

@@ -528,3 +528,47 @@ pub(super) fn render_hidden_marks(
         regions[1],
     );
 }
+
+pub(super) fn render_self_update(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    modal: &Modal,
+    theme: &Theme,
+) {
+    let Modal::SelfUpdate { release } = modal else {
+        return;
+    };
+    let block = bordered_block(" Update xpdelve ", theme);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let regions = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(""),
+            Line::styled(
+                format!(
+                    "Replace v{} with v{}?",
+                    env!("CARGO_PKG_VERSION"),
+                    release.version
+                ),
+                theme.title(),
+            ),
+            Line::styled(
+                "Downloads the release from GitHub and checks its SHA-256.",
+                theme.subtle(),
+            ),
+            Line::styled(
+                "The new version runs after you restart xpdelve.",
+                theme.subtle(),
+            ),
+        ]),
+        regions[0],
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" Enter:update", theme.selected_option()),
+            Span::styled("  Esc:cancel ", theme.subtle()),
+        ])),
+        regions[1],
+    );
+}

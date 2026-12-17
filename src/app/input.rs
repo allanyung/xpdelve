@@ -576,6 +576,7 @@ impl App {
                 Modal::Delete { .. }
                 | Modal::PauseChoice { .. }
                 | Modal::HiddenMarks { .. }
+                | Modal::SelfUpdate { .. }
                 | Modal::UpgradeReview { .. }
                 | Modal::Finalizers { .. }
                 | Modal::FinalizerReview { .. }
@@ -700,6 +701,16 @@ impl App {
                     let action = UiAction::UpgradeRevisions(plans.clone());
                     self.modal = None;
                     return action;
+                }
+                _ => {}
+            },
+            Modal::SelfUpdate { release } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
+                KeyCode::Enter => {
+                    let release = release.clone();
+                    self.modal = None;
+                    self.begin_self_update(&release);
+                    return UiAction::SelfUpdate(release);
                 }
                 _ => {}
             },

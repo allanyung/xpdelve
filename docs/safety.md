@@ -73,4 +73,11 @@ followed, the response is capped at 1 MiB, and the request times out after
 10 seconds. Failures are ignored. Disable it with `--no-update-check` or
 `update_check = false`. The result is cached in `update-check.toml` under the
 state directory (`$XDG_STATE_HOME/xpdelve` or `~/.local/state/xpdelve`), which,
-with the optional theme write to the configuration file, is all xpdelve writes.
+with the optional theme write to the configuration file, is all xpdelve writes,
+unless you run `self-update`.
+
+`xpdelve self-update` and `:self-update` are the one exception to "no other
+requests". They run only on request, download the release archive and its
+`.sha256` from `github.com` (redirects only to GitHub hosts, 64 MiB cap, 120 second
+limit), verify the checksum, and replace the running binary by rename. See
+[Installing an update](configuration.md#installing-an-update).
