@@ -299,6 +299,15 @@ for a cluster-scoped root), and `[read-only]` when mutations are disabled. The
 namespace comes from the trace result. Before the first trace completes it is the
 `--namespace` value, if given. On narrow terminals the namespace is dropped first.
 
+### Trace summary panel
+
+Below the header, a bordered `Summary` panel shows the same kind of facts as the overview's
+panel: `Resources` (`N XRs · M managed`, with `M managed` left out when there are none),
+`Health` (`all healthy` or the number that need attention, with paused resources and an
+active health filter appended), and `Selected` (the highlighted row's name, Composition, and
+revision). On terminals 100 columns wide or more `Resources` and `Health` share a row, so the
+panel has two rows. Narrower terminals use three. Terminals shorter than 24 rows hide it.
+
 ### Root not found
 
 If the root resource can no longer be found, xpdelve clears the stale trace and
@@ -751,6 +760,13 @@ saves it, and Esc or `q` cancels. The active configuration file defaults to
 | `s` | Show the selected resource status |
 | `E` | Load related Kubernetes events |
 | `c` | Copy the canonical resource identifier with OSC 52 |
+
+When the view belongs to one resource and the terminal has room, YAML, Describe, and
+Events views pin a `Summary` box above the text, as the inspector does. It shows the
+`Resource`, its `Namespace` (`<cluster>` when cluster-scoped), its `Status`, and its
+`Composition` when it has one, and the text panel's title
+becomes `YAML`, `Describe`, or `Events`. On a terminal too short to leave the text room, the
+box is hidden and the title carries the resource as before.
 
 Content modals use `j`/`k` or Up/Down, PageUp/PageDown, and `g`/`G` for vertical
 navigation. Describe, event, and error content wraps long lines. YAML wraps by

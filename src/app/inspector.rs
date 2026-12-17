@@ -118,6 +118,8 @@ pub(super) enum Tone {
     Resource,
     Name,
     Mode,
+    /// A Composition name, sapphire so it reads apart from the mauve namespace and `Mode`.
+    Composition,
     Revision,
     Lag,
     Current,
@@ -147,6 +149,7 @@ impl Tone {
             Self::Resource => strong(theme.fg(palette.peach())),
             Self::Name => strong(theme.fg(palette.green())),
             Self::Mode => theme.fg(palette.mauve()),
+            Self::Composition => theme.fg(palette.sapphire()),
             Self::Revision => theme.fg(palette.text()),
             Self::Lag => strong(theme.warning()),
             Self::Current | Self::Healthy => theme.health(Health::Healthy),
@@ -180,6 +183,7 @@ impl HeaderRow {
 
 const MAX_FUNCTION_ROWS: usize = 4;
 
+#[derive(Clone, Debug)]
 pub(super) struct InspectorHeader {
     pub(super) content_title: String,
     pub(super) rows: Vec<HeaderRow>,

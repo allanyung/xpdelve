@@ -218,13 +218,12 @@ fn screen_layout_shows_the_panel_only_on_tall_terminals_and_caps_it_at_a_third()
 }
 
 #[test]
-fn screen_layout_without_a_panel_matches_the_trace_table_area() {
+fn screen_layout_without_panel_rows_leaves_the_table_the_whole_body() {
     for (width, height) in [(32, 8), (80, 24), (150, 42)] {
         let area = Rect::new(0, 0, width, height);
         let layout = screen_layout(area, 0).unwrap();
         assert!(layout.panel.is_none());
         assert_eq!(layout.table, Rect::new(0, 1, width, height - 3));
-        assert_eq!(app().tree_area(area), Some(layout.table));
     }
     assert!(screen_layout(Rect::new(0, 0, 31, 20), 0).is_none());
     assert!(screen_layout(Rect::new(0, 0, 80, 7), 4).is_none());
@@ -252,8 +251,18 @@ fn the_overview_screen_alone_reserves_a_panel_and_tree_consumers_follow_it() {
     assert!(overview.tree_area(Rect::new(0, 0, 150, 20)).unwrap().y == 1);
 
     let trace = app();
-    assert_eq!(trace.tree_area(area), resource_tree_area(area));
-    assert!(trace.screen_layout(area).unwrap().panel.is_none());
+    assert_eq!(
+        trace.screen_layout(area).unwrap().panel,
+        Some(Rect::new(0, 1, 150, 4))
+    );
+    assert_eq!(trace.tree_area(area).unwrap().y, 5);
+    assert_eq!(
+        trace.screen_layout(narrow).unwrap().panel,
+        Some(Rect::new(0, 1, 99, 5))
+    );
+    assert_eq!(panel::trace_panel_row_count(100), 2);
+    assert_eq!(panel::trace_panel_row_count(99), 3);
+    assert!(trace.tree_area(Rect::new(0, 0, 150, 20)).unwrap().y == 1);
 }
 
 #[test]
@@ -498,11 +507,33 @@ fn the_panel_renders_above_the_table_and_collapses_with_the_terminal() {
 }
 
 #[test]
-fn the_panel_is_absent_on_the_trace_screen() {
-    let rendered = render_to_string(&app(), 150, 30);
-    for label in ["Summary", "Selected", "Upgrades"] {
-        assert!(!rendered.contains(label), "{label}");
+fn the_trace_screen_shows_a_summary_panel_without_scope_or_upgrades() {
+    let wide = render_to_string(&app(), 150, 30);
+    for label in ["Summary", "Resources", "Health", "Selected"] {
+        assert!(wide.contains(label), "{label}: {wide}");
     }
+    for label in ["Scope", "Upgrades"] {
+        assert!(!wide.contains(label), "{label}: {wide}");
+    }
+    let rows: Vec<_> = panel::trace_panel_rows(&app(), Some(40))
+        .iter()
+        .map(panel_text)
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].0.starts_with("Resources "), "{rows:?}");
+    assert!(rows[0].1.as_deref().unwrap().starts_with("Health "));
+    assert_eq!(panel::trace_panel_rows(&app(), None).len(), 3);
+    let short = render_to_string(&app(), 150, 23);
+    assert!(!short.contains("Summary"), "{short}");
+}
+
+#[test]
+fn the_trace_panel_waits_for_the_first_snapshot() {
+    let mut waiting = app();
+    waiting.snapshot = None;
+    let rows = panel::trace_panel_rows(&waiting, Some(40));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(panel_text(&rows[0]).0, "Resources loading...");
 }
 
 fn overview_click(app: &mut App, area: Rect, kind: MouseEventKind, column: u16, row: u16) {

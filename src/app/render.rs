@@ -10,7 +10,7 @@ use super::footer::{
 };
 use super::inspector::{HeaderRow, InspectorHeader, diff_title, inspector_header};
 use super::overview_render::*;
-use super::panel::{overview_panel_row_count, render_overview_panel};
+use super::panel::{panel_row_count, render_panel};
 use super::selection::*;
 use super::state::chosen_finalizers;
 use super::upgrade::{UpgradeInfo, UpgradeInfos, UpgradeState, below_label};
@@ -49,7 +49,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &App) {
     frame.render_widget(Block::default().style(app.theme.canvas()), area);
     render_header(frame, layout.header, app);
     if let Some(panel) = layout.panel {
-        render_overview_panel(frame, panel, app);
+        render_panel(frame, panel, app);
     }
     render_tree(frame, layout.table, app);
     render_prompt(frame, layout.prompt, app);
@@ -150,7 +150,8 @@ const PANEL_MIN_TERMINAL_HEIGHT: u16 = 24;
 
 /// Where every region of the main screen sits, or `None` when the terminal is too small.
 /// `panel_rows` is the number of content rows the summary panel wants (see
-/// `overview_panel_row_count`: 3 from 100 columns, 4 below); zero means no panel.
+/// `panel_row_count`: 2 or 3 on the trace screen and 3 or 4 on the overview, from 100 columns
+/// and below); zero means no panel.
 /// This is the only place that decides where the resource table is.
 pub(super) fn screen_layout(area: Rect, panel_rows: u16) -> Option<ScreenLayout> {
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
@@ -208,11 +209,7 @@ impl App {
     }
 
     fn panel_rows(&self, width: u16) -> u16 {
-        if self.screen == Screen::Overview {
-            overview_panel_row_count(width)
-        } else {
-            0
-        }
+        panel_row_count(self.screen, width)
     }
 }
 
@@ -2472,6 +2469,7 @@ enum TextViewTitle<'a> {
     Plain {
         title: &'a str,
         kind: ContentKind,
+        header: Option<&'a InspectorHeader>,
     },
     Tabs {
         identity: Option<&'a str>,
@@ -2569,7 +2567,7 @@ fn render_text_view(
 ) {
     let TextViewStyle { theme, ascii } = style;
     let (kind, summary) = match &title {
-        TextViewTitle::Plain { kind, .. } => (*kind, None),
+        TextViewTitle::Plain { kind, header, .. } => (*kind, *header),
         TextViewTitle::Tabs { header, diff, .. } => (
             if *diff {
                 ContentKind::Diff
@@ -2640,6 +2638,32 @@ fn render_text_view(
             TextViewTitle::Plain {
                 title: &summary.content_title,
                 kind,
+                header: None,
+            }
+        }
+        (
+            Some(panel_area),
+            TextViewTitle::Plain {
+                kind,
+                header: Some(summary),
+                ..
+            },
+        ) => {
+            let panel = bordered_block(" Summary ", theme);
+            let rows_area = panel.inner(panel_area);
+            frame.render_widget(panel, panel_area);
+            frame.render_widget(
+                Paragraph::new(header_lines(
+                    &summary.rows,
+                    usize::from(rows_area.width),
+                    theme,
+                )),
+                rows_area,
+            );
+            TextViewTitle::Plain {
+                title: &summary.content_title,
+                kind,
+                header: None,
             }
         }
         (_, title) => title,
@@ -2714,10 +2738,15 @@ pub(super) fn render_modal(
             kind,
             state,
             selection,
+            summary,
         } => render_text_view(
             frame,
             area,
-            TextViewTitle::Plain { title, kind: *kind },
+            TextViewTitle::Plain {
+                title,
+                kind: *kind,
+                header: summary.as_ref(),
+            },
             content,
             state,
             selection,

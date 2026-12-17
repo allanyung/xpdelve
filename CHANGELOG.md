@@ -20,6 +20,10 @@ folded into the 1.0.0 entry.
 
 ### Added
 
+- The trace screen has the same bordered `Summary` panel as the overview, with
+  `Resources`, `Health`, and `Selected` rows. YAML, Describe, and Events views of a
+  resource pin a `Summary` box with its namespace, status, and Composition above
+  the text.
 - Overview screen with its own table, summary panel, footer, and kind header rows.
   Roots start collapsed and `[` and `]` step through the expansion levels.
 - `--scope API-GROUP` and `[overview] scope` limit the overview to API groups and

@@ -231,9 +231,12 @@ count appended), and Selected. It is a pure projection of state the app already
 holds, so rendering stays free of side effects. Its content rows are reserved from
 the first frame so the table does not move when data arrives. Terminals of 100
 columns or more use three rows (`Scope | Resources`, `Upgrades | Health`,
-`Selected`). Narrower terminals drop Scope and use four rows. `overview_panel_row_count`
-decides, and `screen_layout` places everything else from it. Terminals shorter than
-24 rows hide the panel.
+`Selected`). Narrower terminals drop Scope and use four rows. The trace screen shares the
+panel with `Resources | Health` and `Selected` (two rows, three when narrow), because
+its upgrade data is only loaded on demand. `panel_row_count` decides, and
+`screen_layout` places everything else from it. Terminals shorter than 24 rows hide the
+panel. YAML, Describe, and Events views reuse the inspector's `InspectorHeader` and
+`ContentLayout` summary box instead of the full panel, so they stay full-screen.
 
 The overview's `v` filter shows only resources with an upgrade available. It passes a per-node predicate, built from the revision inventory, into `Snapshot::visible_indices`, which retains matches and their ancestors as the health filter does. The visible-row cache keys on the flag and, only while the flag is on, the revision stamp.
 
