@@ -700,6 +700,7 @@ fn the_upgrade_column_fits_every_state_label() {
             UnknownRevision,
             Checking,
             Upgrading,
+            Upgraded,
             Failed,
         ] {
             assert!(

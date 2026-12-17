@@ -179,7 +179,7 @@ impl App {
             infos
                 .by_node
                 .iter()
-                .map(|info| info.plan.is_some())
+                .map(upgrade::UpgradeInfo::listed)
                 .collect()
         }))
     }

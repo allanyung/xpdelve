@@ -886,6 +886,7 @@ the normal view. The main footer shows `:upgrade` beside the command hint.
 | `Automatic` | Update policy is Automatic (or unset); left alone | subtle |
 | `No revision` / `Unknown` | No revision reference, or one that is not known | subtle |
 | `Upgrading…` | An upgrade was just applied; shown until a trace reflects the new revision (`...` in ASCII mode) | sky |
+| `Upgraded ✓` | A trace now shows the new revision; the row stays listed, even under the upgradable filter, until you leave the upgrade view (`Upgraded OK` in ASCII mode) | green |
 | `Unavailable` | Revision discovery failed | red |
 | `-` | No Composition reference (not a composite resource) | subtle |
 

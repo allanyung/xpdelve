@@ -268,7 +268,7 @@ fn an_open_review_is_not_changed_by_a_background_refresh() {
 }
 
 #[test]
-fn upgrading_shows_immediately_and_clears_when_a_trace_reflects_it() {
+fn upgrading_shows_immediately_and_stays_as_upgraded_once_a_trace_reflects_it() {
     use upgrade::UpgradeState;
     let mut app = app_for_upgrades();
     open_upgrade(&mut app);
@@ -311,7 +311,42 @@ fn upgrading_shows_immediately_and_clears_when_a_trace_reflects_it() {
     assert_eq!(first_state(&app), UpgradeState::Upgrading);
     let trace = format!(r#"{}}}"#, xr("old", "XDb", &manual_ref("db-3")));
     app.apply_snapshot(Snapshot::parse(trace.as_bytes()).unwrap());
+    assert_eq!(first_state(&app), UpgradeState::Upgraded);
+    assert!(app.upgrade_info_at(0).unwrap().plan.is_none());
+
+    app.leave_upgrade_view();
     assert_eq!(first_state(&app), UpgradeState::UpToDate);
+}
+
+#[test]
+fn the_upgradable_filter_keeps_upgrading_and_upgraded_rows_listed() {
+    use upgrade::UpgradeState;
+    let mut app = app_for_upgrades();
+    open_upgrade(&mut app);
+    key(&mut app, KeyCode::Char('v'));
+    assert!(app.upgradable_only);
+    let before = visible_names(&app);
+    assert_eq!(before, ["old"]);
+
+    let plan = upgrade_plan_for_first(&app);
+    app.begin_upgrades(std::slice::from_ref(&plan));
+    assert_eq!(visible_names(&app), before);
+    assert_eq!(app.upgradable_empty_message(), None);
+
+    let trace = format!(r#"{}}}"#, xr("old", "XDb", &manual_ref("db-3")));
+    app.apply_snapshot(Snapshot::parse(trace.as_bytes()).unwrap());
+    assert_eq!(visible_names(&app), before);
+    assert_eq!(app.upgradable_empty_message(), None);
+    let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    let rendered = terminal.backend().to_string();
+    assert!(rendered.contains("Upgraded ✓"), "{rendered}");
+
+    key(&mut app, KeyCode::Char('v'));
+    assert!(!app.upgradable_only);
+    assert_eq!(first_state(&app), UpgradeState::UpToDate);
+    key(&mut app, KeyCode::Char('v'));
+    assert_eq!(visible_names(&app), Vec::<String>::new());
 }
 
 #[test]

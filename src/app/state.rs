@@ -1364,6 +1364,7 @@ impl App {
     /// survives.
     pub(super) fn toggle_upgradable_only(&mut self) {
         self.upgradable_only = !self.upgradable_only;
+        self.revisions.clear_done();
         self.status = if self.upgradable_only {
             "Showing only resources with upgrades available".into()
         } else {

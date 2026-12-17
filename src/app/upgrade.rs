@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -60,6 +60,9 @@ pub(super) struct RevisionDiscovery {
     /// Resources being upgraded, with the revision they were pointed at. They show as
     /// upgrading from the moment the action starts until a trace reflects the change.
     pending: HashMap<Identity, String>,
+    /// Resources a trace has shown on their new revision. They stay listed as upgraded until
+    /// the upgrade view closes.
+    done: HashSet<Identity>,
     stamp: Stamp,
 }
 
@@ -101,6 +104,7 @@ impl RevisionDiscovery {
             error,
             generation,
             pending,
+            done,
             stamp,
         } = self;
         *index = None;
@@ -108,10 +112,28 @@ impl RevisionDiscovery {
         *error = None;
         *generation += 1;
         pending.clear();
+        done.clear();
         *stamp = Stamp::next();
     }
 
+    pub(super) fn clear_done(&mut self) {
+        if !self.done.is_empty() {
+            self.done.clear();
+            self.stamp = Stamp::next();
+        }
+    }
+
+    pub(super) fn finish_pending(&mut self, identity: &Identity, gone: bool) {
+        if self.pending.remove(identity).is_some() {
+            if !gone {
+                self.done.insert(identity.clone());
+            }
+            self.stamp = Stamp::next();
+        }
+    }
+
     pub(super) fn mark_pending(&mut self, identity: Identity, revision: String) {
+        self.done.remove(&identity);
         self.pending.insert(identity, revision);
         self.stamp = Stamp::next();
     }
@@ -191,6 +213,7 @@ pub(super) enum UpgradeState {
     UnknownRevision,
     Checking,
     Upgrading,
+    Upgraded,
     Failed,
 }
 
@@ -208,13 +231,15 @@ impl UpgradeState {
             (Self::Checking, false) => "Checking…",
             (Self::Upgrading, true) => "Upgrading...",
             (Self::Upgrading, false) => "Upgrading…",
+            (Self::Upgraded, true) => "Upgraded OK",
+            (Self::Upgraded, false) => "Upgraded ✓",
             (Self::Failed, _) => "Unavailable",
         }
     }
 
     pub(super) fn style(self, theme: &Theme) -> Style {
         match self {
-            Self::UpToDate => theme.fg(theme.palette.green()),
+            Self::UpToDate | Self::Upgraded => theme.fg(theme.palette.green()),
             Self::Available => theme.fg(theme.palette.peach()),
             Self::Failed => theme.fg(theme.palette.red()),
             Self::Automatic | Self::NotApplicable | Self::NoRevision | Self::UnknownRevision => {
@@ -242,6 +267,12 @@ impl UpgradeInfo {
             plan: None,
         }
     }
+
+    /// Whether the upgradable filter lists the row: an upgrade is available, running or done.
+    pub(super) fn listed(&self) -> bool {
+        self.plan.is_some()
+            || matches!(self.state, UpgradeState::Upgrading | UpgradeState::Upgraded)
+    }
 }
 
 /// Pure projection of one resource against the discovered revisions. The only upgrade
@@ -251,6 +282,8 @@ pub(super) fn upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) 
     if discovery.pending.contains_key(&node.identity) {
         info.state = UpgradeState::Upgrading;
         info.plan = None;
+    } else if discovery.done.contains(&node.identity) && info.plan.is_none() {
+        info.state = UpgradeState::Upgraded;
     }
     info
 }
@@ -320,6 +353,7 @@ fn projected_upgrade_info(node: &ProjectedNode, discovery: &RevisionDiscovery) -
 pub(super) struct UpgradeInfos {
     pub(super) by_node: Vec<UpgradeInfo>,
     pub(super) available: usize,
+    pub(super) listed: usize,
     /// Upgradable descendants of each node, indexed like `by_node`.
     pub(super) below: Vec<usize>,
 }
@@ -331,6 +365,7 @@ pub(super) fn upgrade_infos(snapshot: &Snapshot, discovery: &RevisionDiscovery) 
         .map(|node| upgrade_info(node, discovery))
         .collect();
     let available = by_node.iter().filter(|info| info.plan.is_some()).count();
+    let listed = by_node.iter().filter(|info| info.listed()).count();
     let mut below = vec![0; by_node.len()];
     for (index, node) in snapshot.nodes.iter().enumerate().rev() {
         if let Some(parent) = node.parent {
@@ -340,6 +375,7 @@ pub(super) fn upgrade_infos(snapshot: &Snapshot, discovery: &RevisionDiscovery) 
     UpgradeInfos {
         by_node,
         available,
+        listed,
         below,
     }
 }
@@ -380,28 +416,29 @@ impl App {
         }
     }
 
-    /// Drops the upgrading state once a trace shows the new revision reference (or the
-    /// resource is gone).
+    /// Moves a resource from upgrading to upgraded once a trace shows the new revision
+    /// reference, or forgets it when the resource is gone.
     pub(super) fn prune_pending_upgrades(&mut self) {
         let Some(snapshot) = self.snapshot.clone() else {
             return;
         };
-        let done: Vec<Identity> = self
+        let finished: Vec<(Identity, bool)> = self
             .revisions
             .pending
             .iter()
-            .filter(|(identity, target)| {
-                snapshot.by_identity.get(*identity).is_none_or(|index| {
-                    spec_name(
+            .filter_map(
+                |(identity, target)| match snapshot.by_identity.get(identity) {
+                    None => Some((identity.clone(), true)),
+                    Some(index) => (spec_name(
                         snapshot.nodes[*index].object.as_ref(),
                         "compositionRevisionRef",
-                    ) == Some(target.as_str())
-                })
-            })
-            .map(|(identity, _)| identity.clone())
+                    ) == Some(target.as_str()))
+                    .then(|| (identity.clone(), false)),
+                },
+            )
             .collect();
-        for identity in &done {
-            self.revisions.clear_pending(identity);
+        for (identity, gone) in &finished {
+            self.revisions.finish_pending(identity, *gone);
         }
     }
 
@@ -422,7 +459,8 @@ impl App {
                 "Checking Composition revisions..."
             });
         }
-        (self.upgrade_available_count() == 0).then_some("No resources with upgrades available")
+        (self.upgrade_infos().is_none_or(|infos| infos.listed == 0))
+            .then_some("No resources with upgrades available")
     }
 
     pub(super) fn upgrade_available_count(&self) -> usize {
@@ -433,6 +471,7 @@ impl App {
         self.upgrade_view = true;
         self.upgradable_only = false;
         self.upgrade_marked.clear();
+        self.revisions.clear_done();
         self.clear_tree_interaction();
         // Cached results stay visible while the refresh runs.
         self.status = if self.revisions.has_cache() {
@@ -447,6 +486,7 @@ impl App {
         self.upgrade_view = false;
         self.upgradable_only = false;
         self.upgrade_marked.clear();
+        self.revisions.clear_done();
         self.clear_tree_interaction();
         self.resource_horizontal_scroll = 0;
         self.set_selection(self.selection.visible_index);
@@ -575,6 +615,7 @@ impl App {
                     self.upgrade_marked.clear();
                 } else if self.upgradable_only {
                     self.upgradable_only = false;
+                    self.revisions.clear_done();
                     self.status = "Showing all resources".into();
                     self.reselect_after_filter();
                 } else {
