@@ -11,6 +11,7 @@
 - [Inspector](#inspector)
 - [Revision upgrade view](#revision-upgrade-view)
 - [Changing resources](#changing-resources)
+- [Help](#help)
 - [Mouse](#mouse)
 - [Session](#session)
 
@@ -19,7 +20,8 @@
 These tables cover both screens. Bare `xpdelve` opens the
 [overview](#overview), and `xpdelve Kind/name` opens that resource's trace.
 The `?` help shows only the keys that work on the current screen. The keys that
-differ between the screens are listed once, here:
+differ between the screens are listed once, here. See [Help](#help) for how the
+help itself behaves:
 
 ### Keys by screen
 
@@ -130,7 +132,7 @@ Write actions are hidden by `--readonly`.
 | --- | --- |
 | `r` | Refresh now |
 | `P` | Pause or resume automatic refresh of the current screen |
-| `?` | Show help |
+| `?` | Show help (also in the YAML, Describe, Events, and inspector views) |
 | `q`/`Ctrl+C` | Quit or cancel |
 
 ## Main view
@@ -334,7 +336,12 @@ work and stay in `?` and the context menu. Each left hint has a priority. When t
 the full footer, the lowest-priority hints are dropped first (the later one on a
 tie) and a hint is never cut in half. `?:help` is always kept in the main view and
 `Esc` in the other views; press `?` to see every key. The same fitting applies to
-the upgrade view and the YAML, Describe, Events, error, and inspector footers.
+the upgrade view and the YAML, Describe, Events, error, inspector, and help footers.
+
+The footer keeps only the keys you reach for most. `s:status`, `E:events`, and
+`Left/Right:collapse/expand` are left out because `?` lists them. The text views
+show `n/N:next/prev match` only once a search term is set, and the inspector's `i/I`
+are listed in `?`, not the footer, because `Tab` switches the tabs.
 
 ## Overview
 
@@ -562,11 +569,10 @@ a kind, and are tidied up after a clean one.
 
 ### Overview footer
 
-The footer's left side holds `Left/Right:collapse/expand`, `Space:mark`,
-`::command`, `/:filter`, `v:upgradable`, `?:help`, `d:describe`, `y:YAML`,
-`s:status`, and `E:events`. Without `--readonly` it also holds `a:mark upgradable`, `u:upgrade`,
-`p:pause`, and `f:reconcile`. As the line narrows, hints drop in this order: `v:upgradable`,
-`t:trace`, `Left/Right`, `E:events` and `s:status`, `f:reconcile`, `a:mark upgradable`,
+The footer's left side holds `Space:mark`, `::command`, `/:filter`, `v:upgradable`,
+`t:trace`, `?:help`, `d:describe`, and `y:YAML`. Without `--readonly` it also holds
+`a:mark upgradable`, `u:upgrade`, `p:pause`, and `f:reconcile`. As the line narrows, hints
+drop in this order: `v:upgradable`, `t:trace`, `f:reconcile`, `a:mark upgradable`,
 `u:upgrade`, `p:pause`, and `Space:mark`. `::command`, `/:filter`, `d:describe`,
 `y:YAML`, and `?:help` stay. The three fixed slots follow
 the dim `│` and the first is `Enter:details`. It is active when the highlighted row
@@ -977,6 +983,28 @@ propagation. Foreground is always the initial choice.
 If a delete, pause, unpause, or finalizer-removal operation fails, xpdelve opens
 a large, persistent error view instead of placing the full message in the status
 line. The view remains open across trace refreshes until Esc or `q` closes it.
+
+## Help
+
+`?` opens the help from the overview, the trace, the revision upgrade view, the
+not-found screen, and the YAML, Describe, Events, status, and inspector views. It does not
+open in pop-ups and pickers, which have their own keys, and while you type into a prompt or a
+search, where `?` is a character.
+
+The help fills the lower part of the screen, everything under the summary boxes. On the
+overview and trace that replaces the table and the footer row, so the header and
+`Summary` panel stay in view. In a text view it replaces the text panel and its footer row,
+so the `Summary` box of a YAML, Describe, Events, or inspector view stays. Closing the help
+returns to the view as you left it, with its scroll and search intact.
+
+It scrolls and searches like the YAML view. `j`/`k`, the arrow keys, `PgUp`/`PgDn`,
+`Ctrl+J`/`Ctrl+K`, `g`/`G`, `Home`/`End`, and the mouse wheel scroll. `/` starts a search,
+Enter finds the first match, `n` and `N` step through the matches, and the title shows
+the term with `[current/total]` matching lines. Esc cancels a search being typed, and
+otherwise, as `q` and `?` do, closes the help.
+
+The text views show their own keys (scrolling, search, wrapping, copy, and the
+inspector's tabs and diff) instead of the tree keys, because those are the keys that work there.
 
 ## Mouse
 

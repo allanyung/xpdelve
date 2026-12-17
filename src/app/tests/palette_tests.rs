@@ -400,6 +400,9 @@ fn palette_screen_app(screen: HelpScreen) -> App {
             app.upgrade_view = true;
             app
         }
+        HelpScreen::Viewer | HelpScreen::Inspector => {
+            unreachable!("the palette is not offered in a text view")
+        }
     }
 }
 

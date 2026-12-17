@@ -101,11 +101,10 @@ fn main_footer_groups_navigation_then_discovery_then_actions() {
         app.theme.palette.overlay1()
     );
     let footer = footer_text(&app, 240, 16);
-    let navigation = footer.find("Left/Right:collapse/expand").unwrap();
     let mark = footer.find("Space:mark").unwrap();
     let command = footer.find("::command").unwrap();
     let actions = footer.find("ctrl-d:delete").unwrap();
-    assert!(navigation < mark && mark < command && command < actions);
+    assert!(mark < command && command < actions);
     for removed in ["L:logical-name", "X:external-name", "M:policies"] {
         assert!(!footer.contains(removed), "{footer:?}");
     }
@@ -131,7 +130,7 @@ fn tree_scroll_slot_is_dim_without_overflow_and_dropped_on_narrow_terminals() {
         saw_no_overflow |= !overflow;
         assert_eq!(slot_active(&app, width, 20, 2), overflow, "{width}");
         if width == 240 {
-            assert!(footer.contains("E:events"));
+            assert!(footer.contains("e:edit"));
         }
     }
     assert!(saw_overflow && saw_no_overflow);
@@ -172,44 +171,44 @@ const WIDE: usize = 400;
 #[test]
 fn content_footer_groups_navigation_before_other_actions() {
     assert_eq!(
-        content_modal_footer(ContentKind::Yaml, false, WIDE),
-        " drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
+        content_modal_footer(ContentKind::Yaml, false, false, WIDE),
+        " drag:copy  c:copy all  j/k:scroll  h/l:sideways  w:wrap  /:search  ?:help  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Yaml, true, WIDE),
-        " drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
+        content_modal_footer(ContentKind::Yaml, true, false, WIDE),
+        " drag:copy  c:copy all  j/k:scroll  w:unwrap  /:search  ?:help  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Events, true, WIDE),
-        " drag:copy  c:copy all  j/k or ↑/↓:vertical  /:search  n:next match  N:previous match  Esc:close"
+        content_modal_footer(ContentKind::Events, true, false, WIDE),
+        " drag:copy  c:copy all  j/k:scroll  /:search  ?:help  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Error, true, WIDE),
-        " drag:copy  c:copy all  j/k or ↑/↓:vertical  /:search  n:next match  N:previous match  Esc:close"
+        content_modal_footer(ContentKind::Error, true, false, WIDE),
+        " drag:copy  c:copy all  j/k:scroll  /:search  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Describe, false, WIDE),
-        " drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  /:search  n:next match  N:previous match  Esc:close"
+        content_modal_footer(ContentKind::Describe, false, false, WIDE),
+        " drag:copy  c:copy all  j/k:scroll  h/l:sideways  /:search  ?:help  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Inspector, false, WIDE),
-        " Tab:switch  i:composition  I:xrd  d:diff  drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
+        content_modal_footer(ContentKind::Inspector, false, false, WIDE),
+        " Tab:switch  d:diff  drag:copy  c:copy all  j/k:scroll  h/l:sideways  w:wrap  /:search  ?:help  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Inspector, true, WIDE),
-        " Tab:switch  i:composition  I:xrd  d:diff  drag:copy  c:copy all  j/k or ↑/↓:vertical  w:unwrap  /:search  n:next match  N:previous match  Esc:close"
+        content_modal_footer(ContentKind::Inspector, true, false, WIDE),
+        " Tab:switch  d:diff  drag:copy  c:copy all  j/k:scroll  w:unwrap  /:search  ?:help  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::Diff, false, WIDE),
-        " Tab:switch  i:composition  I:xrd  d:yaml  drag:copy  c:copy all  j/k or ↑/↓:vertical  h/l or ←/→:horizontal  w:wrap  /:search  n:next match  N:previous match  Esc:close"
+        content_modal_footer(ContentKind::Diff, false, false, WIDE),
+        " Tab:switch  d:yaml  drag:copy  c:copy all  j/k:scroll  h/l:sideways  w:wrap  /:search  ?:help  Esc:close"
     );
     assert_eq!(
-        content_modal_footer(ContentKind::SmallError, false, WIDE),
-        " j/k or ↑/↓:scroll  Esc/q:close"
+        content_modal_footer(ContentKind::SmallError, false, false, WIDE),
+        " j/k:scroll  Esc/q:close"
     );
 }
 
-const MAIN_FOOTER: &str = " Left/Right:collapse/expand  Space:mark  ::command  :upgrade  ?:help  /:filter  ctrl-d:delete  p:pause  f:reconcile  d:describe  y:YAML  e:edit  s:status  E:events";
+const MAIN_FOOTER: &str = " Space:mark  ::command  :upgrade  ?:help  /:filter  ctrl-d:delete  p:pause  f:reconcile  d:describe  y:YAML  e:edit";
 
 fn hint_texts(line: &str) -> Vec<String> {
     line.split("  ")
@@ -393,9 +392,6 @@ fn footer_fitting_drops_hints_in_priority_order() {
             "e:edit",
             "p:pause",
             "Space:mark",
-            "Left/Right:collapse/expand",
-            "E:events",
-            "s:status",
             "y:YAML",
             "d:describe",
             "/:filter",
@@ -632,7 +628,7 @@ fn the_upgrade_view_keeps_its_footer_with_the_upgradable_filter_active() {
     key(&mut app, KeyCode::Char('v'));
     assert!(app.upgradable_only);
     assert_eq!(footer_text(&app, 150, 30), baseline);
-    for hint in ["Space:mark", "u:review", "?:help", "::command"] {
+    for hint in ["Space:mark", "Enter:review", "?:help", "::command"] {
         assert!(baseline.contains(hint), "{hint}: {baseline:?}");
     }
     let title = title_row(&app, 150);
@@ -704,8 +700,8 @@ fn inspect_slot_is_active_only_for_composites_and_claims() {
         assert!(!footer.contains("i:composition") && !footer.contains("I:xrd"));
         assert!(slot_active(&app, 240, 16, 1));
     }
-    let inspector = content_modal_footer(ContentKind::Inspector, false, WIDE);
-    assert!(inspector.contains("i:composition  I:xrd"));
+    let inspector = content_modal_footer(ContentKind::Inspector, false, false, WIDE);
+    assert!(!inspector.contains("i:composition") && !inspector.contains("I:xrd"));
 }
 
 #[test]
@@ -720,7 +716,7 @@ fn read_only_footer_hides_write_hints() {
     for hint in ["ctrl-d:delete", "e:edit", "p:pause", "f:reconcile"] {
         assert!(!read_only.contains(hint), "{hint}: {read_only:?}");
     }
-    for hint in ["d:describe", "y:YAML", "s:status", "E:events", "?:help"] {
+    for hint in ["d:describe", "y:YAML", "?:help"] {
         assert!(read_only.contains(hint), "{hint}: {read_only:?}");
     }
     for slot in SLOTS {
@@ -741,10 +737,10 @@ fn content_footers_fit_the_view_width() {
         (ContentKind::SmallError, false),
     ];
     for (kind, wrapped) in kinds {
-        let full = content_modal_footer(kind, wrapped, WIDE);
+        let full = content_modal_footer(kind, wrapped, false, WIDE);
         let all = hint_texts(&full);
         for width in [20, 32, 60, 80, 100, 120] {
-            let line = content_modal_footer(kind, wrapped, width);
+            let line = content_modal_footer(kind, wrapped, false, width);
             let kept = hint_texts(&line);
             assert!(kept.last().is_some_and(|text| text.starts_with("Esc")));
             assert!(kept.iter().all(|text| all.contains(text)));
@@ -758,12 +754,12 @@ fn content_footers_fit_the_view_width() {
             }
         }
     }
-    let narrow = content_modal_footer(ContentKind::Yaml, false, 60);
-    assert!(!narrow.contains("n:next match") && !narrow.contains("N:previous match"));
-    for hint in ["Esc:close", "/:search", "j/k or ↑/↓:vertical"] {
+    let narrow = content_modal_footer(ContentKind::Yaml, false, false, 60);
+    assert!(!narrow.contains("n/N"));
+    for hint in ["Esc:close", "/:search", "j/k:scroll"] {
         assert!(narrow.contains(hint), "{narrow:?}");
     }
-    let inspector = content_modal_footer(ContentKind::Inspector, false, 50);
+    let inspector = content_modal_footer(ContentKind::Inspector, false, false, 50);
     assert!(inspector.contains("Tab:switch") && inspector.contains("Esc:close"));
     assert!(!inspector.contains("drag:copy"), "{inspector:?}");
 
@@ -772,7 +768,7 @@ fn content_footers_fit_the_view_width() {
     let footer = row_string(&app, 60, 24, 23);
     assert_eq!(
         footer.trim_end(),
-        content_modal_footer(ContentKind::Yaml, false, 60)
+        content_modal_footer(ContentKind::Yaml, false, false, 60)
     );
 }
 
@@ -781,7 +777,7 @@ fn upgrade_footer_fits_the_width_and_keeps_essentials() {
     let groups = upgrade_footer_groups();
     assert_eq!(
         fit_hints(&groups, WIDE),
-        " Space:mark  a:mark upgradable  Enter:review  u:review  Left/Right:collapse/expand  ::command  /:filter  v:upgradable  r:refresh  ?:help  Esc:back"
+        " Space:mark  a:mark upgradable  Enter:review  ::command  /:filter  v:upgradable  r:refresh  ?:help  Esc:back"
     );
     let mut previous = usize::MAX;
     for width in (20..=WIDE).rev() {
@@ -798,7 +794,7 @@ fn upgrade_footer_fits_the_width_and_keeps_essentials() {
     }
     let narrow = fit_hints(&groups, 50);
     assert!(narrow.contains("Space:mark") && narrow.contains("Enter:review"));
-    assert!(!narrow.contains("r:refresh") && !narrow.contains("Left/Right"));
+    assert!(!narrow.contains("r:refresh"));
 
     let mut app = app();
     app.upgrade_view = true;
@@ -810,12 +806,13 @@ fn upgrade_footer_fits_the_width_and_keeps_essentials() {
 }
 
 #[test]
-fn the_upgrade_footer_offers_u_and_v_and_drops_v_first() {
+fn the_upgrade_footer_offers_review_and_v_and_drops_v_first() {
     let groups = upgrade_footer_groups();
     let full = fit_hints(&groups, 400);
-    assert!(full.contains("u:review") && full.contains("v:upgradable"));
+    assert!(full.contains("Enter:review") && full.contains("v:upgradable"));
+    assert!(!full.contains("u:review"));
     let tight = fit_hints(&groups, full.width() - 1);
-    assert!(!tight.contains("v:upgradable") && tight.contains("u:review"));
+    assert!(!tight.contains("v:upgradable") && tight.contains("Enter:review"));
 }
 
 #[test]
@@ -840,7 +837,7 @@ fn hint_line_styles_keys_bold_in_key_color() {
 }
 
 #[test]
-fn overview_footer_drops_reconcile_after_the_display_hints_and_before_the_upgrade_hints() {
+fn overview_footer_drops_reconcile_before_the_other_action_hints() {
     let groups = overview_footer_groups(false);
     let full = fit_hints(&groups, 400);
     assert!(full.ends_with("p:pause  f:reconcile"));
@@ -848,12 +845,6 @@ fn overview_footer_drops_reconcile_after_the_display_hints_and_before_the_upgrad
     let footer = |width| fit_hints(&groups, width);
     for width in (30..=200).rev() {
         let line = footer(width);
-        if line.contains("a:mark upgradable") {
-            assert!(
-                line.contains("f:reconcile") || !line.contains("s:status"),
-                "{width}: {line}"
-            );
-        }
         if line.contains("f:reconcile") {
             assert!(
                 line.contains("a:mark upgradable") && line.contains("Space:mark"),
@@ -863,7 +854,7 @@ fn overview_footer_drops_reconcile_after_the_display_hints_and_before_the_upgrad
     }
     assert_eq!(
         footer(150),
-        " Space:mark  ::command  /:filter  ?:help  d:describe  y:YAML  s:status  E:events  a:mark upgradable  u:upgrade  p:pause  f:reconcile"
+        " Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  a:mark upgradable  u:upgrade  p:pause  f:reconcile"
     );
     assert_eq!(
         footer(120),
@@ -895,12 +886,12 @@ fn overview_footer_left_hints_follow_the_decided_groups_and_ignore_the_selection
     let full = fit_hints(&overview_footer_groups(false), 400);
     assert_eq!(
         full,
-        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  s:status  E:events  a:mark upgradable  u:upgrade  p:pause  f:reconcile"
+        " Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  a:mark upgradable  u:upgrade  p:pause  f:reconcile"
     );
     let read_only = fit_hints(&overview_footer_groups(true), 400);
     assert_eq!(
         read_only,
-        " Left/Right:collapse/expand  Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  s:status  E:events"
+        " Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML"
     );
     for dropped in [" :upgrade", "ctrl-d", "e:edit"] {
         assert!(!full.contains(dropped), "{dropped}");
@@ -969,4 +960,17 @@ fn trace_footer_still_reads_enter_details() {
         footer.contains(DETAILS_SLOT) && !footer.contains("t:trace"),
         "{footer}"
     );
+}
+
+#[test]
+fn next_and_previous_match_hints_appear_only_once_a_search_is_set() {
+    for kind in [ContentKind::Yaml, ContentKind::Describe, ContentKind::Help] {
+        let before = content_modal_footer(kind, true, false, WIDE);
+        let after = content_modal_footer(kind, true, true, WIDE);
+        assert!(!before.contains("n/N"), "{kind:?}: {before:?}");
+        assert!(
+            after.contains("/:search  n/N:next/prev match"),
+            "{kind:?}: {after:?}"
+        );
+    }
 }

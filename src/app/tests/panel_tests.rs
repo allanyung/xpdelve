@@ -12,7 +12,7 @@ fn resource_not_found_renders_empty_panel_and_retry_legend() {
     assert!(rendered.contains("Widget/example could not be found in namespace apps."));
     assert!(rendered.contains("It may have been deleted"));
     assert!(rendered.contains("Context: development"));
-    assert!(rendered.contains("r:retry  q:quit"));
+    assert!(rendered.contains("r:retry  ?:help  q:quit"));
     assert!(!rendered.contains("Root/root"));
 }
 

@@ -18,7 +18,7 @@ fn logical_name_toggle_does_not_intercept_text_inputs_or_help() {
     press(&mut app, KeyCode::Char('?'), area);
     shift(&mut app, 'L', area);
     assert!(!app.show_logical_name);
-    assert_eq!(app.mode, InputMode::Help);
+    assert!(app.help.is_some());
 }
 
 #[test]
@@ -52,57 +52,109 @@ fn external_name_toggle_clamps_scroll_and_does_not_intercept_text_inputs_or_help
     press(&mut app, KeyCode::Char('?'), area);
     shift(&mut app, 'X', area);
     assert!(!app.show_external_name);
-    assert_eq!(app.mode, InputMode::Help);
+    assert!(app.help.is_some());
+}
+
+fn open_help(app: &mut App, area: Rect) {
+    press(app, KeyCode::Char('?'), area);
+    assert!(app.help.is_some());
+}
+
+fn help_scroll(app: &App) -> u16 {
+    app.help.as_ref().unwrap().state.vertical_scroll
 }
 
 #[test]
-fn help_modal_scrolls_to_actions_on_a_standard_terminal() {
+fn help_scrolls_to_actions_on_a_standard_terminal() {
     let mut app = app();
-    app.mode = InputMode::Help;
-    let backend = TestBackend::new(80, 24);
-    let mut terminal = Terminal::new(backend).unwrap();
+    let area = Rect::new(0, 0, 80, 24);
+    open_help(&mut app, area);
 
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-
-    let rendered = terminal.backend().to_string();
+    let rendered = render_to_string(&app, 80, 24);
     assert!(rendered.contains("Move and expand"));
     assert!(!rendered.contains("Session"));
     assert!(rendered.contains("j/k:scroll"));
+    assert!(rendered.contains("Esc/q/?:close"));
 
-    press(&mut app, KeyCode::End, Rect::new(0, 0, 80, 24));
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-
-    let rendered = terminal.backend().to_string();
+    press(&mut app, KeyCode::End, area);
+    let rendered = render_to_string(&app, 80, 24);
     assert!(rendered.contains("Session"));
     assert!(rendered.contains("refresh now"));
     assert!(rendered.contains("show help"));
     assert!(!rendered.contains("Move and expand"));
-    assert!(!rendered.contains("Move and expand"));
-    assert!(rendered.contains("Esc/q/?:close"));
 
-    press(&mut app, KeyCode::PageUp, Rect::new(0, 0, 80, 24));
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-
-    let rendered = terminal.backend().to_string();
+    press(&mut app, KeyCode::PageUp, area);
+    let rendered = render_to_string(&app, 80, 24);
     assert!(rendered.contains("Mark and change"));
     assert!(rendered.contains("mark / unmark resource for bulk actions"));
-    assert!(rendered.contains("select finalizers to remove"));
 }
 
 #[test]
-fn help_modal_styles_headings_keys_and_descriptions() {
-    let mut app = app();
-    app.mode = InputMode::Help;
-    let backend = TestBackend::new(80, 24);
-    let mut terminal = Terminal::new(backend).unwrap();
+fn help_replaces_the_table_and_keeps_the_header_summary_and_status() {
+    let mut app = overview_app();
+    let area = Rect::new(0, 0, 100, 30);
+    let before = render_to_string(&app, 100, 30);
+    assert!(before.contains("OBJECT"));
+    open_help(&mut app, area);
 
-    terminal.draw(|frame| render(frame, &app)).unwrap();
-
-    let buffer = terminal.backend().buffer();
-    assert_eq!(buffer.cell((7, 4)).unwrap().fg, app.theme.palette.teal());
-    assert_eq!(buffer.cell((7, 5)).unwrap().fg, app.theme.palette.yellow());
+    let rendered = render_to_string(&app, 100, 30);
+    let rows: Vec<&str> = rendered.lines().collect();
+    assert!(rows[0].contains("Overview"), "{rendered}");
+    assert!(rendered.contains("Summary"), "{rendered}");
+    assert!(!rendered.contains("OBJECT"), "{rendered}");
+    let layout = app.screen_layout(area).unwrap();
+    assert!(
+        rows[usize::from(layout.table.y)].contains("Help"),
+        "{rendered}"
+    );
+    assert!(
+        rows[usize::from(layout.prompt.y)].contains("Esc/q/?:close"),
+        "{rendered}"
+    );
     assert_eq!(
-        buffer.cell((25, 5)).unwrap().fg,
+        app.help_area(area),
+        Rect::new(
+            0,
+            layout.table.y,
+            100,
+            layout.table.height + layout.prompt.height
+        )
+    );
+    press(&mut app, KeyCode::Esc, area);
+    assert!(app.help.is_none());
+    assert!(render_to_string(&app, 100, 30).contains("OBJECT"));
+}
+
+fn find_cell(app: &App, text: &str) -> (u16, u16) {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| render(frame, app)).unwrap();
+    let rows = buffer_rows(terminal.backend().buffer());
+    rows.iter()
+        .enumerate()
+        .find_map(|(y, row)| {
+            row.find(text).map(|byte| {
+                let x = row[..byte].chars().count();
+                (u16::try_from(x).unwrap(), u16::try_from(y).unwrap())
+            })
+        })
+        .unwrap_or_else(|| panic!("{text:?} not drawn: {rows:#?}"))
+}
+
+#[test]
+fn help_styles_headings_keys_and_descriptions() {
+    let mut app = app();
+    open_help(&mut app, Rect::new(0, 0, 80, 24));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    let buffer = terminal.backend().buffer();
+
+    let (x, y) = find_cell(&app, "Move and expand");
+    assert_eq!(buffer.cell((x, y)).unwrap().fg, app.theme.palette.teal());
+    let (x, y) = find_cell(&app, "j/k, Up/Down");
+    assert_eq!(buffer.cell((x, y)).unwrap().fg, app.theme.palette.yellow());
+    let (x, y) = find_cell(&app, "move selection");
+    assert_eq!(
+        buffer.cell((x, y)).unwrap().fg,
         app.theme.palette.overlay1()
     );
 }
@@ -110,25 +162,32 @@ fn help_modal_styles_headings_keys_and_descriptions() {
 #[test]
 fn help_navigation_keys_scroll_without_closing() {
     let mut app = app();
-    app.mode = InputMode::Help;
     let area = Rect::new(0, 0, 80, 24);
+    open_help(&mut app, area);
 
     press(&mut app, KeyCode::Down, area);
-    assert_eq!(app.mode, InputMode::Help);
-    assert_eq!(app.help_scroll, 1);
+    assert_eq!(help_scroll(&app), 1);
+    press(&mut app, KeyCode::Char('k'), area);
+    assert_eq!(help_scroll(&app), 0);
 
     press(&mut app, KeyCode::Esc, area);
-    assert_eq!(app.mode, InputMode::Normal);
+    assert!(app.help.is_none());
+    for close in [KeyCode::Char('q'), KeyCode::Char('?')] {
+        open_help(&mut app, area);
+        press(&mut app, close, area);
+        assert!(app.help.is_none(), "{close:?}");
+    }
+    assert!(!app.quit);
 }
 
 #[test]
 fn help_mouse_wheel_scrolls_and_clamps_without_a_snapshot() {
     let mut app = app();
     app.snapshot = None;
-    app.mode = InputMode::Help;
-    assert!(app.captures_mouse());
     let area = Rect::new(0, 0, 100, 24);
-    let help_area = centered(area, 72, 20);
+    open_help(&mut app, area);
+    assert!(app.captures_mouse());
+    let help_area = app.help_area(area);
     let event = mouse_at(MouseEventKind::ScrollDown, help_area.x + 1, help_area.y + 1);
     app.handle_mouse(
         MouseEvent {
@@ -138,9 +197,9 @@ fn help_mouse_wheel_scrolls_and_clamps_without_a_snapshot() {
         },
         area,
     );
-    assert_eq!(app.help_scroll, 0);
+    assert_eq!(help_scroll(&app), 0);
     app.handle_mouse(event, area);
-    assert_eq!(app.help_scroll, 3);
+    assert_eq!(help_scroll(&app), 3);
     app.handle_mouse(
         MouseEvent {
             modifiers: KeyModifiers::SHIFT,
@@ -148,15 +207,18 @@ fn help_mouse_wheel_scrolls_and_clamps_without_a_snapshot() {
         },
         area,
     );
-    assert_eq!(app.help_scroll, 3);
-    for _ in 0..30 {
+    assert_eq!(help_scroll(&app), 3);
+    for _ in 0..60 {
         app.handle_mouse(event, area);
     }
-    assert_eq!(
-        app.help_scroll,
-        help_max_scroll(help_area, HelpScreen::Trace)
-    );
-    for _ in 0..30 {
+    let help = app.help.as_ref().unwrap();
+    let body = ContentLayout::new(help_area, ContentKind::Help, 0).body;
+    let (max, _) = help
+        .content
+        .scroll_bounds(body.width, body.height, help.state.wrapped);
+    assert!(max > 3);
+    assert_eq!(help_scroll(&app), max);
+    for _ in 0..60 {
         app.handle_mouse(
             MouseEvent {
                 kind: MouseEventKind::ScrollUp,
@@ -165,164 +227,71 @@ fn help_mouse_wheel_scrolls_and_clamps_without_a_snapshot() {
             area,
         );
     }
-    assert_eq!(app.help_scroll, 0);
-    assert_eq!(app.mode, InputMode::Help);
-}
-
-fn help_frame(screen: Rect, area: Rect, scroll: u16) -> Vec<String> {
-    help_frame_with(screen, area, scroll, false)
-}
-
-fn help_frame_with(screen: Rect, area: Rect, scroll: u16, ascii: bool) -> Vec<String> {
-    let app = app();
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(
-        screen.width,
-        screen.height,
-    ))
-    .unwrap();
-    terminal
-        .draw(|frame| render_help(frame, area, scroll, HelpScreen::Trace, &app.theme, ascii))
-        .unwrap();
-    buffer_rows(terminal.backend().buffer())
-}
-
-fn help_inner(row: &str, area: Rect) -> String {
-    row.chars()
-        .skip(usize::from(area.x) + 1)
-        .take(usize::from(area.width) - 2)
-        .collect::<String>()
-        .trim()
-        .to_string()
+    assert_eq!(help_scroll(&app), 0);
+    assert!(app.help.is_some());
 }
 
 #[test]
-fn help_modal_pads_content_from_border_and_footer() {
-    let screen = Rect::new(0, 0, 80, 24);
-    let area = centered(screen, 72, 20);
-    let rows = help_rows(HelpScreen::Trace, area.width - 2);
-    let first = rows.first().unwrap().1.trim().to_string();
-    let last = rows.last().unwrap().1.trim().to_string();
-    let top_y = usize::from(area.y);
-    let bottom_y = usize::from(area.y + area.height - 1);
-
-    let frame = help_frame(screen, area, 0);
-    assert!(help_inner(&frame[top_y + 1], area).is_empty());
-    assert!(help_inner(&frame[top_y + 2], area).contains(&first));
-
-    let frame = help_frame(screen, area, help_max_scroll(area, HelpScreen::Trace));
-    assert!(help_inner(&frame[bottom_y - 1], area).contains("close"));
-    assert!(help_inner(&frame[bottom_y - 2], area).is_empty());
-    assert!(help_inner(&frame[bottom_y - 3], area).contains(&last));
-}
-
-fn help_scrollbar_column(frame: &[String], area: Rect) -> Vec<char> {
-    column_symbols(
-        frame,
-        area.x + area.width - 1,
-        area.y + 2,
-        help_body_height(area),
-    )
-}
-
-#[test]
-fn help_modal_shows_scrollbar_only_when_content_overflows() {
-    let screen = Rect::new(0, 0, 80, 24);
-    let area = centered(screen, 72, 20);
-    let title_y = usize::from(area.y);
-    let max = help_max_scroll(area, HelpScreen::Trace);
-    assert!(max > 2);
-
-    let top = help_frame(screen, area, 0);
-    let mid = help_frame(screen, area, max / 2);
-    let end = help_frame(screen, area, max);
-    for frame in [&top, &mid, &end] {
-        assert!(frame[title_y].contains(" Help "));
-        assert!(!frame[title_y].contains('/'));
+fn help_search_finds_lines_like_the_yaml_view() {
+    let mut app = app();
+    let area = Rect::new(0, 0, 80, 24);
+    open_help(&mut app, area);
+    press(&mut app, KeyCode::Char('/'), area);
+    assert!(app.help.as_ref().unwrap().state.search_input.is_some());
+    assert!(render_to_string(&app, 80, 24).contains("search /"));
+    for character in "kubectl".chars() {
+        press(&mut app, KeyCode::Char(character), area);
     }
-    assert!(top[usize::from(area.y + area.height - 2)].contains("j/k:scroll"));
+    press(&mut app, KeyCode::Enter, area);
+    let state = &app.help.as_ref().unwrap().state;
+    assert_eq!(state.query, "kubectl");
+    assert!(state.search_input.is_none());
+    assert!(help_scroll(&app) > 0);
+    let rendered = render_to_string(&app, 80, 24);
+    assert!(rendered.contains("kubectl edit"), "{rendered}");
+    assert!(rendered.contains("/kubectl [1/"), "{rendered}");
 
-    let track_len = usize::from(help_body_height(area));
-    let top_col = help_scrollbar_column(&top, area);
-    let mid_col = help_scrollbar_column(&mid, area);
-    let end_col = help_scrollbar_column(&end, area);
-    let top_thumb = thumb_rows(&top_col, '┃');
-    let mid_thumb = thumb_rows(&mid_col, '┃');
-    let end_thumb = thumb_rows(&end_col, '┃');
-    assert!(!top_thumb.is_empty());
-    assert_eq!(top_thumb[0], 0);
-    assert_eq!(*end_thumb.last().unwrap(), track_len - 1);
-    assert!(mid_thumb[0] > top_thumb[0]);
-    assert!(mid_thumb[0] < end_thumb[0]);
-    assert_eq!(top_thumb.len(), end_thumb.len());
-    for (col, thumb) in [
-        (&top_col, &top_thumb),
-        (&mid_col, &mid_thumb),
-        (&end_col, &end_thumb),
-    ] {
-        for (row, symbol) in col.iter().enumerate() {
-            if !thumb.contains(&row) {
-                assert_eq!(*symbol, '│');
-            }
-        }
-    }
+    let first = help_scroll(&app);
+    press(&mut app, KeyCode::Char('n'), area);
+    press(&mut app, KeyCode::Char('N'), area);
+    assert_eq!(help_scroll(&app), first);
+    assert!(app.help.is_some());
 
-    let corner_x = usize::from(area.x + area.width - 1);
-    let edge = |frame: &[String], y: u16| frame[usize::from(y)].chars().nth(corner_x).unwrap();
-    assert_eq!(edge(&top, area.y), '╮');
-    assert_eq!(edge(&end, area.y + area.height - 1), '╯');
-    for frame in [&top, &mid, &end] {
-        assert_eq!(edge(frame, area.y + 1), '│');
-        assert_eq!(edge(frame, area.y + area.height - 3), '│');
-        assert_eq!(edge(frame, area.y + area.height - 2), '│');
-    }
-
-    let tall_screen = Rect::new(0, 0, 80, 100);
-    let tall = Rect::new(4, 0, 72, 100);
-    let frame = help_frame(tall_screen, tall, 0);
-    assert!(frame[0].contains("Help"));
-    assert!(!frame[0].contains('/'));
-    assert!(frame.iter().all(|row| !row.contains('┃')));
-    assert!(!frame[98].contains("j/k:scroll"));
-    assert!(frame[98].contains("close"));
+    press(&mut app, KeyCode::Char('/'), area);
+    press(&mut app, KeyCode::Char('q'), area);
+    press(&mut app, KeyCode::Char('?'), area);
+    assert!(app.help.is_some(), "q and ? are search text while typing");
+    assert!(
+        app.help
+            .as_ref()
+            .unwrap()
+            .state
+            .search_input
+            .as_deref()
+            .unwrap()
+            .ends_with("q?")
+    );
+    press(&mut app, KeyCode::Esc, area);
+    assert!(app.help.is_some(), "Esc cancels the search first");
+    press(&mut app, KeyCode::Esc, area);
+    assert!(app.help.is_none());
 }
 
 #[test]
-fn help_modal_scrollbar_uses_ascii_glyphs() {
-    let screen = Rect::new(0, 0, 80, 24);
-    let area = centered(screen, 72, 20);
-    let top = help_frame_with(screen, area, 0, true);
-    let end = help_frame_with(screen, area, help_max_scroll(area, HelpScreen::Trace), true);
-    let top_col = help_scrollbar_column(&top, area);
-    let end_col = help_scrollbar_column(&end, area);
-    let top_thumb = thumb_rows(&top_col, '#');
-    let end_thumb = thumb_rows(&end_col, '#');
-    assert_eq!(top_thumb[0], 0);
-    assert_eq!(*end_thumb.last().unwrap(), top_col.len() - 1);
-    for (col, thumb) in [(&top_col, &top_thumb), (&end_col, &end_thumb)] {
-        for (row, symbol) in col.iter().enumerate() {
-            if !thumb.contains(&row) {
-                assert_eq!(*symbol, '│');
-            }
-        }
+fn help_highlights_matches_over_the_binding_and_description_colours() {
+    let mut app = app();
+    let area = Rect::new(0, 0, 80, 24);
+    open_help(&mut app, area);
+    press(&mut app, KeyCode::Char('/'), area);
+    for character in "move selection".chars() {
+        press(&mut app, KeyCode::Char(character), area);
     }
-    assert!(top.iter().all(|row| !row.contains(['▪', '·', '┃'])));
-}
-
-#[test]
-fn help_modal_drops_padding_on_tiny_terminals() {
-    let screen = Rect::new(0, 0, 80, 5);
-    let area = Rect::new(4, 0, 72, 5);
-    assert_eq!(help_body_height(area), 2);
-    let frame = help_frame(screen, area, 0);
-    assert!(!help_inner(&frame[1], area).is_empty());
-    let frame = help_frame(screen, area, help_max_scroll(area, HelpScreen::Trace));
-    let last = help_rows(HelpScreen::Trace, area.width - 2)
-        .last()
-        .unwrap()
-        .1
-        .trim()
-        .to_string();
-    assert!(help_inner(&frame[2], area).contains(&last));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    let (x, y) = find_cell(&app, "move selection");
+    let cell = terminal.backend().buffer().cell((x, y)).unwrap();
+    assert_ne!(cell.fg, app.theme.palette.overlay1());
+    assert_ne!(cell.bg, app.theme.palette.base());
 }
 
 #[test]
@@ -333,7 +302,7 @@ fn coalesced_wheels_match_individual_wheels_in_tree_help_and_yaml() {
         let mut batched = app();
         for app in [&mut individual, &mut batched] {
             if view == 1 {
-                app.mode = InputMode::Help;
+                app.open_help();
             } else if view == 2 {
                 app.finish_action(
                     &ActionKind::Yaml(root_identity()),
@@ -368,7 +337,13 @@ fn coalesced_wheels_match_individual_wheels_in_tree_help_and_yaml() {
                 individual.resource_horizontal_scroll,
                 batched.resource_horizontal_scroll
             );
-            assert_eq!(individual.help_scroll, batched.help_scroll);
+            assert_eq!(
+                individual
+                    .help
+                    .as_ref()
+                    .map(|help| help.state.vertical_scroll),
+                batched.help.as_ref().map(|help| help.state.vertical_scroll)
+            );
             if let (Some(Modal::Text { state: a, .. }), Some(Modal::Text { state: b, .. })) =
                 (&individual.modal, &batched.modal)
             {
@@ -452,65 +427,13 @@ fn ctrl_j_and_ctrl_k_page_text_viewer_and_help_like_page_keys() {
 
     press(&mut app, KeyCode::Char('?'), area);
     press(&mut app, KeyCode::PageDown, area);
-    let help_page = app.help_scroll;
+    let help_page = help_scroll(&app);
     assert!(help_page > 1);
     press(&mut app, KeyCode::PageUp, area);
     ctrl(&mut app, 'j', area);
-    assert_eq!(app.help_scroll, help_page);
+    assert_eq!(help_scroll(&app), help_page);
     ctrl(&mut app, 'k', area);
-    assert_eq!(app.help_scroll, 0);
-}
-
-#[test]
-fn help_descriptions_wrap_instead_of_being_cut_off() {
-    let rows = help_rows(HelpScreen::Trace, 40);
-    assert!(rows.len() > help::help_lines(HelpScreen::Trace).len());
-    for (binding, text, _) in &rows {
-        if binding.is_some() {
-            assert!(text.chars().count() <= 20, "{text:?}");
-        }
-    }
-    let joined = rows
-        .iter()
-        .filter(|(binding, _, _)| binding.is_some())
-        .map(|(_, text, _)| text.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(joined.contains("also Ctrl+K / Ctrl+J)"));
-}
-
-#[test]
-fn help_footer_is_indented_one_space() {
-    let screen = Rect::new(0, 0, 80, 24);
-    let area = centered(screen, 72, 20);
-    let frame = help_frame(screen, area, 0);
-    let footer: String = frame[usize::from(area.y + area.height - 2)]
-        .chars()
-        .skip(usize::from(area.x))
-        .collect();
-    assert!(footer.starts_with("│ j/k:scroll"), "{footer:?}");
-}
-
-#[test]
-fn help_descriptions_leave_a_blank_cell_before_the_right_border() {
-    for (binding, text, _) in help_rows(HelpScreen::Trace, 70) {
-        if binding.is_some() {
-            assert!(20 + text.chars().count() < 70, "{text:?}");
-        }
-    }
-    let screen = Rect::new(0, 0, 80, 80);
-    let area = centered(screen, 72, 78);
-    let frame = help_frame(screen, area, 0);
-    let upgrade = frame
-        .iter()
-        .find(|line| line.contains(":upgrade"))
-        .expect("upgrade row");
-    let right: String = upgrade
-        .chars()
-        .skip(usize::from(area.x + area.width - 2))
-        .take(2)
-        .collect();
-    assert_eq!(right, " │", "{upgrade:?}");
+    assert_eq!(help_scroll(&app), 0);
 }
 
 #[test]
@@ -637,53 +560,30 @@ fn the_upgrade_view_help_lists_only_the_upgrade_keys() {
 }
 
 #[test]
-fn the_help_overlay_follows_the_active_screen() {
+fn the_help_follows_the_active_screen() {
     let mut overview = overview_app();
-    assert_eq!(overview.help_screen(), HelpScreen::Overview);
+    assert_eq!(overview.help_context(), HelpScreen::Overview);
     let mut trace = app();
-    assert_eq!(trace.help_screen(), HelpScreen::Trace);
+    assert_eq!(trace.help_context(), HelpScreen::Trace);
     trace.upgrade_view = true;
-    assert_eq!(trace.help_screen(), HelpScreen::UpgradeView);
-    let screen = Rect::new(0, 0, 100, 90);
-    let area = centered(screen, 72, 80);
-    let draw = |screen_kind: HelpScreen| {
-        let mut terminal = Terminal::new(TestBackend::new(100, 90)).unwrap();
-        let theme = overview.theme.clone();
-        terminal
-            .draw(|frame| render_help(frame, area, 0, screen_kind, &theme, false))
-            .unwrap();
-        terminal.backend().to_string()
-    };
-    assert!(draw(HelpScreen::Overview).contains("kube context"));
-    assert!(!draw(HelpScreen::Trace).contains("kube context"));
-    assert!(draw(HelpScreen::Trace).contains("kubectl edit"));
-    assert!(!draw(HelpScreen::UpgradeView).contains("kubectl edit"));
-    overview.mode = InputMode::Help;
-    overview.help_scroll = help_max_scroll(
-        centered(Rect::new(0, 0, 100, 40), 72, 20),
-        HelpScreen::Overview,
-    );
-    assert!(render_to_string(&overview, 100, 40).contains("kube context"));
-}
+    assert_eq!(trace.help_context(), HelpScreen::UpgradeView);
+    trace.upgrade_view = false;
 
-#[test]
-fn help_scroll_limits_differ_by_screen_but_always_fit_their_content() {
-    let area = centered(Rect::new(0, 0, 80, 24), 72, 20);
-    for screen in [
-        HelpScreen::Trace,
-        HelpScreen::Overview,
-        HelpScreen::UpgradeView,
-    ] {
-        let rows = help_rows(screen, area.width - 2).len() as u16;
-        assert_eq!(
-            help_max_scroll(area, screen),
-            rows.saturating_sub(help_body_height(area)),
-            "{screen:?}"
-        );
-    }
-    assert!(
-        help_row_count(area, HelpScreen::UpgradeView) < help_row_count(area, HelpScreen::Trace)
-    );
+    let area = Rect::new(0, 0, 100, 90);
+    let drawn = |app: &mut App| {
+        open_help(app, area);
+        let rendered = render_to_string(app, 100, 90);
+        press(app, KeyCode::Esc, area);
+        rendered
+    };
+    let overview_help = drawn(&mut overview);
+    assert!(overview_help.contains("kube context"));
+    assert!(!overview_help.contains("kubectl edit"));
+    let trace_help = drawn(&mut trace);
+    assert!(trace_help.contains("kubectl edit"));
+    assert!(!trace_help.contains("kube context"));
+    trace.upgrade_view = true;
+    assert!(!drawn(&mut trace).contains("kubectl edit"));
 }
 
 #[test]
@@ -694,5 +594,156 @@ fn every_screen_help_lists_the_health_cycle_key() {
         HelpScreen::UpgradeView,
     ] {
         assert!(has_key(&help_text(screen), "H"), "{screen:?}");
+    }
+}
+
+fn open_view(app: &mut App, kind: fn(Identity) -> ActionKind) {
+    app.finish_action(
+        &kind(root_identity()),
+        None,
+        Ok(Some("key: value\n".repeat(200))),
+    );
+    assert!(app.modal.is_some());
+}
+
+#[test]
+fn question_mark_opens_help_over_the_text_views_and_esc_returns_to_them() {
+    let area = Rect::new(0, 0, 100, 24);
+    for (kind, title) in [
+        (ActionKind::Yaml as fn(Identity) -> ActionKind, "YAML"),
+        (ActionKind::Events, "Events"),
+        (ActionKind::Describe, "Describe"),
+    ] {
+        let mut app = app();
+        open_view(&mut app, kind);
+        press(&mut app, KeyCode::Char('j'), area);
+        press(&mut app, KeyCode::Char('j'), area);
+        let before = match &app.modal {
+            Some(Modal::Text { state, .. }) => state.vertical_scroll,
+            _ => panic!("expected a text view"),
+        };
+        assert_eq!(before, 2);
+
+        open_help(&mut app, area);
+        let rendered = render_to_string(&app, 100, 24);
+        assert!(rendered.contains("Summary"), "{title}: {rendered}");
+        assert!(
+            rendered.contains("Resource    Root/root"),
+            "{title}: {rendered}"
+        );
+        assert!(rendered.contains(" Help "), "{title}: {rendered}");
+        assert!(rendered.contains("Mouse drag"), "{title}: {rendered}");
+        assert!(!rendered.contains("key: value"), "{title}: {rendered}");
+        assert!(!rendered.contains("kubectl edit"), "{title}: {rendered}");
+
+        press(&mut app, KeyCode::Char('j'), area);
+        assert_eq!(help_scroll(&app), 1);
+        assert!(matches!(
+            &app.modal,
+            Some(Modal::Text { state, .. }) if state.vertical_scroll == before
+        ));
+        press(&mut app, KeyCode::Esc, area);
+        assert!(app.help.is_none());
+        let rendered = render_to_string(&app, 100, 24);
+        assert!(rendered.contains("key: value"), "{title}: {rendered}");
+        assert!(rendered.contains("?:help"), "{title}: {rendered}");
+        assert!(matches!(
+            &app.modal,
+            Some(Modal::Text { state, .. }) if state.vertical_scroll == before
+        ));
+
+        open_help(&mut app, area);
+        press(&mut app, KeyCode::Char('?'), area);
+        assert!(app.help.is_none() && app.modal.is_some());
+    }
+}
+
+#[test]
+fn help_without_a_summary_box_covers_the_whole_text_view() {
+    let mut app = app();
+    let area = Rect::new(0, 0, 100, 24);
+    app.modal = Some(Modal::text(
+        "Skipped kinds",
+        "none\n",
+        ContentKind::Describe,
+    ));
+    open_help(&mut app, area);
+    assert_eq!(app.help_area(area), area);
+    let rendered = render_to_string(&app, 100, 24);
+    assert!(rendered.lines().next().unwrap().contains("Help"));
+}
+
+#[test]
+fn question_mark_is_text_while_searching_and_does_nothing_in_pop_ups() {
+    let area = Rect::new(0, 0, 100, 24);
+    let mut app = app();
+    open_view(&mut app, ActionKind::Yaml);
+    press(&mut app, KeyCode::Char('/'), area);
+    press(&mut app, KeyCode::Char('?'), area);
+    assert!(app.help.is_none());
+    assert!(matches!(
+        &app.modal,
+        Some(Modal::Text { state, .. }) if state.search_input.as_deref() == Some("?")
+    ));
+
+    let mut popup = app_with_error_popup();
+    press(&mut popup, KeyCode::Char('?'), area);
+    assert!(popup.help.is_none());
+    let mut picker = self::app();
+    picker.modal = Some(Modal::HealthPicker { selected: 0 });
+    press(&mut picker, KeyCode::Char('?'), area);
+    assert!(picker.help.is_none());
+}
+
+fn app_with_error_popup() -> App {
+    let mut app = app();
+    app.show_error("Failed".into(), "boom");
+    app
+}
+
+#[test]
+fn question_mark_opens_help_on_the_not_found_screen_too() {
+    let mut app = app();
+    app.apply_resource_not_found();
+    let area = Rect::new(0, 0, 100, 24);
+    open_help(&mut app, area);
+    let rendered = render_to_string(&app, 100, 24);
+    assert!(rendered.contains(" Help "), "{rendered}");
+    press(&mut app, KeyCode::Char('?'), area);
+    assert!(app.help.is_none());
+    assert!(render_to_string(&app, 100, 24).contains("Resource not found"));
+}
+
+#[test]
+fn help_text_is_indented_one_column_from_the_border() {
+    let mut app = app();
+    let area = Rect::new(0, 0, 100, 24);
+    open_help(&mut app, area);
+    let rendered = render_to_string(&app, 100, 24);
+    assert!(rendered.contains("│ Move and expand"), "{rendered}");
+    assert!(rendered.contains("│   j/k, Up/Down"), "{rendered}");
+    let (x, _) = find_cell(&app, "Move and expand");
+    assert_eq!(x, 2);
+}
+
+#[test]
+fn every_help_line_aligns_descriptions_at_the_description_column() {
+    for screen in [
+        HelpScreen::Trace,
+        HelpScreen::Overview,
+        HelpScreen::UpgradeView,
+        HelpScreen::Viewer,
+        HelpScreen::Inspector,
+    ] {
+        for line in help::help_text(screen).lines() {
+            if !line.starts_with("  ") {
+                continue;
+            }
+            let (binding, description) = line.split_at(help::DESCRIPTION_COLUMN);
+            assert!(
+                binding.ends_with(' ') && !description.starts_with(' '),
+                "{screen:?}: {line:?}"
+            );
+        }
     }
 }

@@ -174,7 +174,7 @@ impl App {
             collapsed: HashSet::new(),
             excluded_kinds: HashSet::new(),
             mode: InputMode::Normal,
-            help_scroll: 0,
+            help: None,
             input: String::new(),
             filter: String::new(),
             kind_filter: None,
@@ -339,7 +339,29 @@ impl App {
         resource_kind_label(kind, groups.len() > 1)
     }
 
-    /// Which screen the `?` help describes.
+    pub(super) fn help_context(&self) -> HelpScreen {
+        match &self.modal {
+            Some(Modal::Inspector { .. }) => HelpScreen::Inspector,
+            Some(Modal::Text { kind, .. }) if kind.is_full_screen() => HelpScreen::Viewer,
+            _ => self.help_screen(),
+        }
+    }
+
+    pub(super) fn open_help(&mut self) {
+        self.help = Some(HelpView::new(self.help_context()));
+    }
+
+    pub(super) fn can_open_help(&self) -> bool {
+        match &self.modal {
+            Some(Modal::Inspector { state, .. }) => state.search_input.is_none(),
+            Some(Modal::Text { kind, state, .. }) => {
+                kind.is_full_screen() && state.search_input.is_none()
+            }
+            Some(_) => false,
+            None => self.mode == InputMode::Normal,
+        }
+    }
+
     pub(super) fn help_screen(&self) -> HelpScreen {
         if self.screen == Screen::Overview {
             HelpScreen::Overview
@@ -1433,7 +1455,7 @@ impl App {
         match self.mode {
             InputMode::Filter => Some(&mut self.filter),
             InputMode::Find => Some(&mut self.find),
-            InputMode::Normal | InputMode::Command | InputMode::Help => None,
+            InputMode::Normal | InputMode::Command => None,
         }
     }
 

@@ -563,8 +563,6 @@ fn overview_footer_keeps_mark_and_pause_before_the_upgrade_hints() {
         "u:upgrade",
         "a:mark upgradable",
         "f:reconcile",
-        "s:status",
-        "Left/Right",
         "t:trace",
         "v:upgradable",
     ];

@@ -535,8 +535,9 @@ fn tree_horizontal_wheel_ignores_other_views_and_outside_pointer() {
         },
         area,
     );
-    app.mode = InputMode::Help;
+    app.open_help();
     app.handle_mouse(event, area);
+    app.help = None;
     app.mode = InputMode::Command;
     app.handle_mouse(event, area);
     app.mode = InputMode::Normal;

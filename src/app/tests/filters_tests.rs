@@ -608,7 +608,7 @@ fn shift_h_is_text_in_prompts_and_ignored_by_help_and_modals() {
     press(&mut app, KeyCode::Char('?'), area);
     shift(&mut app, 'H', area);
     assert_eq!(app.health_filter, HealthFilter::All);
-    assert_eq!(app.mode, InputMode::Help);
+    assert!(app.help.is_some());
     press(&mut app, KeyCode::Esc, area);
 
     app.modal = Some(Modal::HealthPicker { selected: 0 });

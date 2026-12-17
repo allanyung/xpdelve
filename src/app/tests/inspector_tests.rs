@@ -451,7 +451,7 @@ fn assert_two_panels(app: &App, content_title: &str, body: &str) {
     assert!(row_text(&buffer, 4).contains(body), "{rendered}");
     assert_eq!(occurrences(&rendered, "Root/root"), 1, "{rendered}");
     assert_eq!(symbol(&buffer, 0, 22), "╰");
-    assert!(row_text(&buffer, 23).contains("drag:copy"));
+    assert!(row_text(&buffer, 23).contains("?:help"));
 }
 
 #[test]
@@ -1943,4 +1943,21 @@ fn a_light_skin_on_a_dark_terminal_still_tints_the_diff_rows_dark() {
             "{needle}+{offset}: ({red}, {green}, {blue}) should be dark"
         );
     }
+}
+
+#[test]
+fn question_mark_in_the_inspector_shows_its_tab_and_diff_keys() {
+    let mut app = composite_app();
+    let area = Rect::new(0, 0, 100, 24);
+    key(&mut app, KeyCode::Char('i'));
+    assert!(matches!(app.modal, Some(Modal::Inspector { .. })));
+    assert_eq!(app.help_context(), HelpScreen::Inspector);
+    press(&mut app, KeyCode::Char('?'), area);
+    assert!(app.help.is_some());
+    let rendered = render_to_string(&app, 100, 24);
+    assert!(rendered.contains("Tab, Shift+Tab"), "{rendered}");
+    assert!(rendered.contains("Composition │ XRD"), "{rendered}");
+    press(&mut app, KeyCode::Esc, area);
+    assert!(matches!(app.modal, Some(Modal::Inspector { .. })));
+    assert!(app.help.is_none());
 }
