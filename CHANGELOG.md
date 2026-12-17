@@ -45,6 +45,8 @@ folded into the 1.0.0 entry.
 
 ### Changed
 
+- Quitting while the mouse is moving no longer prints stray mouse reports
+  such as `35;61;33M` at the shell prompt.
 - **Breaking.** `--watch-interval` is now `--trace-interval`. It sets the trace
   refresh only, takes whole seconds of at least 1, and is rejected at the flag
   when invalid. The overview refreshes every 30 seconds and is not configurable.
