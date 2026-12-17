@@ -28,6 +28,10 @@
 - Preserve terminal-text sanitization (`src/text.rs`). Secret contents are shown as-is; Kubernetes RBAC is the access boundary. Details: `docs/safety.md`.
 - Configuration uses `CLI > config > defaults`, validates unknown fields strictly, and defaults to `$XDG_CONFIG_HOME/xpdelve/config.toml` or `~/.config/xpdelve/config.toml`; the update-check cache lives in `$XDG_STATE_HOME/xpdelve` or `~/.local/state/xpdelve`. Config changes/reload must retain CLI overrides; theme persistence must preserve unrelated settings. See `docs/configuration.md`.
 
+## Changelog
+
+- User-visible changes (new or changed behavior, flags, keys, config, fixes) get a line in the same commit under the unreleased section of `CHANGELOG.md`, in the matching Added, Changed, or Safety group. Refactors, tests, and docs-only changes do not.
+
 ## Operational gotchas
 
 - `task install` downloads the latest published release; it does **not** install the local build. `task package` builds the local release binary.

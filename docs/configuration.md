@@ -268,7 +268,9 @@ not paint the terminal background.
 Unless `update_check = false` (or `--no-update-check` is passed), xpdelve asks
 the GitHub releases API for the latest release in the background at startup,
 and shows `vX.Y.Z available` in the header when it is newer than the running
-build. It never downloads or installs anything. The setting is read at startup;
+build. A stable build only hears about stable releases. A prerelease build
+(`1.0.0-rc5`) also hears about newer prereleases, and still hears about a stable
+release that supersedes it. It never downloads or installs anything. The setting is read at startup;
 `:reload` does not start or stop the check.
 
 The result is cached in `$XDG_STATE_HOME/xpdelve/update-check.toml`, or

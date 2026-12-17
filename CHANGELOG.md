@@ -50,6 +50,9 @@ folded into the 1.0.0 entry.
 - The Kubernetes client now requests gzip. Revision discovery on a cluster with
   about 3,000 CompositionRevisions dropped from over 25 seconds, which hit the
   15 second timeout, to about 4 seconds.
+- The update check shows newer prereleases when you run a prerelease build, and
+  still shows a stable release that supersedes it. Stable builds only see stable
+  releases.
 
 ### Safety
 
