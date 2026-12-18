@@ -1460,12 +1460,12 @@ fn unavailable_sections_render_inline_and_failures_stay_in_the_modal() {
 
 #[test]
 fn context_menu_offers_inspector_items_only_for_composites_and_claims() {
-    let plain = context_menu_items(false, false)
+    let plain = context_menu_items(false, false, false)
         .iter()
         .map(|(_, label)| *label)
         .collect::<Vec<_>>();
     assert!(!plain.contains(&"Composition"));
-    let inspectable = context_menu_items(false, true)
+    let inspectable = context_menu_items(false, true, false)
         .iter()
         .map(|(_, label)| *label)
         .collect::<Vec<_>>();

@@ -129,7 +129,7 @@ fn open_context_menu(app: &mut App, paused: bool) {
     app.modal = Some(Modal::ContextMenu {
         target: app.selected_target().unwrap(),
         paused,
-        items: context_menu_items(paused, false),
+        items: context_menu_items(paused, false, false),
         column: 10,
         row: 3,
         pressed: None,

@@ -553,7 +553,7 @@ impl App {
             let inspectable = self
                 .selected_node()
                 .is_some_and(|node| crate::inspect::classify(&node.object).is_some());
-            context_menu_items(paused, inspectable)
+            context_menu_items(paused, inspectable, self.config.read_only)
         };
         self.modal = Some(Modal::ContextMenu {
             target,
