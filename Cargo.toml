@@ -1,6 +1,6 @@
 [package]
 name = "xpdelve"
-version = "1.0.0-rc8"
+version = "1.0.0-rc9"
 edition = "2024"
 license = "Apache-2.0"
 description = "A responsive explorer for Crossplane composite resources and their traces"
