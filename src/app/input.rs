@@ -1,7 +1,6 @@
 use super::inspector::inspector_key_tab;
 use super::overview_render::{context_picker_viewport, scope_picker_viewport};
 use super::render::*;
-use super::screen::OVERVIEW_UNAVAILABLE;
 use super::selection::*;
 use super::state::{Change, chosen_finalizers, finalizer_removals};
 use super::*;
@@ -332,10 +331,6 @@ impl App {
                 Some(self.begin_inspector(target, InspectorTab::Composition))
             }
             ContextAction::Xrd => Some(self.begin_inspector(target, InspectorTab::Xrd)),
-            ContextAction::Edit if self.screen == Screen::Overview => {
-                self.status = OVERVIEW_UNAVAILABLE.into();
-                None
-            }
             ContextAction::Edit => Some(UiAction::Edit(target)),
             ContextAction::Pause => Some(UiAction::SetPaused(vec![target], !paused)),
             ContextAction::Reconcile => Some(UiAction::Reconcile(vec![target])),
@@ -1136,11 +1131,6 @@ impl App {
         match (key.code, key.modifiers) {
             (KeyCode::Char('q'), _) => {
                 self.quit = true;
-            }
-            (KeyCode::Char('d' | 'x'), KeyModifiers::CONTROL) | (KeyCode::Char('e'), _)
-                if self.screen == Screen::Overview =>
-            {
-                self.status = OVERVIEW_UNAVAILABLE.into();
             }
             (KeyCode::Char('d'), KeyModifiers::CONTROL) => self.request_delete(),
             (KeyCode::Char(' '), KeyModifiers::NONE) => self.toggle_mark(),

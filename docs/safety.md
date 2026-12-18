@@ -41,9 +41,9 @@ does not guarantee that reconciliation succeeds, and there is no automatic rollb
 ## Overview
 
 Overview discovery and listing are read-only API requests, so they run with
-`--readonly`. In the overview, `p`, `f`, and `u` change resources, and each uses the
-checks above unchanged, and `--readonly` disables all three. Delete, finalizer
-removal, and edit are not available there. The tree's kind header rows are
+`--readonly`. In the overview, `p`, `f`, `u`, `Ctrl+D`, `Ctrl+X`, and `e` change resources, and each uses the
+checks above unchanged, and `--readonly` disables all of them. Delete asks for
+confirmation and lists every target. Finalizer removal keeps its picker and mandatory review. The tree's kind header rows are
 synthetic and are never a target for any mutation. The overview needs the
 Crossplane CLI only to open a trace. See [Overview](keys.md#overview).
 

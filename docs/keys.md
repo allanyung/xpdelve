@@ -39,7 +39,7 @@ listed here works the same on both screens.
 | `u` | Upgrade view only: review upgrades | Review upgrades |
 | `Esc` | Clear marks, then filters. In a trace opened from the overview, then go back. In the upgrade view: marks, then the filter, then leave the view | Clear marks, then filters |
 | `p`, `f` | Pause, reconcile (not in the upgrade view) | Pause, reconcile |
-| `Ctrl+D`, `Ctrl+X`, `e` | Delete, remove finalizers, edit | Not available |
+| `Ctrl+D`, `Ctrl+X`, `e` | Delete and remove finalizers (marked, else highlighted), edit (highlighted only) | Same |
 | `:upgrade` | Open the revision upgrade view | Not offered |
 | `:upgradable` | Offered in the upgrade view only | Toggle the upgradable filter |
 | `:ctx`, `:scope`, `:skipped` | Not offered | Open the context picker, the scope picker, or the skipped kinds report |
@@ -101,9 +101,9 @@ Write actions are hidden by `--readonly`.
 | `Space` | Mark or unmark the highlighted resource |
 | `p` | Pause or unpause |
 | `f` | Request an immediate reconcile |
-| `Ctrl+D` | Delete (trace only) |
-| `Ctrl+X` | Remove finalizers (trace only) |
-| `e` | Run `kubectl edit` (trace only) |
+| `Ctrl+D` | Delete the marked resources, or the highlighted one when none are marked. A confirmation lists every target |
+| `Ctrl+X` | Choose finalizers to remove from the marked resources, or the highlighted one |
+| `e` | Run `kubectl edit` on the highlighted resource, ignoring marks |
 | `a` | Overview and upgrade view: mark every visible resource that has an upgrade |
 | `u` | Overview and upgrade view: review revision upgrades |
 
@@ -571,9 +571,10 @@ a kind, and are tidied up after a clean one.
 
 The footer's left side holds `Space:mark`, `::command`, `/:filter`, `v:upgradable`,
 `t:trace`, `?:help`, `d:describe`, and `y:YAML`. Without `--readonly` it also holds
-`a:mark upgradable`, `u:upgrade`, `p:pause`, and `f:reconcile`. As the line narrows, hints
-drop in this order: `v:upgradable`, `t:trace`, `f:reconcile`, `a:mark upgradable`,
-`u:upgrade`, `p:pause`, and `Space:mark`. `::command`, `/:filter`, `d:describe`,
+`a:mark upgradable`, `u:upgrade`, `p:pause`, `f:reconcile`, `ctrl-d:delete`, and
+`e:edit`. As the line narrows, hints drop in this order: `v:upgradable`, `t:trace`,
+`ctrl-d:delete`, `f:reconcile`, `e:edit`, `a:mark upgradable`, `u:upgrade`, `p:pause`, and
+`Space:mark`. `::command`, `/:filter`, `d:describe`,
 `y:YAML`, and `?:help` stay. The three fixed slots follow
 the dim `│` and the first is `Enter:details`. It is active when the highlighted row
 has problem details and dimmed on a header or a row without them.
@@ -643,9 +644,7 @@ switch is never written to the configuration file.
 
 ### Not available in the overview
 
-`Ctrl+D`, `Ctrl+X`, `e`, `:upgrade`, and the context menu's Edit item show
-`Not available in the overview; press t on an XR to open the trace`. Open the trace
-for delete, finalizer removal, and edit. The overview has no `:upgrade` view
+`:upgrade` is not offered in the overview. The overview has no `:upgrade` view
 because its table already carries the upgrade columns.
 
 ## Finding things

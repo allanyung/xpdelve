@@ -70,6 +70,8 @@ pub(super) fn overview_footer_groups(read_only: bool) -> HintGroups {
             hint("u:upgrade", 7),
             hint("p:pause", 8),
             hint("f:reconcile", 5),
+            hint("ctrl-d:delete", 5),
+            hint("e:edit", 6),
         ]);
     }
     groups

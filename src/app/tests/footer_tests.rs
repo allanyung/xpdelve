@@ -837,10 +837,10 @@ fn hint_line_styles_keys_bold_in_key_color() {
 }
 
 #[test]
-fn overview_footer_drops_reconcile_before_the_other_action_hints() {
+fn overview_footer_drops_delete_and_reconcile_before_the_other_action_hints() {
     let groups = overview_footer_groups(false);
     let full = fit_hints(&groups, 400);
-    assert!(full.ends_with("p:pause  f:reconcile"));
+    assert!(full.ends_with("f:reconcile  ctrl-d:delete  e:edit"));
     assert!(!fit_hints(&overview_footer_groups(true), 400).contains("f:reconcile"));
     let footer = |width| fit_hints(&groups, width);
     for width in (30..=200).rev() {
@@ -853,12 +853,16 @@ fn overview_footer_drops_reconcile_before_the_other_action_hints() {
         }
     }
     assert_eq!(
-        footer(150),
-        " Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  a:mark upgradable  u:upgrade  p:pause  f:reconcile"
+        footer(170),
+        " Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  a:mark upgradable  u:upgrade  p:pause  f:reconcile  ctrl-d:delete  e:edit"
+    );
+    assert_eq!(
+        footer(140),
+        " Space:mark  ::command  /:filter  ?:help  d:describe  y:YAML  a:mark upgradable  u:upgrade  p:pause  f:reconcile  ctrl-d:delete  e:edit"
     );
     assert_eq!(
         footer(120),
-        " Space:mark  ::command  /:filter  ?:help  d:describe  y:YAML  a:mark upgradable  u:upgrade  p:pause  f:reconcile"
+        " Space:mark  ::command  /:filter  ?:help  d:describe  y:YAML  a:mark upgradable  u:upgrade  p:pause  f:reconcile  e:edit"
     );
     assert_eq!(
         footer(100),
@@ -886,14 +890,14 @@ fn overview_footer_left_hints_follow_the_decided_groups_and_ignore_the_selection
     let full = fit_hints(&overview_footer_groups(false), 400);
     assert_eq!(
         full,
-        " Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  a:mark upgradable  u:upgrade  p:pause  f:reconcile"
+        " Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML  a:mark upgradable  u:upgrade  p:pause  f:reconcile  ctrl-d:delete  e:edit"
     );
     let read_only = fit_hints(&overview_footer_groups(true), 400);
     assert_eq!(
         read_only,
         " Space:mark  ::command  /:filter  v:upgradable  t:trace  ?:help  d:describe  y:YAML"
     );
-    for dropped in [" :upgrade", "ctrl-d", "e:edit"] {
+    for dropped in [" :upgrade", "ctrl-x"] {
         assert!(!full.contains(dropped), "{dropped}");
     }
     let mut app = overview_app();

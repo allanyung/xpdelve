@@ -386,22 +386,51 @@ fn exclusion_and_finalizer_counts_use_the_right_number() {
 }
 
 #[test]
-fn overview_does_not_offer_delete_finalizers_or_edit() {
+fn overview_ctrl_x_reaches_the_finalizer_check_for_the_highlighted_row() {
     let mut app = overview_app();
     select_named(&mut app, "old");
-    for event in [
-        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
-        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
-        KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
-    ] {
-        app.status.clear();
-        assert!(matches!(
-            app.handle_key(event, DEFAULT_AREA),
-            UiAction::None
-        ));
-        assert_eq!(app.status, screen::OVERVIEW_UNAVAILABLE, "{event:?}");
-        assert!(app.modal.is_none());
-    }
+    press_with(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
+    assert!(app.modal.is_none());
+    assert_eq!(app.status, "Selected resource has no finalizers");
+}
+
+#[test]
+fn overview_edit_targets_the_highlighted_row_and_ignores_marks() {
+    let mut app = overview_app();
+    select_named(&mut app, "old");
+    let highlighted = app.selected_target().unwrap();
+    app.marked.insert(
+        highlighted.identity.clone(),
+        highlighted.expected_uid.clone(),
+    );
+    key(&mut app, KeyCode::Down);
+    let UiAction::Edit(target) = key(&mut app, KeyCode::Char('e')) else {
+        panic!("expected edit");
+    };
+    assert_eq!(target.identity, app.selected_target().unwrap().identity);
+}
+
+#[test]
+fn overview_ctrl_d_confirms_the_marked_rows_or_the_highlighted_one() {
+    let mut app = overview_app();
+    select_named(&mut app, "old");
+    let highlighted = app.selected_target().unwrap();
+    press_with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
+    let Some(Modal::Delete { targets, .. }) = &app.modal else {
+        panic!("expected delete confirmation");
+    };
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].identity, highlighted.identity);
+
+    app.modal = None;
+    key(&mut app, KeyCode::Char(' '));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char(' '));
+    press_with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
+    let Some(Modal::Delete { targets, .. }) = &app.modal else {
+        panic!("expected delete confirmation");
+    };
+    assert_eq!(targets.len(), 2);
 }
 
 #[test]

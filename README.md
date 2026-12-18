@@ -14,7 +14,7 @@ in bulk, and open any composite as a live resource trace.
 - **Trace.** Opens any XR as an interactive tree from `crossplane resource trace -o json`.
   The current tree stays usable while refresh runs in the background.
 - **Bulk actions.** Upgrade Composition revisions, pause or unpause, and request a
-  reconcile. A trace also supports delete, finalizer removal, and `kubectl edit`.
+  reconcile, delete, finalizer removal, and `kubectl edit`.
 - **Inspection.** Live YAML, status, events, `kubectl describe`, and a read-only
   Composition and XRD inspector with a revision diff.
 - **Navigation.** Find, filter by text, kind, health, or upgrade availability, switch
@@ -141,7 +141,7 @@ off. Secrets are listed by metadata only.
 | `u` | Review and apply revision upgrades |
 | `p`, `f` | Pause or unpause, request a reconcile |
 
-Delete, finalizer removal, edit, and `:upgrade` work only in a trace. See the
+`:upgrade` works only in a trace. See the
 [overview guide](docs/keys.md#overview) for the details.
 
 ### Overview scope
@@ -181,8 +181,9 @@ the keys that work on the current screen.
 | `r`, `P` | Refresh now, pause automatic refresh |
 | `?`, `q` | Help, quit |
 
-Write actions are hidden with `--readonly`. In a trace only: `Ctrl+D` deletes,
-`Ctrl+X` removes finalizers, and `e` runs `kubectl edit`.
+Write actions are hidden with `--readonly`. `Ctrl+D` deletes the marked resources (or the
+highlighted one) after a confirmation, and `e` runs `kubectl edit` on the highlighted
+resource. `Ctrl+X` removes finalizers from the marked resources (or the highlighted one).
 
 ### Palette commands
 
