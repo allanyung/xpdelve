@@ -52,6 +52,7 @@ folded into the 1.0.0 entry.
 
 ### Changed
 
+- In read-only mode the right-click menu no longer lists Edit, Pause, and Reconcile.
 - `?` help fills the lower part of the screen under the summary boxes instead of a
   pop-up, scrolls and searches like the YAML view (`/`, `n`, `N`), and now also opens from
   the YAML, Describe, Events, status, and inspector views and from the not-found screen,

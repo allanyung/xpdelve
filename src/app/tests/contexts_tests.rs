@@ -129,7 +129,7 @@ fn clicking_outside_context_menu_only_dismisses_it() {
     app.modal = Some(Modal::ContextMenu {
         target: app.selected_target().unwrap(),
         paused: false,
-        items: context_menu_items(false, false),
+        items: context_menu_items(false, false, false),
         column: 20,
         row: 3,
         pressed: None,
@@ -765,4 +765,16 @@ fn only_the_overview_bounds_its_connects() {
         Some(crate::overview::CONNECT_TIMEOUT)
     );
     assert_eq!(runtime::connect_policy(&Mode::Trace("XDb/db".into())), None);
+}
+
+#[test]
+fn context_menu_hides_mutations_in_read_only_mode() {
+    let labels = |read_only| {
+        context_menu_items(false, false, read_only)
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(true), ["YAML", "Status", "Events", "Describe"]);
+    assert!(labels(false).contains(&"Edit"));
 }

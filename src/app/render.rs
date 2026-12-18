@@ -3184,6 +3184,7 @@ fn inspection_items() -> Vec<(ContextAction, &'static str)> {
 pub(super) fn context_menu_items(
     paused: bool,
     inspectable: bool,
+    read_only: bool,
 ) -> Vec<(ContextAction, &'static str)> {
     let mut items = inspection_items();
     if inspectable {
@@ -3192,14 +3193,16 @@ pub(super) fn context_menu_items(
             (ContextAction::Xrd, "XRD"),
         ]);
     }
-    items.extend([
-        (ContextAction::Edit, "Edit"),
-        (
-            ContextAction::Pause,
-            if paused { "Unpause" } else { "Pause" },
-        ),
-        (ContextAction::Reconcile, "Reconcile"),
-    ]);
+    if !read_only {
+        items.extend([
+            (ContextAction::Edit, "Edit"),
+            (
+                ContextAction::Pause,
+                if paused { "Unpause" } else { "Pause" },
+            ),
+            (ContextAction::Reconcile, "Reconcile"),
+        ]);
+    }
     items
 }
 
@@ -3698,7 +3701,7 @@ pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
 
 #[cfg(test)]
 pub(super) fn context_menu_area(area: Rect, column: u16, row: u16) -> Rect {
-    context_menu_area_with(area, column, row, &context_menu_items(false, false))
+    context_menu_area_with(area, column, row, &context_menu_items(false, false, false))
 }
 
 pub(super) fn context_menu_area_with(
