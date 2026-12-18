@@ -8,9 +8,6 @@ pub(super) const UNKNOWN_CONTEXT: &str = "current context";
 pub(super) const OVERVIEW_TRACE_HINT: &str = "Open the trace from an XR row";
 pub(super) const OVERVIEW_CONTEXT_HINT: &str = "Context rows are outside the scope and read-only";
 
-pub(super) const OVERVIEW_UNAVAILABLE: &str =
-    "Not available in the overview; press t on an XR to open the trace";
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Screen {
     Overview,

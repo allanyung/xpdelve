@@ -533,13 +533,14 @@ fn the_overview_help_lists_overview_keys_and_no_trace_only_keys() {
         "]",
         "p",
         "f",
+        "Ctrl+D",
+        "Ctrl+X",
+        "e",
         "Space",
     ] {
         assert!(has_key(&help, key), "{key}");
     }
-    for key in ["Ctrl+D", "Ctrl+X", "e", ":upgrade"] {
-        assert!(!has_key(&help, key), "{key}");
-    }
+    assert!(!has_key(&help, ":upgrade"));
     assert!(help.contains("less open (everything, nested, roots, kinds)"));
     assert!(help.contains("more open (kinds, roots, nested, everything)"));
     assert!(help.contains("open the trace of the highlighted XR"));
@@ -578,7 +579,7 @@ fn the_help_follows_the_active_screen() {
     };
     let overview_help = drawn(&mut overview);
     assert!(overview_help.contains("kube context"));
-    assert!(!overview_help.contains("kubectl edit"));
+    assert!(overview_help.contains("kubectl edit"));
     let trace_help = drawn(&mut trace);
     assert!(trace_help.contains("kubectl edit"));
     assert!(!trace_help.contains("kube context"));

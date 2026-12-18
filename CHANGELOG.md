@@ -1,6 +1,6 @@
 # Changelog
 
-Notable changes since v0.12.0. The 1.0.0 release candidates (rc1 to rc4) are
+Notable changes since v0.12.0. The 1.0.0 release candidates are
 folded into the 1.0.0 entry.
 
 ## 1.0.0 (unreleased)
@@ -20,6 +20,9 @@ folded into the 1.0.0 entry.
 
 ### Added
 
+- Delete (`Ctrl+D`), finalizer removal (`Ctrl+X`) and edit (`e`) now work in the overview. Delete confirms the
+  marked XRs and managed resources, or the highlighted one when none are marked. Edit
+  always acts on the highlighted resource.
 - The trace screen has the same bordered `Summary` panel as the overview, with
   `Resources`, `Health`, and `Selected` rows. YAML, Describe, and Events views of a
   resource pin a `Summary` box with its namespace, status, and Composition above

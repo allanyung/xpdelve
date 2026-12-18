@@ -166,14 +166,17 @@ const HELP: &[HelpEntry] = &[
         "  f                 request immediate reconcile (or marked)",
     ),
     entry(
-        TRACE,
+        TRACE | OVERVIEW,
         "  Ctrl+D            delete resource (or marked resources)",
     ),
     entry(
-        TRACE,
+        TRACE | OVERVIEW,
         "  Ctrl+X            select finalizers to remove (from marked)",
     ),
-    entry(TRACE, "  e                 kubectl edit"),
+    entry(
+        TRACE | OVERVIEW,
+        "  e                 kubectl edit (highlighted resource only)",
+    ),
     entry(ALL, ""),
     entry(ALL, "Palette commands"),
     entry(ALL, "  :clear            clear kind filter"),
